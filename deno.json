@@ -1,8 +1,14 @@
 {
   "tasks": {
-    "dev": "deno run --allow-net --allow-env --allow-read --watch main.ts",
-    "start": "deno run --allow-net --allow-env --allow-read main.ts"
+    "dev": "deno run --allow-net --allow-env --allow-read --allow-write --watch main.ts",
+    "start": "deno run --allow-net --allow-env --allow-read --allow-write main.ts"
   },
+  "imports": {
+    "postgres": "https://deno.land/x/postgresjs@v3.4.5/mod.js",
+    "@anthropic-ai/sdk": "npm:@anthropic-ai/sdk@0.39.0",
+    "marked": "npm:marked@15"
+  },
+  "unstable": ["cron"],
   "compilerOptions": {
     "strict": true
   }

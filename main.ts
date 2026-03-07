@@ -1,9 +1,333 @@
+/**
+ * emaila.gent — Main HTTP server for Deno Deploy.
+ *
+ * Routes:
+ *   GET  /                    — Public home page
+ *   GET  /login               — Login form
+ *   POST /auth/send-link      — Send magic link email
+ *   GET  /auth/verify         — Verify magic link token
+ *   GET  /auth/logout         — Clear session
+ *   GET  /verify-email        — Verify email address (first-email flow)
+ *   GET  /dashboard           — Authenticated user dashboard
+ *   GET  /admin               — Admin dashboard
+ *   GET  /admin/user/:email   — Admin user detail
+ *   GET  /api/stats           — JSON stats
+ *   POST /webhook/email       — Resend inbound email webhook
+ *   GET  /healthz             — Health check
+ *
+ * Cron:
+ *   Every 15 minutes — run scheduled tasks
+ */
+
+import sql from "./db/client.ts";
+import {
+  initDatabase,
+  verifyEmailToken,
+  verifyUser,
+  getUserV2,
+} from "./db/schema.ts";
+import {
+  sendMagicLink,
+  verifyMagicToken,
+  getSessionUser,
+  sessionCookie,
+  clearSessionCookie,
+  cleanupExpiredAuth,
+} from "./lib/auth.ts";
+import {
+  homePage,
+  loginPage,
+  magicLinkSentPage,
+  authErrorPage,
+  emailVerifiedPage,
+  dashboardPage,
+  adminDashboardPage,
+  adminUserDetailPage,
+  jsonResponse,
+  htmlResponse,
+  redirect,
+} from "./lib/pages.ts";
+import { parseInboundWebhook, verifyWebhookSignature } from "./lib/email.ts";
+import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
+import { runScheduledTasks } from "./task-runner.ts";
+
+const AGENT_EMAIL = "agent@emaila.gent";
+
+// ============ CRON: Scheduled task runner ============
+
+Deno.cron("run-scheduled-tasks", "*/15 * * * *", async () => {
+  try {
+    await runScheduledTasks();
+  } catch (err) {
+    console.error("❌ Cron task runner error:", err);
+  }
+});
+
+// ============ HTTP SERVER ============
+
 Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
+  await initDatabase();
+
   const url = new URL(req.url);
+  const baseUrl = `${url.protocol}//${url.host}`;
+
+  // Opportunistic cleanup (non-blocking)
+  cleanupExpiredAuth().catch(() => {});
+
+  // ============ HEALTH CHECK ============
 
   if (url.pathname === "/healthz") {
     return new Response("ok", { status: 200 });
   }
 
-  return new Response("Email Agent is running", { status: 200 });
+  // ============ WEBHOOK: Resend inbound email ============
+
+  if (url.pathname === "/webhook/email" && req.method === "POST") {
+    try {
+      const body = await req.text();
+
+      // Verify webhook signature (if secret is configured)
+      const isValid = await verifyWebhookSignature(body, req.headers);
+      if (!isValid) {
+        console.warn("⚠️ Webhook signature verification failed");
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      const payload = JSON.parse(body);
+      const email = parseInboundWebhook(payload);
+
+      if (!email) {
+        console.warn("⚠️ Could not parse inbound email webhook payload");
+        return new Response("Bad Request", { status: 400 });
+      }
+
+      // Process asynchronously — return 200 immediately so Resend doesn't retry
+      handleInboundEmail(email).catch((err) => {
+        console.error("❌ Email handler error:", err);
+      });
+
+      return new Response("OK", { status: 200 });
+    } catch (err) {
+      console.error("❌ Webhook error:", err);
+      return new Response("Internal Server Error", { status: 500 });
+    }
+  }
+
+  // ============ PUBLIC ROUTES ============
+
+  if (url.pathname === "/") {
+    const user = await getSessionUser(req);
+    return htmlResponse(homePage(user));
+  }
+
+  if (url.pathname === "/login") {
+    return htmlResponse(loginPage());
+  }
+
+  if (url.pathname === "/auth/send-link" && req.method === "POST") {
+    const formData = await req.formData();
+    const email = (formData.get("email") as string || "").trim().toLowerCase();
+
+    if (!email || !email.includes("@")) {
+      return htmlResponse(loginPage(undefined, "Please enter a valid email address."));
+    }
+
+    const result = await sendMagicLink(email, baseUrl);
+    if (!result.success) {
+      return htmlResponse(loginPage(undefined, result.error || "Something went wrong."));
+    }
+
+    return htmlResponse(magicLinkSentPage(email));
+  }
+
+  if (url.pathname === "/auth/verify") {
+    const token = url.searchParams.get("token") || "";
+    if (!token) {
+      return htmlResponse(authErrorPage("No token provided."), 400);
+    }
+
+    const result = await verifyMagicToken(token);
+    if (!result) {
+      return htmlResponse(
+        authErrorPage("This link has expired or has already been used. Please request a new one."),
+        401,
+      );
+    }
+
+    return redirect("/dashboard", {
+      "Set-Cookie": sessionCookie(result.sessionToken),
+    });
+  }
+
+  if (url.pathname === "/auth/logout") {
+    return redirect("/", {
+      "Set-Cookie": clearSessionCookie(),
+    });
+  }
+
+  // ============ EMAIL VERIFICATION ============
+
+  if (url.pathname === "/verify-email") {
+    const token = url.searchParams.get("token") || "";
+    if (!token) {
+      return htmlResponse(authErrorPage("No verification token provided."), 400);
+    }
+
+    const userId = await verifyEmailToken(token);
+    if (userId === null) {
+      return htmlResponse(
+        authErrorPage(`This verification link has expired or has already been used. Send another email to ${AGENT_EMAIL} and you'll receive a new link.`),
+        401,
+      );
+    }
+
+    await verifyUser(userId);
+    const user = await getUserV2(userId);
+    console.log(`✅ User ${user?.email} verified their email address`);
+
+    // Process pending emails in the background
+    if (user) {
+      processPendingEmailsForUser({ ...user, status: "verified" }).catch((err) => {
+        console.error(`Failed to process pending emails for ${user.email}:`, err);
+      });
+    }
+
+    return htmlResponse(emailVerifiedPage(user?.email || ""));
+  }
+
+  // ============ AUTHENTICATED ROUTES ============
+
+  if (url.pathname === "/dashboard") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+
+    const [executions, scheduledTasks, totalExecResult, totalCostResult] =
+      await Promise.all([
+        sql`SELECT * FROM sandbox_executions WHERE user_id = ${user.id} ORDER BY created_at DESC LIMIT 50`,
+        sql`SELECT * FROM scheduled_tasks WHERE user_id = ${user.id}
+            ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, next_run_at DESC LIMIT 50`,
+        sql`SELECT COUNT(*) as count FROM sandbox_executions WHERE user_id = ${user.id}`,
+        sql`SELECT COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${user.id}`,
+      ]);
+
+    return htmlResponse(
+      dashboardPage({
+        user,
+        executions: executions as unknown as Record<string, unknown>[],
+        scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
+        totalExecutions: Number(totalExecResult[0].count),
+        totalCost: Number(totalCostResult[0].total),
+      }),
+    );
+  }
+
+  // ============ ADMIN ROUTES ============
+
+  if (url.pathname === "/admin") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const [allUsers, totalUsersResult, totalExecsResult, totalCostResult, costPerUser, pendingVerifResult, pendingTasksResult, recentExecutions] =
+      await Promise.all([
+        sql`SELECT * FROM users ORDER BY created_at DESC`,
+        sql`SELECT COUNT(*) as count FROM users`,
+        sql`SELECT COUNT(*) as count FROM sandbox_executions`,
+        sql`SELECT COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions`,
+        sql`SELECT u.email, u.name, COUNT(se.id) as execution_count, COALESCE(SUM(se.cost_usd), 0) as total_cost
+            FROM users u LEFT JOIN sandbox_executions se ON se.user_id = u.id
+            GROUP BY u.id, u.email, u.name ORDER BY total_cost DESC`,
+        sql`SELECT COUNT(*) as count FROM users WHERE status = 'pending_verification'`,
+        sql`SELECT COUNT(*) as count FROM scheduled_tasks WHERE status = 'pending'`,
+        sql`SELECT se.*, u.email as user_email FROM sandbox_executions se
+            JOIN users u ON se.user_id = u.id ORDER BY se.created_at DESC LIMIT 100`,
+      ]);
+
+    return htmlResponse(
+      adminDashboardPage({
+        currentUser: user,
+        allUsers: allUsers as unknown as Record<string, unknown>[],
+        recentExecutions: recentExecutions as unknown as Record<string, unknown>[],
+        totalUsers: Number(totalUsersResult[0].count),
+        totalExecutions: Number(totalExecsResult[0].count),
+        totalCost: Number(totalCostResult[0].total),
+        costPerUser: costPerUser as unknown as Record<string, unknown>[],
+        pendingVerifications: Number(pendingVerifResult[0].count),
+        pendingTasks: Number(pendingTasksResult[0].count),
+      }),
+    );
+  }
+
+  if (url.pathname.startsWith("/admin/user/")) {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", ""));
+
+    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+    if (targetUserResult.length === 0) {
+      return htmlResponse("<h1>User not found</h1>", 404);
+    }
+
+    const targetUser = targetUserResult[0] as unknown as Record<string, unknown>;
+    const targetUserId = targetUser.id as number;
+
+    const [executions, scheduledTasks, totalExecResult, totalCostResult, pendingEmailResult] =
+      await Promise.all([
+        sql`SELECT * FROM sandbox_executions WHERE user_id = ${targetUserId} ORDER BY created_at DESC LIMIT 50`,
+        sql`SELECT * FROM scheduled_tasks WHERE user_id = ${targetUserId}
+            ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, next_run_at DESC LIMIT 50`,
+        sql`SELECT COUNT(*) as count FROM sandbox_executions WHERE user_id = ${targetUserId}`,
+        sql`SELECT COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${targetUserId}`,
+        sql`SELECT COUNT(*) as count FROM pending_emails WHERE user_id = ${targetUserId}`,
+      ]);
+
+    return htmlResponse(
+      adminUserDetailPage({
+        currentUser: user,
+        targetUser,
+        executions: executions as unknown as Record<string, unknown>[],
+        scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
+        totalExecutions: Number(totalExecResult[0].count),
+        totalCost: Number(totalCostResult[0].total),
+        pendingEmails: Number(pendingEmailResult[0].count),
+      }),
+    );
+  }
+
+  // ============ JSON API ============
+
+  if (url.pathname === "/api/stats") {
+    const [users, scheduledTasks, executions] = await Promise.all([
+      sql`SELECT COUNT(*) as count FROM users`,
+      sql`SELECT status, COUNT(*) as count FROM scheduled_tasks GROUP BY status ORDER BY count DESC`,
+      sql`SELECT COUNT(*) as count FROM sandbox_executions`,
+    ]);
+
+    const tasksByStatus: Record<string, number> = {};
+    for (const row of scheduledTasks) {
+      tasksByStatus[row.status as string] = Number(row.count);
+    }
+
+    return jsonResponse({
+      name: "emaila.gent",
+      version: "v2 (Deno Deploy + PostgreSQL)",
+      status: "running",
+      stats: {
+        users: Number(users[0].count),
+        total_executions: Number(executions[0].count),
+        scheduled_tasks_by_status: tasksByStatus,
+      },
+      email: AGENT_EMAIL,
+    });
+  }
+
+  // 404
+  return htmlResponse(
+    `<div style="text-align:center; padding: 60px; font-family: sans-serif;">
+      <h1>404</h1><p>Page not found.</p><a href="/">← Home</a>
+    </div>`,
+    404,
+  );
 });
