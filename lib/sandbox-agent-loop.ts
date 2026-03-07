@@ -6,7 +6,7 @@
  * with Node.js inside the sandbox.
  *
  * Uses the Claude Agent SDK (@anthropic-ai/claude-agent-sdk) with
- * Bash/Read/Write/Edit/Glob/Grep tools in bypassPermissions mode.
+ * Bash/Read/Write/Edit/Glob/Grep/WebFetch/WebSearch tools in bypassPermissions mode.
  */
 
 export const AGENT_LOOP_SOURCE = `#!/usr/bin/env node

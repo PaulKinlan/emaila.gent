@@ -35,7 +35,8 @@ An email-based personal AI agent built on Deno Deploy with PostgreSQL. Users int
 │              DENO SANDBOX (per-user microVM)                   │
 │                                                               │
 │  Runs: node /opt/agent/agent-loop.mjs                         │
-│  Uses: Claude Agent SDK with Bash/Read/Write/Edit/Glob/Grep   │
+│  Uses: Claude Agent SDK with Bash/Read/Write/Edit/Glob/Grep/  │
+│        WebFetch/WebSearch                                     │
 │  Mounts: user's persistent volume at /home/app/               │
 │                                                               │
 │  /home/app/                                                   │
@@ -90,7 +91,7 @@ All user state lives on their persistent sandbox volume as plain files:
 - **SSH keys** → `.ssh/` (standard Unix location)
 - **Git repos** → `repos/` (persistent across sessions)
 
-No SQL for content storage. Claude manages files naturally because it has Bash/Read/Write/Edit tools.
+No SQL for content storage. Claude manages files naturally because it has Bash/Read/Write/Edit/WebFetch/WebSearch tools.
 
 ### 2. PostgreSQL = Thin Routing Layer
 PostgreSQL only stores what the orchestrator needs to operate:
@@ -108,6 +109,8 @@ The agent-loop.mjs inside the sandbox uses the **Claude Agent SDK** with:
 - `Edit` — edit files with diffs
 - `Glob` — find files by pattern
 - `Grep` — search file contents
+- `WebFetch` — fetch and process web pages
+- `WebSearch` — search the web for information
 
 Claude reads CLAUDE.md on the volume, checks the inbox, decides what to do,
 does it, and writes results to the outbox. The orchestrator just reads the output.
