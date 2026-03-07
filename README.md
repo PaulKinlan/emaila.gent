@@ -213,12 +213,10 @@ deno task start
 
 ## Limitations
 
-- **Sandbox boot latency** — ~2-5 seconds per execution; not ideal for trivial questions
+- **Sandbox boot latency** — ~200ms per execution; fast, but still adds up for trivial questions
 - **Concurrency** — Deno Sandbox has a concurrent execution limit during pre-release; may need queuing with multiple simultaneous users
-- **No admin auth** — HTTP admin endpoints are open
 - **No rate limiting** — No flood protection
 - **No cost alerting** — `sandbox_executions` logs cost but there's no per-user limits or alerts yet
-- **File attachments (outbound)** — Stubbed but not yet fully implemented
 - **SSH key management** — Infrastructure exists (`.ssh/` dir on volume) but no user-facing flow yet
 - **Snapshot rollout** — No automated process for updating the sandbox toolchain across existing users
 

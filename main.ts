@@ -299,6 +299,10 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
   // ============ JSON API ============
 
   if (url.pathname === "/api/stats") {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+    if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
     const [users, scheduledTasks, executions] = await Promise.all([
       sql`SELECT COUNT(*) as count FROM users`,
       sql`SELECT status, COUNT(*) as count FROM scheduled_tasks GROUP BY status ORDER BY count DESC`,
