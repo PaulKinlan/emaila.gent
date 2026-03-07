@@ -1,0 +1,413 @@
+/**
+ * Email Handler — Processes inbound emails from Resend webhooks.
+ *
+ * When an email arrives via webhook:
+ * 1. Parse the Resend webhook payload
+ * 2. Identify/create the user from the sender's email
+ * 3. If unverified: store in pending_emails, send verification email
+ * 4. If verified: write to sandbox inbox, run agent, email response back
+ */
+
+import { marked } from "marked";
+import {
+  initDatabase,
+  getOrCreateUserV2,
+  addScheduledTask,
+  storePendingEmail,
+  createEmailVerificationToken,
+  getPendingEmails,
+  deletePendingEmails,
+  claimEmailProcessing,
+  type UserV2,
+} from "./db/schema.ts";
+import { sendEmail, type InboundEmail } from "./lib/email.ts";
+import {
+  executeSandboxTask,
+  type ScheduleRequest,
+  type FileAttachment,
+} from "./lib/sandbox-orchestrator.ts";
+import { parseSchedule } from "./lib/scheduler.ts";
+
+const AGENT_EMAIL = "agent@emaila.gent";
+const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
+
+/**
+ * Generate a fingerprint for deduplication.
+ */
+function emailFingerprint(email: InboundEmail): string {
+  const bodySnippet = (email.text || email.html || "").slice(0, 200);
+  const raw = `${email.from}|${email.subject || ""}|${bodySnippet}`;
+  let hash = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i);
+    hash = ((hash << 5) - hash + ch) | 0;
+  }
+  return `email-${Math.abs(hash).toString(36)}`;
+}
+
+/**
+ * Build the task description from the email.
+ */
+function buildTaskDescription(email: InboundEmail): string {
+  const body = email.text || email.html || "(empty email)";
+  const subject = email.subject || "Your message";
+
+  let taskDescription = `## Email from: ${email.from}\n`;
+  taskDescription += `**Subject**: ${subject}\n\n`;
+  taskDescription += body;
+
+  if (email.attachments && email.attachments.length > 0) {
+    console.log(`📎 Processing ${email.attachments.length} attachment(s)...`);
+    taskDescription += "\n\n## Attachments\n";
+
+    for (const file of email.attachments) {
+      // Resend inbound attachments come as base64, try to decode text
+      try {
+        const textContent = atob(file.content);
+        if (textContent && textContent.length > 0 && isPrintable(textContent)) {
+          const truncated = textContent.length > 10000
+            ? textContent.slice(0, 10000) + "\n\n[...truncated...]"
+            : textContent;
+          taskDescription += `\n### ${file.name} (${file.type})\n\`\`\`\n${truncated}\n\`\`\`\n`;
+        } else {
+          taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — binary file, content not shown\n`;
+        }
+      } catch {
+        taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — could not read content\n`;
+      }
+    }
+  }
+
+  return taskDescription;
+}
+
+function isPrintable(str: string): boolean {
+  // Check if a string is mostly printable (text, not binary garbage)
+  let printable = 0;
+  for (let i = 0; i < Math.min(str.length, 200); i++) {
+    const code = str.charCodeAt(i);
+    if ((code >= 32 && code < 127) || code === 9 || code === 10 || code === 13) printable++;
+  }
+  return printable / Math.min(str.length, 200) > 0.8;
+}
+
+/**
+ * Serialize attachments to JSON for storage in pending_emails.
+ */
+function serializeAttachments(email: InboundEmail): string | undefined {
+  if (!email.attachments || email.attachments.length === 0) return undefined;
+
+  const attachments = email.attachments.map((file) => {
+    try {
+      const textContent = atob(file.content);
+      return {
+        name: file.name,
+        type: file.type,
+        size: file.size,
+        textContent: isPrintable(textContent) ? textContent.slice(0, 10000) : null,
+      };
+    } catch {
+      return { name: file.name, type: file.type, size: file.size, textContent: null };
+    }
+  });
+  return JSON.stringify(attachments);
+}
+
+// ============ VERIFICATION EMAIL ============
+
+async function sendVerificationEmail(user: UserV2, isFirstEmail: boolean) {
+  const token = await createEmailVerificationToken(user.id);
+  const verifyUrl = `${BASE_URL}/verify-email?token=${token}`;
+
+  if (isFirstEmail) {
+    await sendEmail({
+      to: user.email,
+      subject: "Welcome to emaila.gent — please verify your email",
+      replyTo: AGENT_EMAIL,
+      text: `Welcome to emaila.gent!
+
+Before I can process your emails, I need to verify that this is really you.
+
+Click here to verify your email address:
+${verifyUrl}
+
+This link expires in 24 hours.
+
+Once verified, just send an email to ${AGENT_EMAIL}:
+
+- Remember things: "I work at Acme Corp"
+- Manage tasks: "Remind me Thursday to call the dentist"
+- Research: "What's the latest news on WebAssembly?"
+- Run code: Send code snippets, CSVs, or data
+- Personalize: "Call me Paul" — I'll remember your preferences.
+
+Your first email has been saved and will be processed as soon as you verify.
+
+— Email Agent`,
+      html: `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 560px; margin: 0 auto; padding: 24px;">
+  <h2 style="margin-top: 0;">Welcome to emaila.gent!</h2>
+  <p>Before I can process your emails, I need to verify that this is really you.</p>
+  <div style="text-align: center; margin: 24px 0;">
+    <a href="${verifyUrl}" style="display: inline-block; background: #2563eb; color: white; padding: 14px 32px; border-radius: 8px; text-decoration: none; font-weight: 600;">Verify My Email Address</a>
+  </div>
+  <p style="color: #666; font-size: 0.9em;">This link expires in 24 hours.</p>
+  <hr style="border: none; border-top: 1px solid #e5e5e5; margin: 24px 0;">
+  <p>Once verified, just send an email to <strong>${AGENT_EMAIL}</strong>:</p>
+  <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
+    <tr><td style="padding: 8px 0; vertical-align: top; width: 30px;">🧠</td><td><strong>Remember things</strong><br><span style="color: #666;">"I work at Acme Corp"</span></td></tr>
+    <tr><td style="padding: 8px 0; vertical-align: top;">✅</td><td><strong>Manage tasks</strong><br><span style="color: #666;">"Remind me Thursday to call the dentist"</span></td></tr>
+    <tr><td style="padding: 8px 0; vertical-align: top;">🔍</td><td><strong>Research</strong><br><span style="color: #666;">"What's the latest on WebAssembly?"</span></td></tr>
+    <tr><td style="padding: 8px 0; vertical-align: top;">💻</td><td><strong>Run code</strong><br><span style="color: #666;">Send code, CSVs, or data</span></td></tr>
+  </table>
+  <p style="background: #f0f9ff; padding: 12px 16px; border-radius: 8px; border-left: 3px solid #2563eb;">
+    <strong>Your first email has been saved</strong> and will be processed as soon as you verify.
+  </p>
+</body></html>`,
+    });
+  } else {
+    await sendEmail({
+      to: user.email,
+      subject: "emaila.gent — please verify to process your emails",
+      replyTo: AGENT_EMAIL,
+      text: `Hi! I've saved your email, but I still need you to verify your email address before I can process anything.
+
+Click here to verify: ${verifyUrl}
+
+This link expires in 24 hours. Once you verify, all your saved emails will be processed.
+
+— Email Agent`,
+      html: `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
+  <h2 style="margin-top: 0;">emaila.gent</h2>
+  <p>I've saved your email, but I still need you to verify your email address.</p>
+  <div style="text-align: center; margin: 24px 0;">
+    <a href="${verifyUrl}" style="display: inline-block; background: #2563eb; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">Verify My Email</a>
+  </div>
+  <p style="color: #666; font-size: 0.9em;">This link expires in 24 hours. Once you verify, all your saved emails will be processed.</p>
+</body></html>`,
+    });
+  }
+}
+
+// ============ MAIN HANDLER ============
+
+export async function handleInboundEmail(email: InboundEmail) {
+  console.log(`📧 Email received from: ${email.from}, subject: ${email.subject}`);
+
+  // Guard against self-send loops
+  if (email.from.includes("@emaila.gent")) {
+    console.log("🚫 Ignoring email from @emaila.gent (self-send loop prevention)");
+    return;
+  }
+
+  // Deduplication
+  const fingerprint = emailFingerprint(email);
+  const shouldProcess = await claimEmailProcessing(fingerprint);
+  if (!shouldProcess) {
+    console.log(`🔁 Duplicate email detected (fingerprint: ${fingerprint}), skipping`);
+    return;
+  }
+  console.log(`🆔 Email fingerprint: ${fingerprint} (first seen, processing)`);
+
+  await initDatabase();
+
+  // 1. Get or create user
+  const { user, isNew } = await getOrCreateUserV2(email.from);
+  console.log(`👤 User: ${user.email} (id: ${user.id}, status: ${user.status}, isNew: ${isNew})`);
+
+  // 2. Check if user needs verification
+  if (user.status === "pending_verification") {
+    console.log(`🔒 User is unverified — storing email and sending ${isNew ? "welcome" : "reminder"} verification email`);
+
+    const body = email.text || email.html || "(empty email)";
+    const attachmentsJson = serializeAttachments(email);
+
+    await storePendingEmail({
+      userId: user.id,
+      subject: email.subject,
+      body,
+      attachmentsJson,
+    });
+
+    try {
+      await sendVerificationEmail(user, isNew);
+      console.log(`📤 Verification email sent to ${user.email}`);
+    } catch (err) {
+      console.error("Failed to send verification email:", err);
+    }
+
+    return;
+  }
+
+  // 3. User is verified — process normally
+  await processVerifiedEmail(user, email);
+}
+
+async function processVerifiedEmail(user: UserV2, email: InboundEmail) {
+  const subject = email.subject || "Your message";
+  const taskDescription = buildTaskDescription(email);
+
+  console.log("🚀 Launching sandbox for task execution...");
+  const result = await executeSandboxTask(
+    user,
+    { title: subject, description: taskDescription },
+    { type: "email" },
+  );
+
+  console.log(`📊 Sandbox result: success=${result.success}, turns=${result.turns}, elapsed=${result.elapsedMs}ms, cost=$${result.costUsd?.toFixed(4) ?? "unknown"}`);
+
+  // Process schedule requests
+  if (result.schedules.length > 0) {
+    console.log(`⏰ Agent requested ${result.schedules.length} schedule(s)`);
+    for (const schedule of result.schedules) {
+      try {
+        await processScheduleRequest(user.id, schedule);
+        console.log(`⏰ Scheduled: "${schedule.title}" → ${schedule.schedule}`);
+      } catch (err) {
+        console.error(`Failed to schedule "${schedule.title}":`, err);
+      }
+    }
+  }
+
+  // Send reply email
+  if (result.response) {
+    try {
+      const htmlBody = await marked.parse(result.response);
+      const htmlWrapped = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 680px; margin: 0 auto; padding: 16px;">
+<style>
+  pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
+  code { background: #f4f4f4; padding: 2px 5px; border-radius: 3px; font-size: 0.9em; }
+  pre code { background: none; padding: 0; }
+  blockquote { border-left: 3px solid #ccc; margin-left: 0; padding-left: 12px; color: #666; }
+  a { color: #0066cc; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+  th { background: #f4f4f4; }
+  img { max-width: 100%; height: auto; }
+  h1, h2, h3 { margin-top: 1.2em; margin-bottom: 0.4em; }
+</style>
+${htmlBody}
+</body></html>`;
+
+      const emailOpts: Parameters<typeof sendEmail>[0] = {
+        to: user.email,
+        subject: `Re: ${subject}`,
+        text: result.response,
+        html: htmlWrapped,
+        replyTo: AGENT_EMAIL,
+      };
+
+      if (result.fileAttachments.length > 0) {
+        emailOpts.attachments = result.fileAttachments.map((file: FileAttachment) => ({
+          content: file.content,
+          filename: file.filename,
+          type: file.mimeType,
+        }));
+        console.log(`📎 Attaching ${emailOpts.attachments.length} file(s): ${emailOpts.attachments.map((a) => a.filename).join(", ")}`);
+      }
+
+      await sendEmail(emailOpts);
+      console.log(`📤 Reply sent to ${user.email} (text + html${result.fileAttachments.length > 0 ? ` + ${result.fileAttachments.length} attachment(s)` : ""})`);
+    } catch (error) {
+      console.error("Failed to send reply:", error);
+    }
+  }
+
+  console.log("✅ Email processing complete");
+}
+
+/**
+ * Process pending emails for a user who just verified.
+ */
+export async function processPendingEmailsForUser(user: UserV2) {
+  const pendingEmails = await getPendingEmails(user.id);
+
+  if (pendingEmails.length === 0) {
+    console.log(`📭 No pending emails for user ${user.email}`);
+    return;
+  }
+
+  console.log(`📬 Processing ${pendingEmails.length} pending email(s) for ${user.email}`);
+
+  for (const pending of pendingEmails) {
+    const subject = pending.subject || "Your message";
+
+    let taskDescription = `## Email from: ${user.email}\n`;
+    taskDescription += `**Subject**: ${subject}\n\n`;
+    taskDescription += pending.body;
+
+    if (pending.attachments_json) {
+      try {
+        const attachments = JSON.parse(pending.attachments_json);
+        if (attachments.length > 0) {
+          taskDescription += "\n\n## Attachments\n";
+          for (const att of attachments) {
+            if (att.textContent) {
+              taskDescription += `\n### ${att.name} (${att.type})\n\`\`\`\n${att.textContent}\n\`\`\`\n`;
+            } else {
+              taskDescription += `\n### ${att.name} (${att.type}, ${att.size} bytes) — binary file\n`;
+            }
+          }
+        }
+      } catch { /* ignore malformed JSON */ }
+    }
+
+    console.log(`🚀 Processing pending email: "${subject}"...`);
+    const result = await executeSandboxTask(
+      user,
+      { title: subject, description: taskDescription },
+      { type: "email" },
+    );
+
+    console.log(`📊 Pending email result: success=${result.success}, turns=${result.turns}`);
+
+    if (result.schedules.length > 0) {
+      for (const schedule of result.schedules) {
+        try { await processScheduleRequest(user.id, schedule); } catch (err) { console.error(`Failed to schedule "${schedule.title}":`, err); }
+      }
+    }
+
+    if (result.response) {
+      try {
+        const htmlBody = await marked.parse(result.response);
+        const htmlWrapped = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 680px; margin: 0 auto; padding: 16px;">
+<style>pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; } code { background: #f4f4f4; padding: 2px 5px; border-radius: 3px; } pre code { background: none; padding: 0; } blockquote { border-left: 3px solid #ccc; margin-left: 0; padding-left: 12px; color: #666; } a { color: #0066cc; }</style>
+${htmlBody}
+</body></html>`;
+
+        await sendEmail({
+          to: user.email,
+          subject: `Re: ${subject}`,
+          text: result.response,
+          html: htmlWrapped,
+          replyTo: AGENT_EMAIL,
+        });
+        console.log(`📤 Pending email reply sent for "${subject}"`);
+      } catch (error) {
+        console.error("Failed to send pending email reply:", error);
+      }
+    }
+  }
+
+  await deletePendingEmails(user.id);
+  console.log(`🧹 Cleared ${pendingEmails.length} pending email(s) for ${user.email}`);
+}
+
+async function processScheduleRequest(userId: number, schedule: ScheduleRequest) {
+  const parsed = await parseSchedule(schedule.schedule);
+  await addScheduledTask({
+    userId,
+    title: schedule.title,
+    description: schedule.description,
+    nextRunAt: parsed.nextRunAt,
+    scheduleDescription: schedule.schedule,
+    isRecurring: schedule.is_recurring,
+  });
+}
