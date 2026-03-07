@@ -1,0 +1,884 @@
+/**
+ * HTML page templates for the web interface.
+ */
+
+import type { UserV2 } from "../db/schema-v2.ts";
+
+function baseLayout(title: string, content: string, user?: UserV2 | null): string {
+  const adminLink = user?.is_admin ? `<a href="/admin">Admin</a>` : "";
+  const nav = user
+    ? `<nav>
+        <a href="/" class="logo">📧 Email Agent</a>
+        <div class="nav-right">
+          <span class="nav-user">${escapeHtml(user.email)}</span>
+          <a href="/dashboard">Dashboard</a>
+          ${adminLink}
+          <a href="/auth/logout">Sign out</a>
+        </div>
+      </nav>`
+    : `<nav>
+        <a href="/" class="logo">📧 Email Agent</a>
+        <div class="nav-right">
+          <a href="/login">Sign in</a>
+        </div>
+      </nav>`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(title)} — Email Agent</title>
+  <style>
+    :root {
+      --bg: #fafafa; --fg: #1a1a1a; --muted: #666; --border: #e5e5e5;
+      --primary: #2563eb; --primary-hover: #1d4ed8;
+      --card-bg: #fff; --card-shadow: 0 1px 3px rgba(0,0,0,0.08);
+      --green: #16a34a; --red: #dc2626; --amber: #d97706; --blue: #2563eb;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      line-height: 1.6; color: var(--fg); background: var(--bg);
+    }
+    nav {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 24px; background: var(--card-bg); border-bottom: 1px solid var(--border);
+      max-width: 1000px; margin: 0 auto;
+    }
+    .logo { font-weight: 700; font-size: 1.1em; text-decoration: none; color: var(--fg); }
+    .nav-right { display: flex; align-items: center; gap: 16px; }
+    .nav-right a { color: var(--primary); text-decoration: none; font-size: 0.9em; }
+    .nav-right a:hover { text-decoration: underline; }
+    .nav-user { color: var(--muted); font-size: 0.85em; }
+    main { max-width: 1000px; margin: 0 auto; padding: 24px; }
+    h1 { font-size: 1.8em; margin-bottom: 8px; }
+    h2 { font-size: 1.3em; margin-bottom: 12px; }
+    h3 { font-size: 1.1em; margin-bottom: 8px; }
+    p { margin-bottom: 12px; }
+    .subtitle { color: var(--muted); margin-bottom: 24px; }
+    .card {
+      background: var(--card-bg); border: 1px solid var(--border);
+      border-radius: 10px; padding: 20px; margin-bottom: 16px;
+      box-shadow: var(--card-shadow);
+    }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 24px; }
+    .stat { text-align: center; padding: 16px; }
+    .stat-value { font-size: 2em; font-weight: 700; color: var(--primary); }
+    .stat-label { font-size: 0.85em; color: var(--muted); }
+    .badge {
+      display: inline-block; padding: 2px 10px; border-radius: 99px;
+      font-size: 0.78em; font-weight: 600; text-transform: uppercase;
+    }
+    .badge-success { background: #dcfce7; color: var(--green); }
+    .badge-error { background: #fef2f2; color: var(--red); }
+    .badge-pending { background: #fefce8; color: var(--amber); }
+    .badge-running { background: #eff6ff; color: var(--blue); }
+    .badge-email { background: #f3e8ff; color: #7c3aed; }
+    .badge-scheduled { background: #ecfdf5; color: #059669; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
+    th { text-align: left; padding: 8px 12px; border-bottom: 2px solid var(--border); color: var(--muted); font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.03em; }
+    td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    .truncate { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mono { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.85em; }
+    .text-muted { color: var(--muted); }
+    .text-sm { font-size: 0.85em; }
+    .empty-state { text-align: center; padding: 40px 20px; color: var(--muted); }
+    .btn {
+      display: inline-block; padding: 10px 20px; border-radius: 8px;
+      font-weight: 600; text-decoration: none; cursor: pointer; border: none;
+      font-size: 0.95em; transition: background 0.15s;
+    }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    input[type="email"] {
+      width: 100%; padding: 10px 14px; border: 1px solid var(--border);
+      border-radius: 8px; font-size: 1em; margin-bottom: 12px;
+    }
+    input[type="email"]:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.1); }
+    .form-card { max-width: 420px; margin: 60px auto; }
+    .alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 0.9em; }
+    .alert-success { background: #dcfce7; color: #166534; }
+    .alert-error { background: #fef2f2; color: #991b1b; }
+    .hero { text-align: center; padding: 60px 20px 40px; }
+    .hero h1 { font-size: 2.4em; margin-bottom: 12px; }
+    .hero .subtitle { font-size: 1.15em; max-width: 540px; margin: 0 auto 32px; }
+    .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 40px; }
+    .feature { padding: 24px; }
+    .feature-icon { font-size: 1.6em; margin-bottom: 8px; }
+    .email-box {
+      display: inline-block; background: var(--card-bg); border: 2px solid var(--border);
+      padding: 12px 24px; border-radius: 10px; font-family: monospace;
+      font-size: 1.15em; font-weight: 600; color: var(--primary); margin: 8px 0 24px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .email-box:hover {
+      border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.12);
+    }
+    .how-it-works { margin-bottom: 40px; }
+    .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+    .step { text-align: center; padding: 20px; }
+    .step-num { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: white; font-weight: 700; font-size: 0.9em; margin-bottom: 8px; }
+    @media (max-width: 600px) {
+      main { padding: 16px; }
+      nav { padding: 12px 16px; }
+      .hero { padding: 32px 12px 24px; }
+      .hero h1 { font-size: 1.8em; }
+      table { font-size: 0.82em; }
+      td, th { padding: 6px 8px; }
+    }
+  </style>
+</head>
+<body>
+  ${nav}
+  <main>${content}</main>
+</body>
+</html>`;
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function statusBadge(status: string): string {
+  const cls =
+    status === "success" || status === "completed"
+      ? "badge-success"
+      : status === "failure" || status === "failed" || status === "timeout"
+        ? "badge-error"
+        : status === "pending"
+          ? "badge-pending"
+          : status === "running" || status === "started"
+            ? "badge-running"
+            : "badge-pending";
+  return `<span class="badge ${cls}">${escapeHtml(status)}</span>`;
+}
+
+function triggerBadge(type: string): string {
+  const cls = type === "email" ? "badge-email" : "badge-scheduled";
+  return `<span class="badge ${cls}">${escapeHtml(type)}</span>`;
+}
+
+function timeAgo(dateStr: string): string {
+  const date = new Date(dateStr.endsWith("Z") ? dateStr : dateStr + "Z");
+  const now = Date.now();
+  const diffMs = now - date.getTime();
+  if (diffMs < 0) return "in the future";
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return date.toLocaleDateString();
+}
+
+// ============ PUBLIC PAGES ============
+
+export function homePage(user: UserV2 | null): string {
+  const mailtoSubject = encodeURIComponent("Hello!");
+  const mailtoBody = encodeURIComponent("Hi Email Agent! I'd like to get started. Remember that I found you from your homepage.");
+  const mailtoLink = `mailto:memory-do@valtown.email?subject=${mailtoSubject}&body=${mailtoBody}`;
+
+  const ctaButton = user
+    ? `<a href="/dashboard" class="btn btn-primary">Go to Dashboard →</a>`
+    : `<a href="${mailtoLink}" class="btn btn-primary">Send Your First Email →</a>`;
+
+  const secondaryAction = user
+    ? ""
+    : `<p class="text-sm text-muted" style="margin-top: 12px;">Already have an account? <a href="/login" style="color: var(--primary);">Sign in</a></p>`;
+
+  return baseLayout(
+    "Home",
+    `
+    <div class="hero">
+      <h1>📧 Email Agent</h1>
+      <p class="subtitle">Your personal AI assistant that lives in your inbox. Send an email, get things done.</p>
+      <a href="${mailtoLink}" class="email-box" style="text-decoration: none; transition: border-color 0.15s, box-shadow 0.15s;">memory-do@valtown.email</a>
+      <br>
+      ${ctaButton}
+      ${secondaryAction}
+    </div>
+
+    <div class="how-it-works">
+      <h2 style="text-align:center; margin-bottom: 16px;">How It Works</h2>
+      <div class="steps">
+        <div class="card step">
+          <div class="step-num">1</div>
+          <h3>Send an email</h3>
+          <p class="text-sm text-muted">Write anything — a task, a memory, a question, an idea.</p>
+        </div>
+        <div class="card step">
+          <div class="step-num">2</div>
+          <h3>Agent processes it</h3>
+          <p class="text-sm text-muted">Claude boots your personal sandbox with full Linux tools and persistent memory.</p>
+        </div>
+        <div class="card step">
+          <div class="step-num">3</div>
+          <h3>Get a reply</h3>
+          <p class="text-sm text-muted">Results, follow-ups, and file attachments — all delivered back to your inbox.</p>
+        </div>
+      </div>
+    </div>
+
+    <h2 style="text-align:center; margin-bottom: 16px;">What It Can Do</h2>
+    <div class="features">
+      <div class="card feature">
+        <div class="feature-icon">🧠</div>
+        <h3>Remember things</h3>
+        <p class="text-sm text-muted">"I work at Acme Corp" · "My friend Sarah is at Google" · "I like chickens"</p>
+      </div>
+      <div class="card feature">
+        <div class="feature-icon">✅</div>
+        <h3>Manage tasks</h3>
+        <p class="text-sm text-muted">"Remind me Thursday to call the dentist" · "Every Monday, summarize my tasks"</p>
+      </div>
+      <div class="card feature">
+        <div class="feature-icon">🔍</div>
+        <h3>Research & fetch</h3>
+        <p class="text-sm text-muted">"What's the latest on WebAssembly?" · Fetches live data with curl, reads docs, writes reports.</p>
+      </div>
+      <div class="card feature">
+        <div class="feature-icon">💻</div>
+        <h3>Run code</h3>
+        <p class="text-sm text-muted">Full Bash, Node.js, Python, git, npm — your agent has a real dev environment.</p>
+      </div>
+      <div class="card feature">
+        <div class="feature-icon">📎</div>
+        <h3>Handle files</h3>
+        <p class="text-sm text-muted">Send attachments in, get generated files back. CSV, JSON, code, reports.</p>
+      </div>
+      <div class="card feature">
+        <div class="feature-icon">🎨</div>
+        <h3>Personalize</h3>
+        <p class="text-sm text-muted">"Call me Paul" · "Be more casual" · Your agent learns and remembers your preferences.</p>
+      </div>
+    </div>
+  `,
+    user,
+  );
+}
+
+// ============ AUTH PAGES ============
+
+export function loginPage(message?: string, error?: string): string {
+  const alert = message
+    ? `<div class="alert alert-success">${escapeHtml(message)}</div>`
+    : error
+      ? `<div class="alert alert-error">${escapeHtml(error)}</div>`
+      : "";
+
+  return baseLayout(
+    "Sign In",
+    `
+    <div class="form-card card">
+      <h2>Sign in to Email Agent</h2>
+      <p class="text-muted text-sm">Enter the email address you use with <strong>memory-do@valtown.email</strong> and we'll send you a magic link.</p>
+      ${alert}
+      <form method="POST" action="/auth/send-link">
+        <input type="email" name="email" placeholder="you@example.com" required autofocus>
+        <button type="submit" class="btn btn-primary" style="width:100%">Send Magic Link</button>
+      </form>
+    </div>
+  `,
+  );
+}
+
+export function magicLinkSentPage(email: string): string {
+  return baseLayout(
+    "Check Your Email",
+    `
+    <div class="form-card card" style="text-align:center;">
+      <div style="font-size: 3em; margin-bottom: 12px;">📬</div>
+      <h2>Check your email</h2>
+      <p>We sent a sign-in link to <strong>${escapeHtml(email)}</strong></p>
+      <p class="text-muted text-sm">Click the link in the email to sign in. It expires in 15 minutes.</p>
+      <br>
+      <a href="/login" class="text-sm" style="color: var(--primary);">Try a different email</a>
+    </div>
+  `,
+  );
+}
+
+export function emailVerifiedPage(email: string): string {
+  return baseLayout(
+    "Email Verified",
+    `
+    <div class="form-card card" style="text-align:center;">
+      <div style="font-size: 3em; margin-bottom: 12px;">🎉</div>
+      <h2>Email verified!</h2>
+      <p>Your email address <strong>${escapeHtml(email)}</strong> has been verified.</p>
+      <p class="text-muted text-sm">Your saved emails are now being processed. You'll receive replies in your inbox shortly.</p>
+      <br>
+      <p class="text-sm">You can now <a href="/login" style="color: var(--primary);">sign in to your dashboard</a> to see your executions and scheduled tasks.</p>
+    </div>
+  `,
+  );
+}
+
+export function authErrorPage(message: string): string {
+  return baseLayout(
+    "Auth Error",
+    `
+    <div class="form-card card" style="text-align:center;">
+      <div style="font-size: 3em; margin-bottom: 12px;">⚠️</div>
+      <h2>Link expired or invalid</h2>
+      <p class="text-muted">${escapeHtml(message)}</p>
+      <br>
+      <a href="/login" class="btn btn-primary">Try Again</a>
+    </div>
+  `,
+  );
+}
+
+// ============ DASHBOARD ============
+
+interface DashboardData {
+  user: UserV2;
+  executions: Record<string, unknown>[];
+  scheduledTasks: Record<string, unknown>[];
+  totalExecutions: number;
+  totalCost: number;
+}
+
+export function dashboardPage(data: DashboardData): string {
+  const { user, executions, scheduledTasks, totalExecutions, totalCost } = data;
+
+  const pendingTasks = scheduledTasks.filter(
+    (t) => t.status === "pending",
+  ).length;
+  const successRate =
+    totalExecutions > 0
+      ? Math.round(
+          (executions.filter((e) => e.status === "success").length /
+            Math.min(executions.length, totalExecutions)) *
+            100,
+        )
+      : 0;
+
+  // Stats cards
+  const stats = `
+    <div class="stat-grid">
+      <div class="card stat">
+        <div class="stat-value">${totalExecutions}</div>
+        <div class="stat-label">Total Executions</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${pendingTasks}</div>
+        <div class="stat-label">Pending Tasks</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">$${totalCost.toFixed(2)}</div>
+        <div class="stat-label">Total Cost</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${successRate}%</div>
+        <div class="stat-label">Success Rate (recent)</div>
+      </div>
+    </div>
+  `;
+
+  // Executions table
+  let executionsHtml: string;
+  if (executions.length === 0) {
+    executionsHtml = `<div class="empty-state">
+      <p>No executions yet.</p>
+      <p class="text-sm">Send an email to <strong>memory-do@valtown.email</strong> to get started!</p>
+    </div>`;
+  } else {
+    const rows = executions
+      .map((e) => {
+        const createdAt = (e.created_at as string) || "";
+        const elapsed = e.elapsed_ms
+          ? `${((e.elapsed_ms as number) / 1000).toFixed(1)}s`
+          : "—";
+        const cost = e.cost_usd
+          ? `$${(e.cost_usd as number).toFixed(4)}`
+          : "—";
+        const turns = e.turns ?? "—";
+        const errorMsg = e.error_message
+          ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 80))}</div>`
+          : "";
+
+        return `<tr>
+          <td>${triggerBadge(e.trigger_type as string)}</td>
+          <td>${statusBadge(e.status as string)}${errorMsg}</td>
+          <td class="mono">${turns}</td>
+          <td class="mono">${elapsed}</td>
+          <td class="mono">${cost}</td>
+          <td class="text-muted text-sm" title="${escapeHtml(createdAt)}">${timeAgo(createdAt)}</td>
+        </tr>`;
+      })
+      .join("");
+
+    executionsHtml = `
+      <div style="overflow-x: auto;">
+        <table>
+          <thead><tr>
+            <th>Trigger</th><th>Status</th><th>Turns</th><th>Duration</th><th>Cost</th><th>When</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  // Scheduled tasks table
+  let tasksHtml: string;
+  if (scheduledTasks.length === 0) {
+    tasksHtml = `<div class="empty-state"><p>No scheduled tasks.</p></div>`;
+  } else {
+    const taskRows = scheduledTasks
+      .map((t) => {
+        const nextRun = (t.next_run_at as string) || "";
+        const recurring = (t.is_recurring as number) === 1 ? "🔄 Yes" : "—";
+        return `<tr>
+          <td class="truncate" title="${escapeHtml(t.title as string)}">${escapeHtml(t.title as string)}</td>
+          <td>${statusBadge(t.status as string)}</td>
+          <td>${recurring}</td>
+          <td class="text-sm text-muted truncate" title="${escapeHtml(t.schedule_description as string || "")}">${escapeHtml(t.schedule_description as string || "—")}</td>
+          <td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${timeAgo(nextRun)}</td>
+        </tr>`;
+      })
+      .join("");
+
+    tasksHtml = `
+      <div style="overflow-x: auto;">
+        <table>
+          <thead><tr>
+            <th>Title</th><th>Status</th><th>Recurring</th><th>Schedule</th><th>Next Run</th>
+          </tr></thead>
+          <tbody>${taskRows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  // Account info
+  const volumeInfo = user.volume_slug
+    ? `<span class="badge badge-success">Active</span> <span class="mono text-sm">${escapeHtml(user.volume_slug)}</span>`
+    : `<span class="badge badge-pending">Not provisioned</span>`;
+
+  return baseLayout(
+    "Dashboard",
+    `
+    <h1>Dashboard</h1>
+    <p class="subtitle">Welcome back${user.name ? `, ${escapeHtml(user.name)}` : ""}.</p>
+
+    ${stats}
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Recent Executions</h2>
+      </div>
+      ${executionsHtml}
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Scheduled Tasks</h2>
+      </div>
+      ${tasksHtml}
+    </div>
+
+    <div class="card">
+      <h2>Account</h2>
+      <table>
+        <tr><td class="text-muted" style="width:140px">Email</td><td class="mono">${escapeHtml(user.email)}</td></tr>
+        <tr><td class="text-muted">Name</td><td>${user.name ? escapeHtml(user.name) : '<span class="text-muted">—</span>'}</td></tr>
+        <tr><td class="text-muted">Sandbox Volume</td><td>${volumeInfo}</td></tr>
+        <tr><td class="text-muted">Member since</td><td>${new Date(user.created_at.endsWith("Z") ? user.created_at : user.created_at + "Z").toLocaleDateString()}</td></tr>
+      </table>
+    </div>
+  `,
+    user,
+  );
+}
+
+// ============ ADMIN DASHBOARD ============
+
+interface AdminDashboardData {
+  currentUser: UserV2;
+  allUsers: Record<string, unknown>[];
+  recentExecutions: Record<string, unknown>[];
+  totalUsers: number;
+  totalExecutions: number;
+  totalCost: number;
+  costPerUser: Record<string, unknown>[];
+  pendingVerifications: number;
+  pendingTasks: number;
+}
+
+export function adminDashboardPage(data: AdminDashboardData): string {
+  const {
+    currentUser,
+    allUsers,
+    recentExecutions,
+    totalUsers,
+    totalExecutions,
+    totalCost,
+    costPerUser,
+    pendingVerifications,
+    pendingTasks,
+  } = data;
+
+  // Stats
+  const stats = `
+    <div class="stat-grid">
+      <div class="card stat">
+        <div class="stat-value">${totalUsers}</div>
+        <div class="stat-label">Total Users</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${totalExecutions}</div>
+        <div class="stat-label">Total Executions</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${totalCost.toFixed(2)}</div>
+        <div class="stat-label">Total Cost</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${pendingVerifications}</div>
+        <div class="stat-label">Pending Verifications</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${pendingTasks}</div>
+        <div class="stat-label">Pending Tasks</div>
+      </div>
+    </div>
+  `;
+
+  // Cost per user table
+  let costPerUserHtml: string;
+  if (costPerUser.length === 0) {
+    costPerUserHtml = `<div class="empty-state"><p>No execution data yet.</p></div>`;
+  } else {
+    const costRows = costPerUser
+      .map((row) => {
+        const cost = (row.total_cost as number) || 0;
+        const execs = (row.execution_count as number) || 0;
+        const avgCost = execs > 0 ? cost / execs : 0;
+        return `<tr>
+          <td><a href="/admin/user/${encodeURIComponent(row.email as string)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(row.email as string)}</a></td>
+          <td>${escapeHtml((row.name as string) || "—")}</td>
+          <td class="mono">${execs}</td>
+          <td class="mono">${cost.toFixed(4)}</td>
+          <td class="mono">${avgCost.toFixed(4)}</td>
+        </tr>`;
+      })
+      .join("");
+
+    costPerUserHtml = `
+      <div style="overflow-x: auto;">
+        <table>
+          <thead><tr>
+            <th>Email</th><th>Name</th><th>Executions</th><th>Total Cost</th><th>Avg Cost</th>
+          </tr></thead>
+          <tbody>${costRows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  // All users table
+  const userRows = allUsers
+    .map((u) => {
+      const status = u.status as string;
+      const admin = (u.is_admin as number) === 1;
+      const volume = u.volume_slug
+        ? `<span class="badge badge-success">Active</span>`
+        : `<span class="badge badge-pending">None</span>`;
+      const statusBadgeHtml =
+        status === "verified"
+          ? `<span class="badge badge-success">verified</span>`
+          : `<span class="badge badge-pending">pending</span>`;
+      const adminBadge = admin ? ` <span class="badge badge-running">admin</span>` : "";
+      const createdAt = (u.created_at as string) || "";
+
+      return `<tr>
+        <td><a href="/admin/user/${encodeURIComponent(u.email as string)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(u.email as string)}</a></td>
+        <td>${escapeHtml((u.name as string) || "—")}</td>
+        <td>${statusBadgeHtml}${adminBadge}</td>
+        <td>${volume}</td>
+        <td class="text-muted text-sm" title="${escapeHtml(createdAt)}">${timeAgo(createdAt)}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const usersHtml = `
+    <div style="overflow-x: auto;">
+      <table>
+        <thead><tr>
+          <th>Email</th><th>Name</th><th>Status</th><th>Volume</th><th>Joined</th>
+        </tr></thead>
+        <tbody>${userRows}</tbody>
+      </table>
+    </div>`;
+
+  // Recent executions (all users)
+  let executionsHtml: string;
+  if (recentExecutions.length === 0) {
+    executionsHtml = `<div class="empty-state"><p>No executions yet.</p></div>`;
+  } else {
+    const execRows = recentExecutions
+      .map((e) => {
+        const createdAt = (e.created_at as string) || "";
+        const elapsed = e.elapsed_ms
+          ? `${((e.elapsed_ms as number) / 1000).toFixed(1)}s`
+          : "—";
+        const cost = e.cost_usd
+          ? `${(e.cost_usd as number).toFixed(4)}`
+          : "—";
+        const turns = e.turns ?? "—";
+        const userEmail = (e.user_email as string) || "—";
+        const errorMsg = e.error_message
+          ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 60))}</div>`
+          : "";
+
+        return `<tr>
+          <td class="text-sm"><a href="/admin/user/${encodeURIComponent(userEmail)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(userEmail)}</a></td>
+          <td>${triggerBadge(e.trigger_type as string)}</td>
+          <td>${statusBadge(e.status as string)}${errorMsg}</td>
+          <td class="mono">${turns}</td>
+          <td class="mono">${elapsed}</td>
+          <td class="mono">${cost}</td>
+          <td class="text-muted text-sm" title="${escapeHtml(createdAt)}">${timeAgo(createdAt)}</td>
+        </tr>`;
+      })
+      .join("");
+
+    executionsHtml = `
+      <div style="overflow-x: auto;">
+        <table>
+          <thead><tr>
+            <th>User</th><th>Trigger</th><th>Status</th><th>Turns</th><th>Duration</th><th>Cost</th><th>When</th>
+          </tr></thead>
+          <tbody>${execRows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  return baseLayout(
+    "Admin",
+    `
+    <h1>🛡️ Admin Dashboard</h1>
+    <p class="subtitle">System-wide overview across all users.</p>
+
+    ${stats}
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Cost Per User</h2>
+      </div>
+      ${costPerUserHtml}
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>All Users</h2>
+      </div>
+      ${usersHtml}
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Recent Executions (all users)</h2>
+      </div>
+      ${executionsHtml}
+    </div>
+  `,
+    currentUser,
+  );
+}
+
+// ============ ADMIN USER DETAIL ============
+
+interface AdminUserDetailData {
+  currentUser: UserV2;
+  targetUser: Record<string, unknown>;
+  executions: Record<string, unknown>[];
+  scheduledTasks: Record<string, unknown>[];
+  totalExecutions: number;
+  totalCost: number;
+  pendingEmails: number;
+}
+
+export function adminUserDetailPage(data: AdminUserDetailData): string {
+  const {
+    currentUser,
+    targetUser,
+    executions,
+    scheduledTasks,
+    totalExecutions,
+    totalCost,
+    pendingEmails,
+  } = data;
+
+  const email = targetUser.email as string;
+  const name = (targetUser.name as string) || "—";
+  const status = targetUser.status as string;
+  const isAdmin = (targetUser.is_admin as number) === 1;
+  const volumeSlug = targetUser.volume_slug as string | null;
+  const createdAt = (targetUser.created_at as string) || "";
+
+  const statusBadgeHtml =
+    status === "verified"
+      ? `<span class="badge badge-success">verified</span>`
+      : `<span class="badge badge-pending">pending</span>`;
+  const adminBadge = isAdmin ? ` <span class="badge badge-running">admin</span>` : "";
+  const volumeInfo = volumeSlug
+    ? `<span class="badge badge-success">Active</span> <span class="mono text-sm">${escapeHtml(volumeSlug)}</span>`
+    : `<span class="badge badge-pending">Not provisioned</span>`;
+
+  // Stats
+  const stats = `
+    <div class="stat-grid">
+      <div class="card stat">
+        <div class="stat-value">${totalExecutions}</div>
+        <div class="stat-label">Executions</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${totalCost.toFixed(2)}</div>
+        <div class="stat-label">Total Cost</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${scheduledTasks.length}</div>
+        <div class="stat-label">Scheduled Tasks</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">${pendingEmails}</div>
+        <div class="stat-label">Pending Emails</div>
+      </div>
+    </div>
+  `;
+
+  // User info
+  const userInfo = `
+    <div class="card">
+      <h2>User Info</h2>
+      <table>
+        <tr><td class="text-muted" style="width:140px">Email</td><td class="mono">${escapeHtml(email)}</td></tr>
+        <tr><td class="text-muted">Name</td><td>${escapeHtml(name)}</td></tr>
+        <tr><td class="text-muted">Status</td><td>${statusBadgeHtml}${adminBadge}</td></tr>
+        <tr><td class="text-muted">Sandbox Volume</td><td>${volumeInfo}</td></tr>
+        <tr><td class="text-muted">Member since</td><td>${createdAt ? new Date(createdAt.endsWith("Z") ? createdAt : createdAt + "Z").toLocaleDateString() : "—"}</td></tr>
+      </table>
+    </div>
+  `;
+
+  // Executions table
+  let executionsHtml: string;
+  if (executions.length === 0) {
+    executionsHtml = `<div class="empty-state"><p>No executions yet.</p></div>`;
+  } else {
+    const rows = executions
+      .map((e) => {
+        const cAt = (e.created_at as string) || "";
+        const elapsed = e.elapsed_ms ? `${((e.elapsed_ms as number) / 1000).toFixed(1)}s` : "—";
+        const cost = e.cost_usd ? `${(e.cost_usd as number).toFixed(4)}` : "—";
+        const turns = e.turns ?? "—";
+        const errorMsg = e.error_message
+          ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 80))}</div>`
+          : "";
+        return `<tr>
+          <td>${triggerBadge(e.trigger_type as string)}</td>
+          <td>${statusBadge(e.status as string)}${errorMsg}</td>
+          <td class="mono">${turns}</td>
+          <td class="mono">${elapsed}</td>
+          <td class="mono">${cost}</td>
+          <td class="text-muted text-sm" title="${escapeHtml(cAt)}">${timeAgo(cAt)}</td>
+        </tr>`;
+      })
+      .join("");
+
+    executionsHtml = `
+      <div style="overflow-x: auto;">
+        <table>
+          <thead><tr>
+            <th>Trigger</th><th>Status</th><th>Turns</th><th>Duration</th><th>Cost</th><th>When</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  // Scheduled tasks
+  let tasksHtml: string;
+  if (scheduledTasks.length === 0) {
+    tasksHtml = `<div class="empty-state"><p>No scheduled tasks.</p></div>`;
+  } else {
+    const taskRows = scheduledTasks
+      .map((t) => {
+        const nextRun = (t.next_run_at as string) || "";
+        const recurring = (t.is_recurring as number) === 1 ? "🔄 Yes" : "—";
+        return `<tr>
+          <td class="truncate" title="${escapeHtml(t.title as string)}">${escapeHtml(t.title as string)}</td>
+          <td>${statusBadge(t.status as string)}</td>
+          <td>${recurring}</td>
+          <td class="text-sm text-muted truncate">${escapeHtml(t.schedule_description as string || "—")}</td>
+          <td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${timeAgo(nextRun)}</td>
+        </tr>`;
+      })
+      .join("");
+
+    tasksHtml = `
+      <div style="overflow-x: auto;">
+        <table>
+          <thead><tr>
+            <th>Title</th><th>Status</th><th>Recurring</th><th>Schedule</th><th>Next Run</th>
+          </tr></thead>
+          <tbody>${taskRows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  return baseLayout(
+    `User: ${email}`,
+    `
+    <p><a href="/admin" style="color: var(--primary); text-decoration: none;">← Back to Admin</a></p>
+    <h1>${escapeHtml(name !== "—" ? name : email)}</h1>
+    <p class="subtitle">${escapeHtml(email)}</p>
+
+    ${stats}
+    ${userInfo}
+
+    <div class="card">
+      <div class="card-header"><h2>Executions</h2></div>
+      ${executionsHtml}
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h2>Scheduled Tasks</h2></div>
+      ${tasksHtml}
+    </div>
+  `,
+    currentUser,
+  );
+}
+
+// ============ JSON API ============
+
+export function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function htmlResponse(html: string, status = 200, headers?: Record<string, string>): Response {
+  return new Response(html, {
+    status,
+    headers: { "Content-Type": "text/html; charset=utf-8", ...headers },
+  });
+}
+
+export function redirect(url: string, headers?: Record<string, string>): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { Location: url, ...headers },
+  });
+}
