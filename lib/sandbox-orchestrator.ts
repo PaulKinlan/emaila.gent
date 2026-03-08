@@ -90,8 +90,8 @@ export interface ScheduleRequest {
 // ============ VOLUME MANAGEMENT ============
 
 async function ensureAgentVolume(client: Client, user: UserV2, agent: AgentV2): Promise<string> {
-  const agentSlug = agent.agent_address.split("@")[0];
-  const volumeSlug = `email-agent-${user.id}-${agentSlug}`;
+  const agentSlug = slugify(agent.agent_address.split("@")[0]).slice(0, 40);
+  const volumeSlug = `email-agent-${user.id}-${agentSlug || "default"}`;
 
   if (agent.volume_slug) {
     try {

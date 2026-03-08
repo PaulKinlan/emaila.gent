@@ -140,8 +140,11 @@ export async function initDatabase() {
     await sql`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS agent_address TEXT DEFAULT 'agent@emaila.gent'`;
   } catch { /* column may already exist */ }
 
-  // Migrate existing user volume/sandbox data into agents table
-  await migrateUsersToAgents();
+  // Migrate existing user volume/sandbox data into agents table (only when needed)
+  const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
+  if (agent_count === 0) {
+    await migrateUsersToAgents();
+  }
 
   // Create indexes (IF NOT EXISTS is implicit with CREATE INDEX ... ON ... if using DO blocks,
   // but simpler to just catch errors or use a migration tool. For now, use a safe approach.)
@@ -179,18 +182,16 @@ async function migrateUsersToAgents() {
   `;
 
   for (const u of usersWithVolumes) {
-    // Check if default agent already exists
-    const existing = await sql`
-      SELECT id FROM agents WHERE user_id = ${u.id} AND agent_address = 'agent@emaila.gent'
-    `;
-    if (existing.length > 0) continue;
-
-    await sql`
+    const insertedAgents = await sql`
       INSERT INTO agents (user_id, agent_address, agent_name, is_default, volume_slug, volume_id, volume_region, sandbox_snapshot, sandbox_id)
       VALUES (${u.id}, 'agent@emaila.gent', 'Agent', true,
               ${u.volume_slug}, ${u.volume_id}, ${u.volume_region}, ${u.sandbox_snapshot}, ${u.sandbox_id})
+      ON CONFLICT (user_id, agent_address) DO NOTHING
+      RETURNING id
     `;
-    console.log(`🔄 Migrated user ${u.id} volume to agents table`);
+    if (insertedAgents.length > 0) {
+      console.log(`🔄 Migrated user ${u.id} volume to agents table`);
+    }
   }
 
   // Backfill agent_id on scheduled_tasks
@@ -606,25 +607,31 @@ export async function getOrCreateAgent(
   agentAddress: string,
 ): Promise<{ agent: AgentV2; isNew: boolean }> {
   const addr = agentAddress.toLowerCase();
-
-  const existing = await sql`
-    SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
-  `;
-  if (existing.length > 0) {
-    return { agent: rowToAgent(existing[0]), isNew: false };
-  }
-
   const agentName = deriveAgentName(addr);
   const isDefault = addr === "agent@emaila.gent";
 
-  const result = await sql`
+  // Atomic INSERT with ON CONFLICT to avoid race conditions on (user_id, agent_address)
+  const insertResult = await sql`
     INSERT INTO agents (user_id, agent_address, agent_name, is_default)
     VALUES (${userId}, ${addr}, ${agentName}, ${isDefault})
+    ON CONFLICT (user_id, agent_address) DO NOTHING
     RETURNING *
   `;
 
-  console.log(`🤖 Created new agent "${agentName}" (${addr}) for user ${userId}`);
-  return { agent: rowToAgent(result[0]), isNew: true };
+  if (insertResult.length > 0) {
+    console.log(`🤖 Created new agent "${agentName}" (${addr}) for user ${userId}`);
+    return { agent: rowToAgent(insertResult[0]), isNew: true };
+  }
+
+  // Row already existed — fetch it
+  const existing = await sql`
+    SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
+  `;
+  if (existing.length === 0) {
+    throw new Error(`Agent record for user_id=${userId}, agent_address=${addr} not found after conflict`);
+  }
+
+  return { agent: rowToAgent(existing[0]), isNew: false };
 }
 
 export async function getAgentById(agentId: number): Promise<AgentV2 | undefined> {

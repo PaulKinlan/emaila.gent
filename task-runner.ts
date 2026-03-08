@@ -49,11 +49,11 @@ export async function runScheduledTasks() {
       continue;
     }
 
+    // Resolve the agent for this task (outside try so it's available in catch for failure emails)
+    let agent: AgentV2 | null = null;
+
     try {
       await updateScheduledTaskStatus(task.id, "running");
-
-      // Resolve the agent for this task
-      let agent: AgentV2;
       if (task.agent_id) {
         const a = await getAgentById(task.agent_id);
         if (!a) {
@@ -69,12 +69,12 @@ export async function runScheduledTasks() {
         agent = defaultAgent;
       }
 
-      const agentAddress = agent.agent_address;
-      const fromAddr = `${agent.agent_name} <${agentAddress}>`;
+      const agentAddress = agent!.agent_address;
+      const fromAddr = `${agent!.agent_name} <${agentAddress}>`;
 
       const result = await executeSandboxTask(
         user,
-        agent,
+        agent!,
         { title: task.title, description: task.description },
         { type: "scheduled_task", id: String(task.id) },
       );
@@ -95,7 +95,7 @@ export async function runScheduledTasks() {
               nextRunAt: parsed.nextRunAt,
               scheduleDescription: schedule.schedule,
               isRecurring: schedule.is_recurring,
-              agentId: agent.id,
+              agentId: agent!.id,
             });
             console.log(`⏰ New schedule from agent: "${schedule.title}" → ${schedule.schedule}`);
           } catch (err) {
@@ -164,13 +164,15 @@ ${htmlBody}
       await updateScheduledTaskStatus(task.id, "failed");
       console.error(`❌ Task ${task.id} failed:`, errMsg);
 
-      // Notify user of failure — use agent address if available
-      const failReplyTo = task.agent_address || AGENT_EMAIL;
+      // Notify user of failure — use resolved agent for consistent from/replyTo
+      const failAddress = agent?.agent_address || AGENT_EMAIL;
+      const failFrom = agent ? `${agent.agent_name} <${failAddress}>` : undefined;
       try {
         await sendEmail({
+          from: failFrom,
           to: user.email,
           subject: `Task failed: ${task.title}`,
-          replyTo: failReplyTo,
+          replyTo: failAddress,
           text: `I'm sorry, I encountered an error while working on "${task.title}":\n\n${errMsg}\n\nI'll try again if this is a recurring task.`,
         });
       } catch { /* silently fail */ }
