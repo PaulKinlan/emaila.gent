@@ -1,7 +1,8 @@
 {
   "tasks": {
     "dev": "deno run --allow-net --allow-env --allow-read --allow-write --watch main.ts",
-    "start": "deno run --allow-net --allow-env --allow-read --allow-write main.ts"
+    "start": "deno run --allow-net --allow-env --allow-read --allow-write main.ts",
+    "import-data": "deno run --allow-net --allow-env --allow-read scripts/import-sqlite-data.ts"
   },
   "imports": {
     "postgres": "https://deno.land/x/postgresjs@v3.4.5/mod.js",
