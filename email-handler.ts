@@ -142,7 +142,7 @@ Once verified, you'll have your own personal AI agent — just email ${AGENT_EMA
 
 REMEMBER ANYTHING
   "I work at Acme Corp" / "My dentist is Dr. Lee at 555-1234"
-  Your agent remembers everything you tell it, organized into personal notes that persist forever.
+  Your agent remembers important things you tell it, organized into personal notes that persist across sessions.
 
 TASKS & REMINDERS
   "Remind me Thursday to call the dentist"
@@ -160,7 +160,7 @@ CODE & DATA
 
 GIT & DEVELOPMENT
   "Clone my repo and summarize the open issues"
-  Your agent has a persistent workspace with git, SSH keys, and dev tools.
+  Your agent has a persistent workspace with git, supports SSH keys you add, and dev tools.
 
 PEOPLE & IDEAS
   "Save this idea: an app that tracks houseplants"
@@ -223,7 +223,7 @@ Your first email has been saved and will be processed as soon as you verify.
       <td style="padding: 10px 0;">
         <strong>Git &amp; development</strong><br>
         <span style="color: #666;">"Clone my repo and summarize the open issues"</span><br>
-        <span style="color: #888; font-size: 0.85em;">Persistent workspace with git, SSH keys, and dev tools across sessions.</span>
+        <span style="color: #888; font-size: 0.85em;">Persistent workspace with git, SSH key support, and dev tools across sessions.</span>
       </td>
     </tr>
     <tr>
