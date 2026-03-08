@@ -83,6 +83,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<{ id: string }>
  * https://resend.com/docs/dashboard/webhooks/event-types#emailreceived
  */
 export interface InboundEmail {
+  emailId: string | null;
   from: string;
   to: string[];
   subject: string | null;
@@ -101,17 +102,20 @@ export interface InboundAttachment {
 /**
  * Parse a Resend inbound webhook payload into our InboundEmail type.
  *
+ * NOTE: The webhook payload contains metadata only — it does NOT include the
+ * email body (html/text) or attachment content. The caller must use
+ * `retrieveReceivedEmail(emailId)` to fetch the full content.
+ *
  * Resend webhook payload for email.received:
  * {
  *   "type": "email.received",
  *   "created_at": "...",
  *   "data": {
+ *     "email_id": "...",
  *     "from": "sender@example.com",
  *     "to": ["recipient@yourdomain.com"],
  *     "subject": "...",
- *     "text": "...",
- *     "html": "...",
- *     "attachments": [{ "filename": "...", "content_type": "...", "size": ..., "content": "..." }]
+ *     "attachments": [{ "filename": "...", "content_type": "...", "size": ... }]
  *   }
  * }
  */
@@ -135,11 +139,68 @@ export function parseInboundWebhook(payload: Record<string, unknown>): InboundEm
   }
 
   return {
+    emailId: (data.email_id as string) || null,
     from: data.from as string,
     to: Array.isArray(data.to) ? data.to as string[] : [data.to as string],
     subject: (data.subject as string) || null,
     text: (data.text as string) || null,
     html: (data.html as string) || null,
+    attachments,
+  };
+}
+
+/**
+ * Retrieve the full content of a received email via the Resend API.
+ *
+ * The email.received webhook does NOT include the email body (html/text) or
+ * attachment content. This function calls GET /emails/receiving/{id} to fetch
+ * the complete email including body and headers.
+ *
+ * See: https://resend.com/docs/api-reference/emails/retrieve-received-email
+ */
+export async function retrieveReceivedEmail(emailId: string): Promise<{
+  html: string | null;
+  text: string | null;
+  headers: Record<string, string>[];
+  attachments: InboundAttachment[];
+}> {
+  const apiKey = Deno.env.get("RESEND_API_KEY");
+  if (!apiKey) {
+    throw new Error("RESEND_API_KEY environment variable is not set");
+  }
+
+  console.log(`📨 Retrieving received email content from Resend API (id: ${emailId})`);
+
+  const response = await fetch(`${RESEND_API_URL}/emails/receiving/${emailId}`, {
+    method: "GET",
+    headers: {
+      "Authorization": `Bearer ${apiKey}`,
+    },
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Resend Retrieve Received Email API error (${response.status}): ${errorText}`);
+  }
+
+  const data = await response.json();
+
+  const attachments: InboundAttachment[] = [];
+  if (Array.isArray(data.attachments)) {
+    for (const att of data.attachments) {
+      attachments.push({
+        name: att.filename || att.name || "attachment",
+        type: att.content_type || att.type || "application/octet-stream",
+        size: att.size || 0,
+        content: att.content || "",
+      });
+    }
+  }
+
+  return {
+    html: data.html || null,
+    text: data.text || null,
+    headers: data.headers || [],
     attachments,
   };
 }

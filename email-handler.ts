@@ -33,8 +33,13 @@ const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
 
 /**
  * Generate a fingerprint for deduplication.
+ * Prefers emailId when available (stable, unique). Falls back to a hash
+ * of from/subject/body for legacy payloads without an email ID.
  */
 function emailFingerprint(email: InboundEmail): string {
+  if (email.emailId) {
+    return `email-${email.emailId}`;
+  }
   const bodySnippet = (email.text || email.html || "").slice(0, 200);
   const raw = `${email.from}|${email.subject || ""}|${bodySnippet}`;
   let hash = 0;

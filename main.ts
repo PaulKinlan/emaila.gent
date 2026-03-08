@@ -47,7 +47,7 @@ import {
   htmlResponse,
   redirect,
 } from "./lib/pages.ts";
-import { parseInboundWebhook, verifyWebhookSignature } from "./lib/email.ts";
+import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail } from "./lib/email.ts";
 import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
 import { runScheduledTasks } from "./task-runner.ts";
 
@@ -101,8 +101,39 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         return new Response("Bad Request", { status: 400 });
       }
 
-      // Process asynchronously — return 200 immediately so Resend doesn't retry
-      handleInboundEmail(email).catch((err) => {
+      // Retrieve full email content and process asynchronously.
+      // Return 200 immediately so Resend doesn't retry on slow responses.
+      // The webhook payload does NOT include the email body (html/text) or
+      // attachment content — we must call the Retrieve Received Email API.
+      let processingPromise: Promise<unknown>;
+      if (email.emailId) {
+        processingPromise = retrieveReceivedEmail(email.emailId)
+          .then((fullEmail) => {
+            const enrichedEmail = {
+              ...email,
+              html: fullEmail.html ?? email.html,
+              text: fullEmail.text ?? email.text,
+              attachments:
+                fullEmail.attachments && fullEmail.attachments.length > 0
+                  ? fullEmail.attachments
+                  : email.attachments,
+            };
+            console.log(`📨 Retrieved full email content for ${email.emailId}`);
+            return handleInboundEmail(enrichedEmail);
+          })
+          .catch((err) => {
+            console.error(
+              `⚠️ Failed to retrieve email content (id: ${email.emailId}), proceeding with webhook data:`,
+              err,
+            );
+            return handleInboundEmail(email);
+          });
+      } else {
+        console.warn("⚠️ No email_id in webhook payload, using webhook data directly");
+        processingPromise = handleInboundEmail(email);
+      }
+
+      processingPromise.catch((err) => {
         console.error("❌ Email handler error:", err);
       });
 
