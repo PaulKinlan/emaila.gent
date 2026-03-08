@@ -15,6 +15,7 @@
 const RESEND_API_URL = "https://api.resend.com";
 
 export interface SendEmailOptions {
+  from?: string;
   to: string;
   subject: string;
   text?: string;
@@ -36,7 +37,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<{ id: string }>
     throw new Error("RESEND_API_KEY environment variable is not set");
   }
 
-  const fromAddress = Deno.env.get("EMAIL_FROM") || "Email Agent <agent@emaila.gent>";
+  const fromAddress = opts.from || Deno.env.get("EMAIL_FROM") || "Email Agent <agent@emaila.gent>";
 
   const body: Record<string, unknown> = {
     from: fromAddress,

@@ -25,6 +25,7 @@ import {
   verifyEmailToken,
   verifyUser,
   getUserV2,
+  getUserAgents,
 } from "./db/schema.ts";
 import {
   sendMagicLink,
@@ -236,18 +237,24 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const user = await getSessionUser(req);
     if (!user) return redirect("/login");
 
-    const [executions, scheduledTasks, totalExecResult, totalCostResult] =
+    const [executions, scheduledTasks, totalExecResult, totalCostResult, agents] =
       await Promise.all([
-        sql`SELECT * FROM sandbox_executions WHERE user_id = ${user.id} ORDER BY created_at DESC LIMIT 50`,
-        sql`SELECT * FROM scheduled_tasks WHERE user_id = ${user.id}
-            ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, next_run_at DESC LIMIT 50`,
+        sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
+            LEFT JOIN agents a ON se.agent_id = a.id
+            WHERE se.user_id = ${user.id} ORDER BY se.created_at DESC LIMIT 50`,
+        sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
+            LEFT JOIN agents a ON st.agent_id = a.id
+            WHERE st.user_id = ${user.id}
+            ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
         sql`SELECT COUNT(*) as count FROM sandbox_executions WHERE user_id = ${user.id}`,
         sql`SELECT COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${user.id}`,
+        getUserAgents(user.id),
       ]);
 
     return htmlResponse(
       dashboardPage({
         user,
+        agents,
         executions: executions as unknown as Record<string, unknown>[],
         scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
         totalExecutions: Number(totalExecResult[0].count),
@@ -274,8 +281,10 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
             GROUP BY u.id, u.email, u.name ORDER BY total_cost DESC`,
         sql`SELECT COUNT(*) as count FROM users WHERE status = 'pending_verification'`,
         sql`SELECT COUNT(*) as count FROM scheduled_tasks WHERE status = 'pending'`,
-        sql`SELECT se.*, u.email as user_email FROM sandbox_executions se
-            JOIN users u ON se.user_id = u.id ORDER BY se.created_at DESC LIMIT 100`,
+        sql`SELECT se.*, u.email as user_email, a.agent_name, a.agent_address FROM sandbox_executions se
+            JOIN users u ON se.user_id = u.id
+            LEFT JOIN agents a ON se.agent_id = a.id
+            ORDER BY se.created_at DESC LIMIT 100`,
       ]);
 
     return htmlResponse(
@@ -308,20 +317,26 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const targetUser = targetUserResult[0] as unknown as Record<string, unknown>;
     const targetUserId = targetUser.id as number;
 
-    const [executions, scheduledTasks, totalExecResult, totalCostResult, pendingEmailResult] =
+    const [executions, scheduledTasks, totalExecResult, totalCostResult, pendingEmailResult, agents] =
       await Promise.all([
-        sql`SELECT * FROM sandbox_executions WHERE user_id = ${targetUserId} ORDER BY created_at DESC LIMIT 50`,
-        sql`SELECT * FROM scheduled_tasks WHERE user_id = ${targetUserId}
-            ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, next_run_at DESC LIMIT 50`,
+        sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
+            LEFT JOIN agents a ON se.agent_id = a.id
+            WHERE se.user_id = ${targetUserId} ORDER BY se.created_at DESC LIMIT 50`,
+        sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
+            LEFT JOIN agents a ON st.agent_id = a.id
+            WHERE st.user_id = ${targetUserId}
+            ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
         sql`SELECT COUNT(*) as count FROM sandbox_executions WHERE user_id = ${targetUserId}`,
         sql`SELECT COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${targetUserId}`,
         sql`SELECT COUNT(*) as count FROM pending_emails WHERE user_id = ${targetUserId}`,
+        getUserAgents(targetUserId),
       ]);
 
     return htmlResponse(
       adminUserDetailPage({
         currentUser: user,
         targetUser,
+        agents,
         executions: executions as unknown as Record<string, unknown>[],
         scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
         totalExecutions: Number(totalExecResult[0].count),

@@ -12,13 +12,16 @@ import { marked } from "marked";
 import {
   initDatabase,
   getOrCreateUserV2,
+  getOrCreateAgent,
   addScheduledTask,
   storePendingEmail,
   createEmailVerificationToken,
   getPendingEmails,
   deletePendingEmails,
   claimEmailProcessing,
+  extractEmail,
   type UserV2,
+  type AgentV2,
 } from "./db/schema.ts";
 import { sendEmail, type InboundEmail } from "./lib/email.ts";
 import {
@@ -30,6 +33,27 @@ import { parseSchedule } from "./lib/scheduler.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
+
+/**
+ * Resolve which @emaila.gent agent address was targeted.
+ * Picks the first @emaila.gent address from the To: header.
+ */
+function resolveAgentAddress(toAddresses: string[]): string {
+  if (!toAddresses || toAddresses.length === 0) return AGENT_EMAIL;
+  for (const addr of toAddresses) {
+    const bare = extractEmail(addr);
+    if (bare.endsWith("@emaila.gent")) return bare;
+  }
+  return AGENT_EMAIL;
+}
+
+/**
+ * Build a display "From" header for an agent.
+ * e.g. agentName="Bob", agentAddress="bob@emaila.gent" → "Bob <bob@emaila.gent>"
+ */
+function agentFromAddress(agentName: string, agentAddress: string): string {
+  return `${agentName} <${agentAddress}>`;
+}
 
 /**
  * Generate a fingerprint for deduplication.
@@ -277,7 +301,7 @@ This link expires in 24 hours. Once you verify, all your saved emails will be pr
 // ============ MAIN HANDLER ============
 
 export async function handleInboundEmail(email: InboundEmail) {
-  console.log(`📧 Email received from: ${email.from}, subject: ${email.subject}`);
+  console.log(`📧 Email received from: ${email.from}, to: ${email.to?.join(", ")}, subject: ${email.subject}`);
 
   // Guard against self-send loops
   if (email.from.includes("@emaila.gent")) {
@@ -296,6 +320,10 @@ export async function handleInboundEmail(email: InboundEmail) {
 
   await initDatabase();
 
+  // Resolve which agent was targeted from the To: address
+  const agentAddress = resolveAgentAddress(email.to);
+  console.log(`🤖 Target agent address: ${agentAddress}`);
+
   // 1. Get or create user
   const { user, isNew } = await getOrCreateUserV2(email.from);
   console.log(`👤 User: ${user.email} (id: ${user.id}, status: ${user.status}, isNew: ${isNew})`);
@@ -312,6 +340,7 @@ export async function handleInboundEmail(email: InboundEmail) {
       subject: email.subject,
       body,
       attachmentsJson,
+      agentAddress,
     });
 
     try {
@@ -324,17 +353,20 @@ export async function handleInboundEmail(email: InboundEmail) {
     return;
   }
 
-  // 3. User is verified — process normally
-  await processVerifiedEmail(user, email);
+  // 3. User is verified — resolve/create agent and process
+  const { agent } = await getOrCreateAgent(user.id, agentAddress);
+  console.log(`🤖 Agent: ${agent.agent_name} (id: ${agent.id}, address: ${agent.agent_address})`);
+  await processVerifiedEmail(user, agent, email);
 }
 
-async function processVerifiedEmail(user: UserV2, email: InboundEmail) {
+async function processVerifiedEmail(user: UserV2, agent: AgentV2, email: InboundEmail) {
   const subject = email.subject || "Your message";
   const taskDescription = buildTaskDescription(email);
 
-  console.log("🚀 Launching sandbox for task execution...");
+  console.log(`🚀 Launching sandbox for agent ${agent.agent_name} (${agent.agent_address})...`);
   const result = await executeSandboxTask(
     user,
+    agent,
     { title: subject, description: taskDescription },
     { type: "email" },
   );
@@ -346,7 +378,7 @@ async function processVerifiedEmail(user: UserV2, email: InboundEmail) {
     console.log(`⏰ Agent requested ${result.schedules.length} schedule(s)`);
     for (const schedule of result.schedules) {
       try {
-        await processScheduleRequest(user.id, schedule);
+        await processScheduleRequest(user.id, agent.id, schedule);
         console.log(`⏰ Scheduled: "${schedule.title}" → ${schedule.schedule}`);
       } catch (err) {
         console.error(`Failed to schedule "${schedule.title}":`, err);
@@ -354,7 +386,9 @@ async function processVerifiedEmail(user: UserV2, email: InboundEmail) {
     }
   }
 
-  // Send reply email
+  // Send reply email — FROM the specific agent address
+  const fromAddr = agentFromAddress(agent.agent_name, agent.agent_address);
+
   if (result.response) {
     try {
       const htmlBody = await marked.parse(result.response);
@@ -377,11 +411,12 @@ ${htmlBody}
 </body></html>`;
 
       const emailOpts: Parameters<typeof sendEmail>[0] = {
+        from: fromAddr,
         to: user.email,
         subject: `Re: ${subject}`,
         text: result.response,
         html: htmlWrapped,
-        replyTo: AGENT_EMAIL,
+        replyTo: agent.agent_address,
       };
 
       if (result.fileAttachments.length > 0) {
@@ -394,7 +429,7 @@ ${htmlBody}
       }
 
       await sendEmail(emailOpts);
-      console.log(`📤 Reply sent to ${user.email} (text + html${result.fileAttachments.length > 0 ? ` + ${result.fileAttachments.length} attachment(s)` : ""})`);
+      console.log(`📤 Reply sent from ${agent.agent_address} to ${user.email} (text + html${result.fileAttachments.length > 0 ? ` + ${result.fileAttachments.length} attachment(s)` : ""})`);
     } catch (error) {
       console.error("Failed to send reply:", error);
     }
@@ -418,6 +453,10 @@ export async function processPendingEmailsForUser(user: UserV2) {
 
   for (const pending of pendingEmails) {
     const subject = pending.subject || "Your message";
+    const agentAddress = pending.agent_address || AGENT_EMAIL;
+
+    // Resolve/create the agent for this pending email
+    const { agent } = await getOrCreateAgent(user.id, agentAddress);
 
     let taskDescription = `## Email from: ${user.email}\n`;
     taskDescription += `**Subject**: ${subject}\n\n`;
@@ -439,9 +478,10 @@ export async function processPendingEmailsForUser(user: UserV2) {
       } catch { /* ignore malformed JSON */ }
     }
 
-    console.log(`🚀 Processing pending email: "${subject}"...`);
+    console.log(`🚀 Processing pending email for agent ${agent.agent_name}: "${subject}"...`);
     const result = await executeSandboxTask(
       user,
+      agent,
       { title: subject, description: taskDescription },
       { type: "email" },
     );
@@ -450,9 +490,11 @@ export async function processPendingEmailsForUser(user: UserV2) {
 
     if (result.schedules.length > 0) {
       for (const schedule of result.schedules) {
-        try { await processScheduleRequest(user.id, schedule); } catch (err) { console.error(`Failed to schedule "${schedule.title}":`, err); }
+        try { await processScheduleRequest(user.id, agent.id, schedule); } catch (err) { console.error(`Failed to schedule "${schedule.title}":`, err); }
       }
     }
+
+    const fromAddr = agentFromAddress(agent.agent_name, agent.agent_address);
 
     if (result.response) {
       try {
@@ -465,13 +507,14 @@ ${htmlBody}
 </body></html>`;
 
         await sendEmail({
+          from: fromAddr,
           to: user.email,
           subject: `Re: ${subject}`,
           text: result.response,
           html: htmlWrapped,
-          replyTo: AGENT_EMAIL,
+          replyTo: agent.agent_address,
         });
-        console.log(`📤 Pending email reply sent for "${subject}"`);
+        console.log(`📤 Pending email reply sent from ${agent.agent_address} for "${subject}"`);
       } catch (error) {
         console.error("Failed to send pending email reply:", error);
       }
@@ -482,7 +525,7 @@ ${htmlBody}
   console.log(`🧹 Cleared ${pendingEmails.length} pending email(s) for ${user.email}`);
 }
 
-async function processScheduleRequest(userId: number, schedule: ScheduleRequest) {
+async function processScheduleRequest(userId: number, agentId: number, schedule: ScheduleRequest) {
   const parsed = await parseSchedule(schedule.schedule);
   await addScheduledTask({
     userId,
@@ -491,5 +534,6 @@ async function processScheduleRequest(userId: number, schedule: ScheduleRequest)
     nextRunAt: parsed.nextRunAt,
     scheduleDescription: schedule.schedule,
     isRecurring: schedule.is_recurring,
+    agentId,
   });
 }

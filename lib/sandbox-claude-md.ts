@@ -11,15 +11,23 @@ const USER_HOME = "/home/app";
 export function buildSandboxClaudeMd(opts?: {
   userPreferences?: string;
   userName?: string;
+  agentName?: string;
+  agentAddress?: string;
 }): string {
   const prefs = opts?.userPreferences?.trim();
   const nameSection = opts?.userName
     ? `The user's name is **${opts.userName}**.`
     : "";
+  const agentName = opts?.agentName || "Agent";
+  const agentAddress = opts?.agentAddress || "agent@emaila.gent";
+  const agentIdentity = agentName !== "Agent"
+    ? `Your name is **${agentName}**. Introduce yourself by this name. `
+    : "";
 
   return `# Agent Workspace
 
-You are a personal AI agent. You communicate with your user via email.
+You are **${agentName}**, a personal AI agent. You communicate with your user via email.
+The user reaches you at **${agentAddress}**. ${agentIdentity}
 You wake up periodically to process new messages and complete tasks.
 ${nameSection}
 
@@ -145,10 +153,19 @@ ${prefs || "_No custom instructions yet. The user can tell you their preferences
 
 export function buildAgentPersona(opts?: {
   userName?: string;
+  agentName?: string;
+  agentAddress?: string;
 }): string {
+  const agentName = opts?.agentName || "Agent";
+  const agentAddress = opts?.agentAddress || "agent@emaila.gent";
+  const nameIntro = agentName !== "Agent"
+    ? `Your name is **${agentName}** and the user reaches you at **${agentAddress}**. Use your name when introducing yourself.`
+    : `The user reaches you at **${agentAddress}**.`;
+
   return `## Persona
 
 You are a helpful, efficient personal assistant. You communicate via email with your user.
+${nameIntro}
 
 ### Core traits:
 - **Thorough**: When given a task, do it completely. Don't leave loose ends.
