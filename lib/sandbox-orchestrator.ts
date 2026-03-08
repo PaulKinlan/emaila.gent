@@ -17,9 +17,10 @@ import { Client, Sandbox } from "jsr:@deno/sandbox";
 import {
   completeSandboxExecution,
   logSandboxExecution,
-  updateUserSandboxId,
-  updateUserVolume,
+  updateAgentSandboxId,
+  updateAgentVolume,
   type UserV2,
+  type AgentV2,
 } from "../db/schema.ts";
 import {
   buildAgentPersona,
@@ -88,16 +89,17 @@ export interface ScheduleRequest {
 
 // ============ VOLUME MANAGEMENT ============
 
-async function ensureUserVolume(client: Client, user: UserV2): Promise<string> {
-  const volumeSlug = `email-agent-user-${user.id}`;
+async function ensureAgentVolume(client: Client, user: UserV2, agent: AgentV2): Promise<string> {
+  const agentSlug = slugify(agent.agent_address.split("@")[0]).slice(0, 40);
+  const volumeSlug = `email-agent-${user.id}-${agentSlug || "default"}`;
 
-  if (user.volume_slug) {
+  if (agent.volume_slug) {
     try {
-      await client.volumes.get(user.volume_slug);
-      console.log(`📦 Reusing existing volume: ${user.volume_slug}`);
-      return user.volume_slug;
+      await client.volumes.get(agent.volume_slug);
+      console.log(`📦 Reusing existing volume: ${agent.volume_slug}`);
+      return agent.volume_slug;
     } catch {
-      console.log(`⚠️ Volume ${user.volume_slug} not found, will recreate`);
+      console.log(`⚠️ Volume ${agent.volume_slug} not found, will recreate`);
     }
   }
 
@@ -117,7 +119,7 @@ async function ensureUserVolume(client: Client, user: UserV2): Promise<string> {
     }
   }
 
-  await updateUserVolume(user.id, volumeSlug, volumeSlug, VOLUME_REGION);
+  await updateAgentVolume(agent.id, volumeSlug, volumeSlug, VOLUME_REGION);
   return volumeSlug;
 }
 
@@ -125,35 +127,36 @@ async function ensureUserVolume(client: Client, user: UserV2): Promise<string> {
 
 async function getOrCreateSandbox(
   user: UserV2,
+  agent: AgentV2,
   volumeSlug: string,
 ): Promise<{ sandbox: Sandbox; isNew: boolean }> {
-  const labels = { "user-id": String(user.id) };
+  const labels = { "user-id": String(user.id), "agent-id": String(agent.id) };
 
   // Strategy 1: Try direct reconnect via stored sandbox_id
-  if (user.sandbox_id) {
+  if (agent.sandbox_id) {
     try {
-      console.log(`🔌 Attempting to reconnect to sandbox ${user.sandbox_id} for user ${user.id}...`);
-      const sandbox = await Sandbox.connect({ id: user.sandbox_id });
-      console.log(`♻️ Reconnected to existing sandbox ${sandbox.id} for user ${user.id}`);
+      console.log(`🔌 Attempting to reconnect to sandbox ${agent.sandbox_id} for agent ${agent.id} (${agent.agent_name})...`);
+      const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
+      console.log(`♻️ Reconnected to existing sandbox ${sandbox.id} for agent ${agent.id}`);
       try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
       return { sandbox, isNew: false };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.log(`⚠️ Could not reconnect to sandbox ${user.sandbox_id}: ${errMsg}`);
-      await updateUserSandboxId(user.id, null);
+      console.log(`⚠️ Could not reconnect to sandbox ${agent.sandbox_id}: ${errMsg}`);
+      await updateAgentSandboxId(agent.id, null);
     }
   }
 
-  // Strategy 2: List sandboxes by label
+  // Strategy 2: List sandboxes by label (agent-specific)
   try {
-    const existing = await Sandbox.list({ labels });
+    const existing = await Sandbox.list({ labels: { "agent-id": String(agent.id) } });
     if (existing.length > 0) {
       const meta = existing[0];
-      console.log(`🔍 Found existing sandbox ${meta.id} via label lookup for user ${user.id}`);
+      console.log(`🔍 Found existing sandbox ${meta.id} via label lookup for agent ${agent.id}`);
       try {
         const sandbox = await Sandbox.connect({ id: meta.id });
-        console.log(`♻️ Reconnected to labeled sandbox ${sandbox.id} for user ${user.id}`);
-        await updateUserSandboxId(user.id, sandbox.id);
+        console.log(`♻️ Reconnected to labeled sandbox ${sandbox.id} for agent ${agent.id}`);
+        await updateAgentSandboxId(agent.id, sandbox.id);
         try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
         return { sandbox, isNew: false };
       } catch (connectErr) {
@@ -167,7 +170,7 @@ async function getOrCreateSandbox(
   }
 
   // Strategy 3: Create a new sandbox
-  console.log(`🆕 Creating new sandbox for user ${user.id}...`);
+  console.log(`🆕 Creating new sandbox for agent ${agent.id} (${agent.agent_name}, user ${user.id})...`);
   const sandbox = await Sandbox.create({
     region: VOLUME_REGION,
     lifetime: SANDBOX_LIFETIME,
@@ -183,22 +186,30 @@ async function getOrCreateSandbox(
     },
   });
 
-  console.log(`✨ Created new sandbox ${sandbox.id} for user ${user.id} (lifetime: ${SANDBOX_LIFETIME})`);
-  await updateUserSandboxId(user.id, sandbox.id);
+  console.log(`✨ Created new sandbox ${sandbox.id} for agent ${agent.id} (lifetime: ${SANDBOX_LIFETIME})`);
+  await updateAgentSandboxId(agent.id, sandbox.id);
   return { sandbox, isNew: true };
 }
 
 // ============ VOLUME INITIALIZATION ============
 
-async function initializeVolume(sandbox: Sandbox, user: UserV2) {
+async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) {
   for (const dir of VOLUME_DIRS) {
     await sandbox.sh`mkdir -p ${USER_HOME}/${dir}`;
   }
 
-  const claudeMd = buildSandboxClaudeMd({ userName: user.name || undefined });
+  const claudeMd = buildSandboxClaudeMd({
+    userName: user.name || undefined,
+    agentName: agent.agent_name,
+    agentAddress: agent.agent_address,
+  });
   await sandbox.fs.writeTextFile(`${USER_HOME}/CLAUDE.md`, claudeMd);
 
-  const persona = buildAgentPersona({ userName: user.name || undefined });
+  const persona = buildAgentPersona({
+    userName: user.name || undefined,
+    agentName: agent.agent_name,
+    agentAddress: agent.agent_address,
+  });
   await sandbox.fs.writeTextFile(`${USER_HOME}/agents.md`, persona);
 
   await sandbox.fs.writeTextFile(
@@ -213,13 +224,14 @@ async function initializeVolume(sandbox: Sandbox, user: UserV2) {
   await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
   await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
 
-  console.log(`📦 Initialized workspace for user ${user.id} (${user.email})`);
+  console.log(`📦 Initialized workspace for agent ${agent.id} (${agent.agent_name}) of user ${user.id} (${user.email})`);
 }
 
 // ============ TASK EXECUTION ============
 
 export async function executeSandboxTask(
   user: UserV2,
+  agent: AgentV2,
   task: SandboxTaskInput,
   trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
 ): Promise<SandboxTaskResult> {
@@ -227,6 +239,7 @@ export async function executeSandboxTask(
     userId: user.id,
     triggerType: trigger.type,
     triggerId: trigger.id,
+    agentId: agent.id,
   });
 
   const startTime = Date.now();
@@ -234,9 +247,9 @@ export async function executeSandboxTask(
 
   try {
     const client = new Client();
-    const volumeSlug = await ensureUserVolume(client, user);
+    const volumeSlug = await ensureAgentVolume(client, user, agent);
 
-    const { sandbox: sb, isNew } = await getOrCreateSandbox(user, volumeSlug);
+    const { sandbox: sb, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
     sandbox = sb;
 
     // Check if workspace needs initialization
@@ -244,7 +257,7 @@ export async function executeSandboxTask(
     try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
 
     if (needsInit) {
-      await initializeVolume(sandbox, user);
+      await initializeVolume(sandbox, user, agent);
     } else if (isNew) {
       await sandbox.sh`mkdir -p ${AGENT_DIR}`;
       await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
@@ -259,7 +272,7 @@ export async function executeSandboxTask(
     await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
 
     // Run the agent loop
-    console.log(`🚀 Running sandbox task for user ${user.id}: "${task.title}"`);
+    console.log(`🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}"`);
     await sandbox.fs.writeTextFile(
       "/tmp/run-agent.sh",
       `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > /tmp/agent.log 2>&1; echo "EXIT=\\$?" >> /tmp/agent.log`,

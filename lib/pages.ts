@@ -5,7 +5,7 @@
  * Email: agent@emaila.gent
  */
 
-import type { UserV2 } from "../db/schema.ts";
+import type { UserV2, AgentV2 } from "../db/schema.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 
@@ -168,6 +168,11 @@ function statusBadge(status: string): string {
 function triggerBadge(type: string): string {
   const cls = type === "email" ? "badge-email" : "badge-scheduled";
   return `<span class="badge ${cls}">${escapeHtml(type)}</span>`;
+}
+
+function agentBadge(agentName: string | null): string {
+  if (!agentName) return "";
+  return ` <span class="badge" style="background: #e0f2fe; color: #0369a1;">${escapeHtml(agentName)}</span>`;
 }
 
 function timeAgo(dateStr: string): string {
@@ -347,6 +352,7 @@ export function authErrorPage(message: string): string {
 
 interface DashboardData {
   user: UserV2;
+  agents: AgentV2[];
   executions: Record<string, unknown>[];
   scheduledTasks: Record<string, unknown>[];
   totalExecutions: number;
@@ -354,7 +360,7 @@ interface DashboardData {
 }
 
 export function dashboardPage(data: DashboardData): string {
-  const { user, executions, scheduledTasks, totalExecutions, totalCost } = data;
+  const { user, agents, executions, scheduledTasks, totalExecutions, totalCost } = data;
 
   const pendingTasks = scheduledTasks.filter((t) => t.status === "pending").length;
   const successRate =
@@ -403,7 +409,7 @@ export function dashboardPage(data: DashboardData): string {
           ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 80))}</div>`
           : "";
         return `<tr>
-          <td>${triggerBadge(e.trigger_type as string)}</td>
+          <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}</td>
           <td>${statusBadge(e.status as string)}${errorMsg}</td>
           <td class="mono">${turns}</td>
           <td class="mono">${elapsed}</td>
@@ -431,7 +437,7 @@ export function dashboardPage(data: DashboardData): string {
         const nextRun = String(t.next_run_at || "");
         const recurring = t.is_recurring === true ? "🔄 Yes" : "—";
         return `<tr>
-          <td class="truncate" title="${escapeHtml(t.title as string)}">${escapeHtml(t.title as string)}</td>
+          <td class="truncate" title="${escapeHtml(t.title as string)}">${escapeHtml(t.title as string)}${agentBadge(t.agent_name as string | null)}</td>
           <td>${statusBadge(t.status as string)}</td>
           <td>${recurring}</td>
           <td class="text-sm text-muted truncate">${escapeHtml(String(t.schedule_description || "—"))}</td>
@@ -449,9 +455,32 @@ export function dashboardPage(data: DashboardData): string {
       </div>`;
   }
 
-  const volumeInfo = user.volume_slug
-    ? `<span class="badge badge-success">Active</span> <span class="mono text-sm">${escapeHtml(user.volume_slug)}</span>`
-    : `<span class="badge badge-pending">Not provisioned</span>`;
+  let agentsHtml: string;
+  if (agents.length === 0) {
+    agentsHtml = `<div class="empty-state">
+      <p>No agents yet.</p>
+      <p class="text-sm">Send an email to <strong>${AGENT_EMAIL}</strong> to create your first agent, or email any address <strong>@emaila.gent</strong> to create a new one!</p>
+    </div>`;
+  } else {
+    const agentRows = agents.map((a) => {
+      const volumeInfo = a.volume_slug
+        ? `<span class="badge badge-success">Active</span>`
+        : `<span class="badge badge-pending">Not provisioned</span>`;
+      const defaultBadge = a.is_default ? ` <span class="badge badge-running">default</span>` : "";
+      return `<tr>
+        <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
+        <td class="mono text-sm">${escapeHtml(a.agent_address)}</td>
+        <td>${volumeInfo}</td>
+        <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
+      </tr>`;
+    }).join("");
+    agentsHtml = `<div style="overflow-x: auto;">
+      <table>
+        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th></tr></thead>
+        <tbody>${agentRows}</tbody>
+      </table>
+    </div>`;
+  }
 
   return baseLayout(
     "Dashboard",
@@ -459,6 +488,10 @@ export function dashboardPage(data: DashboardData): string {
     <h1>Dashboard</h1>
     <p class="subtitle">Welcome back${user.name ? `, ${escapeHtml(user.name)}` : ""}.</p>
     ${stats}
+    <div class="card">
+      <div class="card-header"><h2>Your Agents</h2></div>
+      ${agentsHtml}
+    </div>
     <div class="card">
       <div class="card-header"><h2>Recent Executions</h2></div>
       ${executionsHtml}
@@ -472,7 +505,6 @@ export function dashboardPage(data: DashboardData): string {
       <table>
         <tr><td class="text-muted" style="width:140px">Email</td><td class="mono">${escapeHtml(user.email)}</td></tr>
         <tr><td class="text-muted">Name</td><td>${user.name ? escapeHtml(user.name) : '<span class="text-muted">—</span>'}</td></tr>
-        <tr><td class="text-muted">Sandbox Volume</td><td>${volumeInfo}</td></tr>
         <tr><td class="text-muted">Member since</td><td>${new Date(user.created_at).toLocaleDateString()}</td></tr>
       </table>
     </div>
@@ -555,7 +587,7 @@ export function adminDashboardPage(data: AdminDashboardData): string {
       const errorMsg = e.error_message ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 60))}</div>` : "";
       return `<tr>
         <td class="text-sm"><a href="/admin/user/${encodeURIComponent(userEmail)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(userEmail)}</a></td>
-        <td>${triggerBadge(e.trigger_type as string)}</td>
+        <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}</td>
         <td>${statusBadge(e.status as string)}${errorMsg}</td>
         <td class="mono">${turns}</td>
         <td class="mono">${elapsed}</td>
@@ -583,6 +615,7 @@ export function adminDashboardPage(data: AdminDashboardData): string {
 interface AdminUserDetailData {
   currentUser: UserV2;
   targetUser: Record<string, unknown>;
+  agents: AgentV2[];
   executions: Record<string, unknown>[];
   scheduledTasks: Record<string, unknown>[];
   totalExecutions: number;
@@ -591,7 +624,7 @@ interface AdminUserDetailData {
 }
 
 export function adminUserDetailPage(data: AdminUserDetailData): string {
-  const { currentUser, targetUser, executions, scheduledTasks, totalExecutions, totalCost, pendingEmails } = data;
+  const { currentUser, targetUser, agents, executions, scheduledTasks, totalExecutions, totalCost, pendingEmails } = data;
 
   const email = targetUser.email as string;
   const name = (targetUser.name as string) || "—";
@@ -641,6 +674,25 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
     tasksHtml = `<div style="overflow-x: auto;"><table><thead><tr><th>Title</th><th>Status</th><th>Recurring</th><th>Schedule</th><th>Next Run</th></tr></thead><tbody>${taskRows}</tbody></table></div>`;
   }
 
+  let agentsHtml: string;
+  if (agents.length === 0) {
+    agentsHtml = `<div class="empty-state"><p>No agents.</p></div>`;
+  } else {
+    const agentRows = agents.map((a) => {
+      const volInfo = a.volume_slug
+        ? `<span class="badge badge-success">Active</span> <span class="mono text-sm">${escapeHtml(a.volume_slug)}</span>`
+        : `<span class="badge badge-pending">None</span>`;
+      const defaultBadge = a.is_default ? ` <span class="badge badge-running">default</span>` : "";
+      return `<tr>
+        <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
+        <td class="mono text-sm">${escapeHtml(a.agent_address)}</td>
+        <td>${volInfo}</td>
+        <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
+      </tr>`;
+    }).join("");
+    agentsHtml = `<div style="overflow-x: auto;"><table><thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th></tr></thead><tbody>${agentRows}</tbody></table></div>`;
+  }
+
   return baseLayout(`User: ${email}`, `
     <p><a href="/admin" style="color: var(--primary); text-decoration: none;">← Back to Admin</a></p>
     <h1>${escapeHtml(name !== "—" ? name : email)}</h1>
@@ -651,10 +703,10 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
         <tr><td class="text-muted" style="width:140px">Email</td><td class="mono">${escapeHtml(email)}</td></tr>
         <tr><td class="text-muted">Name</td><td>${escapeHtml(name)}</td></tr>
         <tr><td class="text-muted">Status</td><td>${statusBadgeHtml}${adminBadge}</td></tr>
-        <tr><td class="text-muted">Sandbox Volume</td><td>${volumeInfo}</td></tr>
         <tr><td class="text-muted">Member since</td><td>${createdAt ? new Date(createdAt).toLocaleDateString() : "—"}</td></tr>
       </table>
     </div>
+    <div class="card"><div class="card-header"><h2>Agents (${agents.length})</h2></div>${agentsHtml}</div>
     <div class="card"><div class="card-header"><h2>Executions</h2></div>${executionsHtml}</div>
     <div class="card"><div class="card-header"><h2>Scheduled Tasks</h2></div>${tasksHtml}</div>
   `, currentUser);

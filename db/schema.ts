@@ -110,6 +110,42 @@ export async function initDatabase() {
     )
   `;
 
+  // Agents table — each user can have multiple agents, one per @emaila.gent address
+  await sql`
+    CREATE TABLE IF NOT EXISTS agents (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      agent_address TEXT NOT NULL,
+      agent_name TEXT NOT NULL,
+      is_default BOOLEAN DEFAULT FALSE,
+      volume_slug TEXT UNIQUE,
+      volume_id TEXT,
+      volume_region TEXT DEFAULT 'ord',
+      sandbox_snapshot TEXT DEFAULT 'agent-toolchain-v1',
+      sandbox_id TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE(user_id, agent_address)
+    )
+  `;
+
+  // Add agent_id columns to existing tables (nullable for backward compat)
+  try {
+    await sql`ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
+  } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
+  } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS agent_address TEXT DEFAULT 'agent@emaila.gent'`;
+  } catch { /* column may already exist */ }
+
+  // Migrate existing user volume/sandbox data into agents table (only when needed)
+  const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
+  if (agent_count === 0) {
+    await migrateUsersToAgents();
+  }
+
   // Create indexes (IF NOT EXISTS is implicit with CREATE INDEX ... ON ... if using DO blocks,
   // but simpler to just catch errors or use a migration tool. For now, use a safe approach.)
   const indexes = [
@@ -121,6 +157,8 @@ export async function initDatabase() {
     `CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due ON scheduled_tasks(next_run_at) WHERE status = 'pending'`,
     `CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_user ON scheduled_tasks(user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_user ON sandbox_executions(user_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_agents_address ON agents(agent_address)`,
   ];
 
   for (const idx of indexes) {
@@ -128,6 +166,49 @@ export async function initDatabase() {
   }
 
   console.log("💾 Database schema initialized (PostgreSQL)");
+}
+
+// ============ MIGRATION: Users → Agents ============
+
+/**
+ * Migrate existing users with volume data into the agents table.
+ * Idempotent — only creates agent rows that don't already exist.
+ */
+async function migrateUsersToAgents() {
+  const usersWithVolumes = await sql`
+    SELECT id, volume_slug, volume_id, volume_region, sandbox_snapshot, sandbox_id
+    FROM users
+    WHERE volume_slug IS NOT NULL
+  `;
+
+  for (const u of usersWithVolumes) {
+    const insertedAgents = await sql`
+      INSERT INTO agents (user_id, agent_address, agent_name, is_default, volume_slug, volume_id, volume_region, sandbox_snapshot, sandbox_id)
+      VALUES (${u.id}, 'agent@emaila.gent', 'Agent', true,
+              ${u.volume_slug}, ${u.volume_id}, ${u.volume_region}, ${u.sandbox_snapshot}, ${u.sandbox_id})
+      ON CONFLICT (user_id, agent_address) DO NOTHING
+      RETURNING id
+    `;
+    if (insertedAgents.length > 0) {
+      console.log(`🔄 Migrated user ${u.id} volume to agents table`);
+    }
+  }
+
+  // Backfill agent_id on scheduled_tasks
+  await sql`
+    UPDATE scheduled_tasks st
+    SET agent_id = a.id
+    FROM agents a
+    WHERE st.user_id = a.user_id AND a.is_default = true AND st.agent_id IS NULL
+  `;
+
+  // Backfill agent_id on sandbox_executions
+  await sql`
+    UPDATE sandbox_executions se
+    SET agent_id = a.id
+    FROM agents a
+    WHERE se.user_id = a.user_id AND a.is_default = true AND se.agent_id IS NULL
+  `;
 }
 
 // ============ HELPERS ============
@@ -261,6 +342,7 @@ export interface PendingEmail {
   subject: string | null;
   body: string;
   attachments_json: string | null;
+  agent_address: string;
   created_at: string;
 }
 
@@ -269,10 +351,11 @@ export async function storePendingEmail(opts: {
   subject: string | null;
   body: string;
   attachmentsJson?: string;
+  agentAddress?: string;
 }): Promise<number> {
   const result = await sql`
-    INSERT INTO pending_emails (user_id, subject, body, attachments_json)
-    VALUES (${opts.userId}, ${opts.subject}, ${opts.body}, ${opts.attachmentsJson || null})
+    INSERT INTO pending_emails (user_id, subject, body, attachments_json, agent_address)
+    VALUES (${opts.userId}, ${opts.subject}, ${opts.body}, ${opts.attachmentsJson || null}, ${opts.agentAddress || 'agent@emaila.gent'})
     RETURNING id
   `;
   return result[0].id as number;
@@ -288,6 +371,7 @@ export async function getPendingEmails(userId: number): Promise<PendingEmail[]> 
     subject: (row.subject as string) || null,
     body: row.body as string,
     attachments_json: (row.attachments_json as string) || null,
+    agent_address: (row.agent_address as string) || "agent@emaila.gent",
     created_at: String(row.created_at),
   }));
 }
@@ -351,23 +435,26 @@ export async function addScheduledTask(opts: {
   nextRunAt: string;
   scheduleDescription?: string;
   isRecurring?: boolean;
+  agentId?: number;
 }): Promise<number> {
   const result = await sql`
-    INSERT INTO scheduled_tasks (user_id, title, description, next_run_at, schedule_description, is_recurring)
+    INSERT INTO scheduled_tasks (user_id, title, description, next_run_at, schedule_description, is_recurring, agent_id)
     VALUES (${opts.userId}, ${opts.title}, ${opts.description}, ${opts.nextRunAt},
-            ${opts.scheduleDescription || null}, ${opts.isRecurring ?? false})
+            ${opts.scheduleDescription || null}, ${opts.isRecurring ?? false}, ${opts.agentId ?? null})
     RETURNING id
   `;
   return result[0].id as number;
 }
 
 export async function getScheduledTasksDue(): Promise<
-  (ScheduledTask & { user_email: string; user_name: string | null; volume_slug: string | null })[]
+  (ScheduledTask & { user_email: string; user_name: string | null; volume_slug: string | null; agent_id: number | null; agent_address: string | null; agent_name: string | null })[]
 > {
   const rows = await sql`
-    SELECT st.*, u.email as user_email, u.name as user_name, u.volume_slug
+    SELECT st.*, u.email as user_email, u.name as user_name, u.volume_slug,
+           a.agent_address, a.agent_name
     FROM scheduled_tasks st
     JOIN users u ON st.user_id = u.id
+    LEFT JOIN agents a ON st.agent_id = a.id
     WHERE st.status = 'pending' AND st.next_run_at <= NOW()
     ORDER BY st.next_run_at ASC
     LIMIT 20
@@ -386,6 +473,9 @@ export async function getScheduledTasksDue(): Promise<
     user_email: row.user_email as string,
     user_name: (row.user_name as string) || null,
     volume_slug: (row.volume_slug as string) || null,
+    agent_id: (row.agent_id as number) || null,
+    agent_address: (row.agent_address as string) || null,
+    agent_name: (row.agent_name as string) || null,
   }));
 }
 
@@ -406,10 +496,11 @@ export async function logSandboxExecution(opts: {
   userId: number;
   triggerType: "email" | "scheduled_task" | "admin";
   triggerId?: string;
+  agentId?: number;
 }): Promise<number> {
   const result = await sql`
-    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id)
-    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null})
+    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id)
+    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${opts.agentId ?? null})
     RETURNING id
   `;
   return result[0].id as number;
@@ -459,4 +550,126 @@ export async function claimEmailProcessing(fingerprint: string): Promise<boolean
     console.warn(`⚠️ Dedup check error (allowing processing): ${errMsg}`);
     return true;
   }
+}
+
+// ============ AGENT TYPES & QUERIES ============
+
+export interface AgentV2 {
+  id: number;
+  user_id: number;
+  agent_address: string;
+  agent_name: string;
+  is_default: boolean;
+  volume_slug: string | null;
+  volume_id: string | null;
+  volume_region: string;
+  sandbox_snapshot: string;
+  sandbox_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function rowToAgent(row: Record<string, unknown>): AgentV2 {
+  return {
+    id: row.id as number,
+    user_id: row.user_id as number,
+    agent_address: row.agent_address as string,
+    agent_name: row.agent_name as string,
+    is_default: row.is_default === true,
+    volume_slug: (row.volume_slug as string) || null,
+    volume_id: (row.volume_id as string) || null,
+    volume_region: (row.volume_region as string) || "ord",
+    sandbox_snapshot: (row.sandbox_snapshot as string) || "agent-toolchain-v1",
+    sandbox_id: (row.sandbox_id as string) || null,
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+  };
+}
+
+/**
+ * Derive a display name from an agent email address.
+ * e.g. "bob@emaila.gent" → "Bob", "my-assistant@emaila.gent" → "My Assistant"
+ */
+export function deriveAgentName(agentAddress: string): string {
+  const local = agentAddress.split("@")[0];
+  if (local === "agent") return "Agent";
+  return local
+    .split(/[-._]+/)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+/**
+ * Get or create an agent for a user. Creates on first contact with a new @emaila.gent address.
+ */
+export async function getOrCreateAgent(
+  userId: number,
+  agentAddress: string,
+): Promise<{ agent: AgentV2; isNew: boolean }> {
+  const addr = agentAddress.toLowerCase();
+  const agentName = deriveAgentName(addr);
+  const isDefault = addr === "agent@emaila.gent";
+
+  // Atomic INSERT with ON CONFLICT to avoid race conditions on (user_id, agent_address)
+  const insertResult = await sql`
+    INSERT INTO agents (user_id, agent_address, agent_name, is_default)
+    VALUES (${userId}, ${addr}, ${agentName}, ${isDefault})
+    ON CONFLICT (user_id, agent_address) DO NOTHING
+    RETURNING *
+  `;
+
+  if (insertResult.length > 0) {
+    console.log(`🤖 Created new agent "${agentName}" (${addr}) for user ${userId}`);
+    return { agent: rowToAgent(insertResult[0]), isNew: true };
+  }
+
+  // Row already existed — fetch it
+  const existing = await sql`
+    SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
+  `;
+  if (existing.length === 0) {
+    throw new Error(`Agent record for user_id=${userId}, agent_address=${addr} not found after conflict`);
+  }
+
+  return { agent: rowToAgent(existing[0]), isNew: false };
+}
+
+export async function getAgentById(agentId: number): Promise<AgentV2 | undefined> {
+  const result = await sql`SELECT * FROM agents WHERE id = ${agentId}`;
+  if (result.length === 0) return undefined;
+  return rowToAgent(result[0]);
+}
+
+export async function getDefaultAgent(userId: number): Promise<AgentV2 | undefined> {
+  const result = await sql`SELECT * FROM agents WHERE user_id = ${userId} AND is_default = true`;
+  if (result.length === 0) return undefined;
+  return rowToAgent(result[0]);
+}
+
+export async function getUserAgents(userId: number): Promise<AgentV2[]> {
+  const rows = await sql`SELECT * FROM agents WHERE user_id = ${userId} ORDER BY is_default DESC, created_at ASC`;
+  return rows.map((row) => rowToAgent(row));
+}
+
+export async function updateAgentVolume(
+  agentId: number,
+  volumeSlug: string,
+  volumeId: string,
+  region: string,
+) {
+  await sql`
+    UPDATE agents
+    SET volume_slug = ${volumeSlug}, volume_id = ${volumeId},
+        volume_region = ${region}, updated_at = NOW()
+    WHERE id = ${agentId}
+  `;
+}
+
+export async function updateAgentSandboxId(
+  agentId: number,
+  sandboxId: string | null,
+) {
+  await sql`
+    UPDATE agents SET sandbox_id = ${sandboxId}, updated_at = NOW() WHERE id = ${agentId}
+  `;
 }

@@ -13,9 +13,12 @@ import {
   initDatabase,
   getScheduledTasksDue,
   getUserV2,
+  getAgentById,
+  getOrCreateAgent,
   updateScheduledTaskStatus,
   rescheduleTask,
   addScheduledTask,
+  type AgentV2,
 } from "./db/schema.ts";
 import { sendEmail } from "./lib/email.ts";
 import { executeSandboxTask, type ScheduleRequest, type FileAttachment } from "./lib/sandbox-orchestrator.ts";
@@ -46,11 +49,32 @@ export async function runScheduledTasks() {
       continue;
     }
 
+    // Resolve the agent for this task (outside try so it's available in catch for failure emails)
+    let agent: AgentV2 | null = null;
+
     try {
       await updateScheduledTaskStatus(task.id, "running");
+      if (task.agent_id) {
+        const a = await getAgentById(task.agent_id);
+        if (!a) {
+          console.error(`❌ Agent ${task.agent_id} not found for task ${task.id}, falling back to default`);
+          const { agent: defaultAgent } = await getOrCreateAgent(user.id, "agent@emaila.gent");
+          agent = defaultAgent;
+        } else {
+          agent = a;
+        }
+      } else {
+        // Legacy task without agent_id — use default agent
+        const { agent: defaultAgent } = await getOrCreateAgent(user.id, "agent@emaila.gent");
+        agent = defaultAgent;
+      }
+
+      const agentAddress = agent!.agent_address;
+      const fromAddr = `${agent!.agent_name} <${agentAddress}>`;
 
       const result = await executeSandboxTask(
         user,
+        agent!,
         { title: task.title, description: task.description },
         { type: "scheduled_task", id: String(task.id) },
       );
@@ -71,6 +95,7 @@ export async function runScheduledTasks() {
               nextRunAt: parsed.nextRunAt,
               scheduleDescription: schedule.schedule,
               isRecurring: schedule.is_recurring,
+              agentId: agent!.id,
             });
             console.log(`⏰ New schedule from agent: "${schedule.title}" → ${schedule.schedule}`);
           } catch (err) {
@@ -79,7 +104,7 @@ export async function runScheduledTasks() {
         }
       }
 
-      // Email the user with results
+      // Email the user with results — FROM the specific agent
       if (result.response) {
         try {
           const htmlBody = await marked.parse(result.response);
@@ -102,11 +127,12 @@ ${htmlBody}
 </body></html>`;
 
           const emailOpts: Parameters<typeof sendEmail>[0] = {
+            from: fromAddr,
             to: user.email,
             subject: task.title,
             text: result.response,
             html: htmlWrapped,
-            replyTo: AGENT_EMAIL,
+            replyTo: agentAddress,
           };
 
           if (result.fileAttachments.length > 0) {
@@ -119,7 +145,7 @@ ${htmlBody}
           }
 
           await sendEmail(emailOpts);
-          console.log(`📤 Result emailed to ${user.email}: "${task.title}"`);
+          console.log(`📤 Result emailed from ${agentAddress} to ${user.email}: "${task.title}"`);
         } catch (emailError) {
           console.error(`Failed to email result for task ${task.id}:`, emailError);
         }
@@ -138,12 +164,15 @@ ${htmlBody}
       await updateScheduledTaskStatus(task.id, "failed");
       console.error(`❌ Task ${task.id} failed:`, errMsg);
 
-      // Notify user of failure
+      // Notify user of failure — use resolved agent for consistent from/replyTo
+      const failAddress = agent?.agent_address || AGENT_EMAIL;
+      const failFrom = agent ? `${agent.agent_name} <${failAddress}>` : undefined;
       try {
         await sendEmail({
+          from: failFrom,
           to: user.email,
           subject: `Task failed: ${task.title}`,
-          replyTo: AGENT_EMAIL,
+          replyTo: failAddress,
           text: `I'm sorry, I encountered an error while working on "${task.title}":\n\n${errMsg}\n\nI'll try again if this is a recurring task.`,
         });
       } catch { /* silently fail */ }
