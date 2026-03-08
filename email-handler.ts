@@ -138,13 +138,38 @@ ${verifyUrl}
 
 This link expires in 24 hours.
 
-Once verified, just send an email to ${AGENT_EMAIL}:
+Once verified, you'll have your own personal AI agent — just email ${AGENT_EMAIL}. Here's what you can do:
 
-- Remember things: "I work at Acme Corp"
-- Manage tasks: "Remind me Thursday to call the dentist"
-- Research: "What's the latest news on WebAssembly?"
-- Run code: Send code snippets, CSVs, or data
-- Personalize: "Call me Paul" — I'll remember your preferences.
+REMEMBER ANYTHING
+  "I work at Acme Corp" / "My dentist is Dr. Lee at 555-1234"
+  Your agent remembers everything you tell it, organized into personal notes that persist forever.
+
+TASKS & REMINDERS
+  "Remind me Thursday to call the dentist"
+  "Every Monday morning, summarize my TODO list"
+  One-time or recurring — your agent wakes up and emails you on schedule.
+
+WEB RESEARCH
+  "What's the latest news on WebAssembly?"
+  "Find me a good recipe for sourdough bread"
+  Your agent can search the web and summarize what it finds.
+
+CODE & DATA
+  Send code snippets, CSVs, or data files as attachments.
+  Your agent can run Python, Node.js, and shell scripts, analyze data, and send results back.
+
+GIT & DEVELOPMENT
+  "Clone my repo and summarize the open issues"
+  Your agent has a persistent workspace with git, SSH keys, and dev tools.
+
+PEOPLE & IDEAS
+  "Save this idea: an app that tracks houseplants"
+  "Remember that Sarah Chen works at Figma"
+  Your agent keeps an organized directory of people and ideas.
+
+PERSONALIZE
+  "Always reply with bullet points" / "Call me Paul"
+  Your agent saves your preferences and follows them in every future reply.
 
 Your first email has been saved and will be processed as soon as you verify.
 
@@ -159,12 +184,64 @@ Your first email has been saved and will be processed as soon as you verify.
   </div>
   <p style="color: #666; font-size: 0.9em;">This link expires in 24 hours.</p>
   <hr style="border: none; border-top: 1px solid #e5e5e5; margin: 24px 0;">
-  <p>Once verified, just send an email to <strong>${AGENT_EMAIL}</strong>:</p>
+  <p>Once verified, you'll have your own personal AI agent. Just email <strong>${AGENT_EMAIL}</strong> — here's what you can do:</p>
   <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
-    <tr><td style="padding: 8px 0; vertical-align: top; width: 30px;">🧠</td><td><strong>Remember things</strong><br><span style="color: #666;">"I work at Acme Corp"</span></td></tr>
-    <tr><td style="padding: 8px 0; vertical-align: top;">✅</td><td><strong>Manage tasks</strong><br><span style="color: #666;">"Remind me Thursday to call the dentist"</span></td></tr>
-    <tr><td style="padding: 8px 0; vertical-align: top;">🔍</td><td><strong>Research</strong><br><span style="color: #666;">"What's the latest on WebAssembly?"</span></td></tr>
-    <tr><td style="padding: 8px 0; vertical-align: top;">💻</td><td><strong>Run code</strong><br><span style="color: #666;">Send code, CSVs, or data</span></td></tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top; width: 30px;">🧠</td>
+      <td style="padding: 10px 0;">
+        <strong>Remember anything</strong><br>
+        <span style="color: #666;">"I work at Acme Corp" &bull; "My dentist is Dr. Lee at 555-1234"</span><br>
+        <span style="color: #888; font-size: 0.85em;">Your agent keeps persistent personal notes, organized by topic.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">⏰</td>
+      <td style="padding: 10px 0;">
+        <strong>Tasks &amp; reminders</strong><br>
+        <span style="color: #666;">"Remind me Thursday to call the dentist" &bull; "Every Monday, summarize my TODOs"</span><br>
+        <span style="color: #888; font-size: 0.85em;">One-time or recurring — your agent wakes up and emails you on schedule.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">🔍</td>
+      <td style="padding: 10px 0;">
+        <strong>Web research</strong><br>
+        <span style="color: #666;">"What's the latest on WebAssembly?" &bull; "Find me a sourdough recipe"</span><br>
+        <span style="color: #888; font-size: 0.85em;">Searches the web, reads pages, and summarizes what it finds.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">💻</td>
+      <td style="padding: 10px 0;">
+        <strong>Code &amp; data</strong><br>
+        <span style="color: #666;">Send code snippets, CSVs, or data files as attachments.</span><br>
+        <span style="color: #888; font-size: 0.85em;">Runs Python, Node.js, and shell scripts. Analyzes data and sends results back.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">🔧</td>
+      <td style="padding: 10px 0;">
+        <strong>Git &amp; development</strong><br>
+        <span style="color: #666;">"Clone my repo and summarize the open issues"</span><br>
+        <span style="color: #888; font-size: 0.85em;">Persistent workspace with git, SSH keys, and dev tools across sessions.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">💡</td>
+      <td style="padding: 10px 0;">
+        <strong>People &amp; ideas</strong><br>
+        <span style="color: #666;">"Save this idea: an app that tracks houseplants"</span><br>
+        <span style="color: #888; font-size: 0.85em;">Keeps an organized directory of people you mention and ideas you capture.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">⚙️</td>
+      <td style="padding: 10px 0;">
+        <strong>Personalize</strong><br>
+        <span style="color: #666;">"Always reply with bullet points" &bull; "Call me Paul"</span><br>
+        <span style="color: #888; font-size: 0.85em;">Saves your preferences and follows them in every future reply.</span>
+      </td>
+    </tr>
   </table>
   <p style="background: #f0f9ff; padding: 12px 16px; border-radius: 8px; border-left: 3px solid #2563eb;">
     <strong>Your first email has been saved</strong> and will be processed as soon as you verify.
