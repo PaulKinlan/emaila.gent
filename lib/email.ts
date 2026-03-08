@@ -102,17 +102,20 @@ export interface InboundAttachment {
 /**
  * Parse a Resend inbound webhook payload into our InboundEmail type.
  *
+ * NOTE: The webhook payload contains metadata only — it does NOT include the
+ * email body (html/text) or attachment content. The caller must use
+ * `retrieveReceivedEmail(emailId)` to fetch the full content.
+ *
  * Resend webhook payload for email.received:
  * {
  *   "type": "email.received",
  *   "created_at": "...",
  *   "data": {
+ *     "email_id": "...",
  *     "from": "sender@example.com",
  *     "to": ["recipient@yourdomain.com"],
  *     "subject": "...",
- *     "text": "...",
- *     "html": "...",
- *     "attachments": [{ "filename": "...", "content_type": "...", "size": ..., "content": "..." }]
+ *     "attachments": [{ "filename": "...", "content_type": "...", "size": ... }]
  *   }
  * }
  */
