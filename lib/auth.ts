@@ -120,13 +120,7 @@ export async function verifyMagicToken(
   await sql`UPDATE magic_tokens SET used_at = NOW() WHERE token = ${token}`;
 
   // Create session (30 days)
-  const sessionToken = generateToken();
-  const sessionExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-
-  await sql`
-    INSERT INTO sessions (user_id, token, expires_at)
-    VALUES (${userId}, ${sessionToken}, ${sessionExpires})
-  `;
+  const sessionToken = await createSession(userId);
 
   const user: UserV2 = {
     id: userId,
@@ -177,6 +171,19 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
+}
+
+/** Create a session for a user and return the session token. */
+export async function createSession(userId: number): Promise<string> {
+  const sessionToken = generateToken();
+  const sessionExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+  await sql`
+    INSERT INTO sessions (user_id, token, expires_at)
+    VALUES (${userId}, ${sessionToken}, ${sessionExpires})
+  `;
+
+  return sessionToken;
 }
 
 /** Create a Set-Cookie header value for a session token. */

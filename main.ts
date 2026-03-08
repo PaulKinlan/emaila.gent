@@ -30,6 +30,7 @@ import {
   sendMagicLink,
   verifyMagicToken,
   getSessionUser,
+  createSession,
   sessionCookie,
   clearSessionCookie,
   cleanupExpiredAuth,
@@ -39,7 +40,6 @@ import {
   loginPage,
   magicLinkSentPage,
   authErrorPage,
-  emailVerifiedPage,
   dashboardPage,
   adminDashboardPage,
   adminUserDetailPage,
@@ -223,7 +223,11 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       });
     }
 
-    return htmlResponse(emailVerifiedPage(user?.email || ""));
+    // Auto-login: create a session and redirect to dashboard
+    const sessionToken = await createSession(userId);
+    return redirect("/dashboard", {
+      "Set-Cookie": sessionCookie(sessionToken),
+    });
   }
 
   // ============ AUTHENTICATED ROUTES ============
