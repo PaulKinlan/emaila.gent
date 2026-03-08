@@ -16,3 +16,6 @@ Thumbs.db
 
 # Deno
 .deno/
+
+# Data dumps (never commit user data)
+scripts/*.sql
