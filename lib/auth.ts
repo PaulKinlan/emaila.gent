@@ -179,6 +179,19 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
   };
 }
 
+/** Create a session for a user and return the session token. */
+export async function createSession(userId: number): Promise<string> {
+  const sessionToken = generateToken();
+  const sessionExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+  await sql`
+    INSERT INTO sessions (user_id, token, expires_at)
+    VALUES (${userId}, ${sessionToken}, ${sessionExpires})
+  `;
+
+  return sessionToken;
+}
+
 /** Create a Set-Cookie header value for a session token. */
 export function sessionCookie(token: string, maxAgeDays = 30): string {
   return `session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeDays * 86400}`;
