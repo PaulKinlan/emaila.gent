@@ -152,6 +152,18 @@ const BOOLEAN_COLUMNS = new Set(["is_admin", "is_recurring"]);
 // Columns that don't exist in PostgreSQL schema (SQLite-only)
 const SKIP_COLUMNS = new Set(["system_prompt"]);
 
+// Primary key / unique column to use for ON CONFLICT upsert per table
+const CONFLICT_COLUMNS: Record<string, string> = {
+  users: "id",
+  pending_emails: "id",
+  email_verification_tokens: "id",
+  scheduled_tasks: "id",
+  sandbox_executions: "id",
+  magic_tokens: "id",
+  sessions: "id",
+  email_dedup: "fingerprint",
+};
+
 // Tables with SERIAL primary keys that need sequence resets
 const SERIAL_TABLES = [
   "users", "scheduled_tasks", "sandbox_executions",
@@ -257,7 +269,20 @@ async function importData(filePath: string) {
         // Use sql.unsafe for dynamic column names, but parameterize values
         const placeholders = pgValues.map((_, i) => `$${i + 1}`).join(", ");
         const colNames = pgColumns.map((c) => `"${c}"`).join(", ");
-        const query = `INSERT INTO ${table} (${colNames}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`;
+
+        // Build upsert: for tables with a primary key, update all columns on conflict
+        // so that referenced rows are guaranteed to exist for foreign keys
+        const conflictCol = CONFLICT_COLUMNS[table];
+        let query: string;
+        if (conflictCol) {
+          const updateCols = pgColumns
+            .filter((c) => c !== conflictCol)
+            .map((c) => `"${c}" = EXCLUDED."${c}"`)
+            .join(", ");
+          query = `INSERT INTO ${table} (${colNames}) VALUES (${placeholders}) ON CONFLICT ("${conflictCol}") DO UPDATE SET ${updateCols}`;
+        } else {
+          query = `INSERT INTO ${table} (${colNames}) VALUES (${placeholders})`;
+        }
 
         await tx.unsafe(query, pgValues);
       }
