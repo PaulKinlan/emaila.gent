@@ -47,7 +47,7 @@ import {
   htmlResponse,
   redirect,
 } from "./lib/pages.ts";
-import { parseInboundWebhook, verifyWebhookSignature } from "./lib/email.ts";
+import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail } from "./lib/email.ts";
 import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
 import { runScheduledTasks } from "./task-runner.ts";
 
@@ -99,6 +99,25 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       if (!email) {
         console.warn("⚠️ Could not parse inbound email webhook payload");
         return new Response("Bad Request", { status: 400 });
+      }
+
+      // Retrieve full email content from Resend API.
+      // The webhook payload does NOT include the email body (html/text) or
+      // attachment content — we must call the Retrieve Received Email API.
+      if (email.emailId) {
+        try {
+          const fullEmail = await retrieveReceivedEmail(email.emailId);
+          email.html = fullEmail.html;
+          email.text = fullEmail.text;
+          if (fullEmail.attachments.length > 0) {
+            email.attachments = fullEmail.attachments;
+          }
+          console.log(`📨 Retrieved full email content for ${email.emailId}`);
+        } catch (err) {
+          console.error(`⚠️ Failed to retrieve email content (id: ${email.emailId}), proceeding with webhook data:`, err);
+        }
+      } else {
+        console.warn("⚠️ No email_id in webhook payload, using webhook data directly");
       }
 
       // Process asynchronously — return 200 immediately so Resend doesn't retry
