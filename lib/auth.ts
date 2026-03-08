@@ -120,13 +120,7 @@ export async function verifyMagicToken(
   await sql`UPDATE magic_tokens SET used_at = NOW() WHERE token = ${token}`;
 
   // Create session (30 days)
-  const sessionToken = generateToken();
-  const sessionExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-
-  await sql`
-    INSERT INTO sessions (user_id, token, expires_at)
-    VALUES (${userId}, ${sessionToken}, ${sessionExpires})
-  `;
+  const sessionToken = await createSession(userId);
 
   const user: UserV2 = {
     id: userId,

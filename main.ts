@@ -40,7 +40,6 @@ import {
   loginPage,
   magicLinkSentPage,
   authErrorPage,
-  emailVerifiedPage,
   dashboardPage,
   adminDashboardPage,
   adminUserDetailPage,
