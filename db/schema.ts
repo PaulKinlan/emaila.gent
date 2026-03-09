@@ -10,7 +10,40 @@
 
 import sql from "./client.ts";
 
+// Current schema version — bump this when adding new migrations.
+const SCHEMA_VERSION = 2;
+
 export async function initDatabase() {
+  // Bootstrap the version tracking table (this one CREATE is unavoidable).
+  await sql`
+    CREATE TABLE IF NOT EXISTS schema_version (
+      version INTEGER NOT NULL,
+      applied_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+
+  // Check current version — skip full migration if already up to date.
+  const [row] = await sql`SELECT MAX(version) AS current_version FROM schema_version`;
+  const currentVersion = row?.current_version as number | null;
+
+  if (currentVersion !== null && currentVersion >= SCHEMA_VERSION) {
+    return;
+  }
+
+  // Run full schema creation (only hits on first deploy or version bump).
+  await migrateSchema();
+
+  // Record that we've applied this version.
+  if (currentVersion === null) {
+    await sql`INSERT INTO schema_version (version) VALUES (${SCHEMA_VERSION})`;
+  } else {
+    await sql`UPDATE schema_version SET version = ${SCHEMA_VERSION}, applied_at = NOW()`;
+  }
+
+  console.log("💾 Database schema initialized (PostgreSQL) — version", SCHEMA_VERSION);
+}
+
+async function migrateSchema() {
   await sql`
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
@@ -97,7 +130,7 @@ export async function initDatabase() {
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
       token TEXT UNIQUE NOT NULL,
-      expires_at TIMESTAMPTZ NOT NULL,
+      expires_at TIMESTAMPTZ DEFAULT NOW(),
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
@@ -149,8 +182,7 @@ export async function initDatabase() {
     await migrateUsersToAgents();
   }
 
-  // Create indexes (IF NOT EXISTS is implicit with CREATE INDEX ... ON ... if using DO blocks,
-  // but simpler to just catch errors or use a migration tool. For now, use a safe approach.)
+  // Create indexes
   const indexes = [
     `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
     `CREATE INDEX IF NOT EXISTS idx_magic_tokens_token ON magic_tokens(token)`,
@@ -167,8 +199,6 @@ export async function initDatabase() {
   for (const idx of indexes) {
     await sql.unsafe(idx);
   }
-
-  console.log("💾 Database schema initialized (PostgreSQL)");
 }
 
 // ============ MIGRATION: Users → Agents ============
