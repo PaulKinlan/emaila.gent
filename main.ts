@@ -127,15 +127,21 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         return new Response("Bad Request", { status: 400 });
       }
 
-      // Retrieve full email content and process asynchronously.
-      // Return 200 immediately so Resend doesn't retry on slow responses.
+      // Retrieve full email content and process synchronously.
+      // We must await the full processing (including sending the reply email)
+      // before returning a response, because on Deno Deploy the isolate can be
+      // shut down once the response is sent — any pending background work
+      // (like sendEmail) would be killed. Deduplication via email_dedup table
+      // protects against Resend retrying on slow responses.
+      //
       // The webhook payload does NOT include the email body (html/text) or
       // attachment content — we must call the Retrieve Received Email API.
-      let processingPromise: Promise<unknown>;
-      if (email.emailId) {
-        processingPromise = retrieveReceivedEmail(email.emailId)
-          .then((fullEmail) => {
-            const enrichedEmail = {
+      try {
+        let emailToProcess = email;
+        if (email.emailId) {
+          try {
+            const fullEmail = await retrieveReceivedEmail(email.emailId);
+            emailToProcess = {
               ...email,
               html: fullEmail.html ?? email.html,
               text: fullEmail.text ?? email.text,
@@ -145,23 +151,19 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
                   : email.attachments,
             };
             console.log(`📨 Retrieved full email content for ${email.emailId}`);
-            return handleInboundEmail(enrichedEmail);
-          })
-          .catch((err) => {
+          } catch (err) {
             console.error(
               `⚠️ Failed to retrieve email content (id: ${email.emailId}), proceeding with webhook data:`,
               err,
             );
-            return handleInboundEmail(email);
-          });
-      } else {
-        console.warn("⚠️ No email_id in webhook payload, using webhook data directly");
-        processingPromise = handleInboundEmail(email);
-      }
-
-      processingPromise.catch((err) => {
+          }
+        } else {
+          console.warn("⚠️ No email_id in webhook payload, using webhook data directly");
+        }
+        await handleInboundEmail(emailToProcess);
+      } catch (err) {
         console.error("❌ Email handler error:", err);
-      });
+      }
 
       return new Response("OK", { status: 200 });
     } catch (err) {
@@ -242,15 +244,20 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const user = await getUserV2(userId);
     console.log(`✅ User ${user?.email} verified their email address`);
 
-    // Process pending emails in the background
-    if (user) {
-      processPendingEmailsForUser({ ...user, status: "verified" }).catch((err) => {
-        console.error(`Failed to process pending emails for ${user.email}:`, err);
-      });
-    }
-
     // Auto-login: create a session and redirect to dashboard
     const sessionToken = await createSession(userId);
+
+    // Process pending emails AFTER creating the session but BEFORE returning
+    // the redirect. Same as the webhook fix: on Deno Deploy the isolate can be
+    // shut down once the response is sent, so we must await this work.
+    if (user) {
+      try {
+        await processPendingEmailsForUser({ ...user, status: "verified" });
+      } catch (err) {
+        console.error(`Failed to process pending emails for ${user.email}:`, err);
+      }
+    }
+
     return redirect("/dashboard", {
       "Set-Cookie": sessionCookie(sessionToken),
     });
