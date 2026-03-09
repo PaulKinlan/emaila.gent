@@ -127,14 +127,19 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         return new Response("Bad Request", { status: 400 });
       }
 
-      // Retrieve full email content and process asynchronously.
-      // Return 200 immediately so Resend doesn't retry on slow responses.
+      // Retrieve full email content and process synchronously.
+      // We must await the full processing (including sending the reply email)
+      // before returning a response, because on Deno Deploy the isolate can be
+      // shut down once the response is sent — any pending background work
+      // (like sendEmail) would be killed. Deduplication via email_dedup table
+      // protects against Resend retrying on slow responses.
+      //
       // The webhook payload does NOT include the email body (html/text) or
       // attachment content — we must call the Retrieve Received Email API.
-      let processingPromise: Promise<unknown>;
-      if (email.emailId) {
-        processingPromise = retrieveReceivedEmail(email.emailId)
-          .then((fullEmail) => {
+      try {
+        if (email.emailId) {
+          try {
+            const fullEmail = await retrieveReceivedEmail(email.emailId);
             const enrichedEmail = {
               ...email,
               html: fullEmail.html ?? email.html,
@@ -145,23 +150,21 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
                   : email.attachments,
             };
             console.log(`📨 Retrieved full email content for ${email.emailId}`);
-            return handleInboundEmail(enrichedEmail);
-          })
-          .catch((err) => {
+            await handleInboundEmail(enrichedEmail);
+          } catch (err) {
             console.error(
               `⚠️ Failed to retrieve email content (id: ${email.emailId}), proceeding with webhook data:`,
               err,
             );
-            return handleInboundEmail(email);
-          });
-      } else {
-        console.warn("⚠️ No email_id in webhook payload, using webhook data directly");
-        processingPromise = handleInboundEmail(email);
-      }
-
-      processingPromise.catch((err) => {
+            await handleInboundEmail(email);
+          }
+        } else {
+          console.warn("⚠️ No email_id in webhook payload, using webhook data directly");
+          await handleInboundEmail(email);
+        }
+      } catch (err) {
         console.error("❌ Email handler error:", err);
-      });
+      }
 
       return new Response("OK", { status: 200 });
     } catch (err) {
