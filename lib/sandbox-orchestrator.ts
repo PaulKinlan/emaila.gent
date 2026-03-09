@@ -32,6 +32,26 @@ import {
   AGENT_LOOP_SOURCE,
 } from "./sandbox-agent-loop.ts";
 
+// ============ RUNNING SANDBOX REGISTRY ============
+
+// Track sandboxes that are currently executing, keyed by execution ID.
+// This allows the SSE streaming endpoint to read live logs.
+const runningSandboxes = new Map<number, { sandbox: Sandbox; logFile: string }>();
+
+export function isExecutionRunning(executionId: number): boolean {
+  return runningSandboxes.has(executionId);
+}
+
+export async function readRunningExecutionLog(executionId: number): Promise<string | null> {
+  const entry = runningSandboxes.get(executionId);
+  if (!entry) return null;
+  try {
+    return await entry.sandbox.fs.readTextFile(entry.logFile);
+  } catch {
+    return null;
+  }
+}
+
 // ============ CONFIGURATION ============
 
 const USER_HOME = "/home/app";
@@ -201,9 +221,14 @@ async function getOrCreateSandbox(
     labels,
     env: {
       HOME: USER_HOME,
-      ANTHROPIC_API_KEY: Deno.env.get("ANTHROPIC_API_KEY") || "",
       AGENT_MODEL: "claude-sonnet-4-6",
       AGENT_MAX_TURNS: "30",
+    },
+    secrets: {
+      ANTHROPIC_API_KEY: {
+        hosts: ["api.anthropic.com"],
+        value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+      },
     },
     volumes: {
       [USER_HOME]: volumeSlug,
@@ -306,6 +331,7 @@ export async function executeSandboxTask(
     // Run the agent loop — use per-task log/script files for concurrent safety
     const logFile = `/tmp/agent-${taskId}-${taskRand}.log`;
     const scriptFile = `/tmp/run-agent-${taskId}-${taskRand}.sh`;
+    runningSandboxes.set(executionId, { sandbox, logFile });
     console.log(`🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}"`);
     await sandbox.fs.writeTextFile(
       scriptFile,
@@ -340,6 +366,7 @@ export async function executeSandboxTask(
     const turns = cycleResult?.turns || 0;
     const costUsd = cycleResult?.cost_usd ?? null;
 
+    runningSandboxes.delete(executionId);
     // Disconnect without killing — sandbox stays warm for next request
     await sandbox.close();
     sandbox = null;
@@ -350,6 +377,7 @@ export async function executeSandboxTask(
       costUsd: costUsd ?? undefined,
       elapsedMs,
       errorMessage: exitCode !== 0 ? agentLog : undefined,
+      logOutput: agentLog || undefined,
     });
 
     return {
@@ -367,6 +395,7 @@ export async function executeSandboxTask(
     const elapsedMs = Date.now() - startTime;
     const errMsg = error instanceof Error ? error.message : String(error);
 
+    runningSandboxes.delete(executionId);
     if (sandbox) {
       try { await sandbox.close(); } catch { /* ignore */ }
     }
@@ -389,6 +418,56 @@ export async function executeSandboxTask(
       elapsedMs,
       error: errMsg,
     };
+  }
+}
+
+// ============ SSH ACCESS ============
+
+export interface SshConnectionInfo {
+  hostname: string;
+  username: string;
+  command: string;
+}
+
+/**
+ * Expose SSH access to a user's agent sandbox.
+ * Boots or reconnects the sandbox and calls exposeSsh() on it.
+ * Returns connection credentials the user can use to SSH in.
+ */
+export async function exposeSandboxSsh(
+  user: UserV2,
+  agent: AgentV2,
+): Promise<SshConnectionInfo> {
+  const client = new Client();
+  const volumeSlug = await ensureAgentVolume(client, user, agent);
+  const { sandbox, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
+
+  try {
+    // Check if workspace needs initialization (always check, not just when isNew)
+    let needsInit = false;
+    try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
+
+    if (needsInit) {
+      await initializeVolume(sandbox, user, agent);
+    } else if (isNew) {
+      // Sandbox is new but volume already has CLAUDE.md — just ensure agent-loop is current
+      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
+      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
+      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+      try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+    }
+
+    const { hostname, username } = await sandbox.exposeSsh();
+    console.log(`🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`);
+
+    return {
+      hostname,
+      username,
+      command: `ssh ${username}@${hostname}`,
+    };
+  } finally {
+    // Disconnect without killing — sandbox stays alive for SSH session
+    try { await sandbox.close(); } catch { /* ignore */ }
   }
 }
 

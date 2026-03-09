@@ -139,6 +139,9 @@ export async function initDatabase() {
   try {
     await sql`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS agent_address TEXT DEFAULT 'agent@emaila.gent'`;
   } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
+  } catch { /* column may already exist */ }
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
@@ -449,15 +452,24 @@ export async function addScheduledTask(opts: {
 export async function getScheduledTasksDue(): Promise<
   (ScheduledTask & { user_email: string; user_name: string | null; volume_slug: string | null; agent_id: number | null; agent_address: string | null; agent_name: string | null })[]
 > {
+  // Atomically claim due tasks by setting status to 'running' in a single query.
+  // This prevents concurrent cron invocations from picking up the same tasks.
   const rows = await sql`
-    SELECT st.*, u.email as user_email, u.name as user_name, u.volume_slug,
-           a.agent_address, a.agent_name
-    FROM scheduled_tasks st
-    JOIN users u ON st.user_id = u.id
-    LEFT JOIN agents a ON st.agent_id = a.id
-    WHERE st.status = 'pending' AND st.next_run_at <= NOW()
-    ORDER BY st.next_run_at ASC
-    LIMIT 20
+    UPDATE scheduled_tasks
+    SET status = 'running', updated_at = NOW()
+    WHERE id IN (
+      SELECT st.id FROM scheduled_tasks st
+      WHERE st.status = 'pending' AND st.next_run_at <= NOW()
+      ORDER BY st.next_run_at ASC
+      LIMIT 20
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING *,
+      (SELECT email FROM users WHERE id = scheduled_tasks.user_id) as user_email,
+      (SELECT name FROM users WHERE id = scheduled_tasks.user_id) as user_name,
+      (SELECT volume_slug FROM users WHERE id = scheduled_tasks.user_id) as volume_slug,
+      (SELECT agent_address FROM agents WHERE id = scheduled_tasks.agent_id) as agent_address,
+      (SELECT agent_name FROM agents WHERE id = scheduled_tasks.agent_id) as agent_name
   `;
   return rows.map((row) => ({
     id: row.id as number,
@@ -483,9 +495,45 @@ export async function updateScheduledTaskStatus(taskId: number, status: string) 
   await sql`UPDATE scheduled_tasks SET status = ${status}, updated_at = NOW() WHERE id = ${taskId}`;
 }
 
+/**
+ * Reset tasks that have been stuck in 'running' for too long (e.g., crashed executions).
+ * Only resets tasks that have no corresponding active sandbox execution, to avoid
+ * resetting tasks that are legitimately still being processed in a batch.
+ * Returns the number of tasks reset.
+ */
+export async function resetStaleRunningTasks(): Promise<number> {
+  const result = await sql`
+    UPDATE scheduled_tasks
+    SET status = 'pending', updated_at = NOW(),
+        next_run_at = NOW() + INTERVAL '15 minutes'
+    WHERE status = 'running'
+      AND updated_at < NOW() - INTERVAL '30 minutes'
+      AND NOT EXISTS (
+        SELECT 1 FROM sandbox_executions se
+        WHERE se.trigger_type = 'scheduled_task'
+          AND se.trigger_id = scheduled_tasks.id::text
+          AND se.status IN ('started', 'running')
+      )
+    RETURNING id
+  `;
+  return result.length;
+}
+
 export async function rescheduleTask(taskId: number, nextRunAt: string) {
+  // Ensure next_run_at is always in the future to prevent immediate re-execution.
+  // If the computed time is in the past or too close to now, push it forward by
+  // at least 15 minutes (the cron interval) to avoid running again immediately.
+  const MIN_FUTURE_MS = 15 * 60 * 1000; // 15 minutes
+  const nextDate = new Date(nextRunAt);
+  const minDate = new Date(Date.now() + MIN_FUTURE_MS);
+
+  const safeNextRunAt = nextDate > minDate ? nextRunAt : minDate.toISOString();
+  if (safeNextRunAt !== nextRunAt) {
+    console.log(`⚠️ Adjusted next_run_at for task ${taskId}: ${nextRunAt} → ${safeNextRunAt} (was in the past or too soon)`);
+  }
+
   await sql`
-    UPDATE scheduled_tasks SET status = 'pending', next_run_at = ${nextRunAt}, updated_at = NOW()
+    UPDATE scheduled_tasks SET status = 'pending', next_run_at = ${safeNextRunAt}, updated_at = NOW()
     WHERE id = ${taskId}
   `;
 }
@@ -514,8 +562,11 @@ export async function completeSandboxExecution(
     costUsd?: number;
     elapsedMs?: number;
     errorMessage?: string;
+    logOutput?: string;
   },
 ) {
+  // Truncate log output to 1MB to avoid bloating the database
+  const logOutput = result.logOutput ? result.logOutput.slice(0, 1_000_000) : null;
   await sql`
     UPDATE sandbox_executions
     SET status = ${result.status},
@@ -523,9 +574,38 @@ export async function completeSandboxExecution(
         cost_usd = ${result.costUsd ?? null},
         elapsed_ms = ${result.elapsedMs ?? null},
         error_message = ${result.errorMessage ?? null},
+        log_output = ${logOutput},
         completed_at = NOW()
     WHERE id = ${executionId}
   `;
+}
+
+export async function getSandboxExecution(
+  executionId: number,
+  userId: number,
+): Promise<Record<string, unknown> | null> {
+  const rows = await sql`
+    SELECT se.*, a.agent_name, a.agent_address
+    FROM sandbox_executions se
+    LEFT JOIN agents a ON se.agent_id = a.id
+    WHERE se.id = ${executionId} AND se.user_id = ${userId}
+  `;
+  if (rows.length === 0) return null;
+  return rows[0] as Record<string, unknown>;
+}
+
+export async function getSandboxExecutionAdmin(
+  executionId: number,
+): Promise<Record<string, unknown> | null> {
+  const rows = await sql`
+    SELECT se.*, a.agent_name, a.agent_address, u.email as user_email
+    FROM sandbox_executions se
+    LEFT JOIN agents a ON se.agent_id = a.id
+    JOIN users u ON se.user_id = u.id
+    WHERE se.id = ${executionId}
+  `;
+  if (rows.length === 0) return null;
+  return rows[0] as Record<string, unknown>;
 }
 
 // ============ EMAIL DEDUP ============

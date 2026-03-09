@@ -120,5 +120,30 @@ export async function parseSchedule(
 
 export async function getNextRecurrence(scheduleDescription: string): Promise<string> {
   const result = await parseSchedule(scheduleDescription);
+
+  // Validate that the returned date is in the future.
+  // parseSchedule uses Claude which can sometimes return past dates.
+  const nextDate = new Date(result.nextRunAt);
+  const now = new Date();
+
+  if (nextDate <= now) {
+    console.warn(`⚠️ getNextRecurrence for "${scheduleDescription}" returned past date ${result.nextRunAt}, retrying with explicit hint`);
+
+    // Retry once with a stronger hint to Claude
+    const retryResult = await parseSchedule(
+      `${scheduleDescription} (IMPORTANT: the next occurrence must be AFTER ${now.toISOString()}, not before)`
+    );
+    const retryDate = new Date(retryResult.nextRunAt);
+
+    if (retryDate <= now) {
+      // Still in the past — fall back to 1 hour from now
+      const fallback = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      console.warn(`⚠️ getNextRecurrence retry also returned past date, falling back to +1hr: ${fallback}`);
+      return fallback;
+    }
+
+    return retryResult.nextRunAt;
+  }
+
   return result.nextRunAt;
 }

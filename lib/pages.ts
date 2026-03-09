@@ -80,6 +80,25 @@ function baseLayout(title: string, content: string, user?: UserV2 | null): strin
     .badge-error { background: #fef2f2; color: var(--red); }
     .badge-pending { background: #fefce8; color: var(--amber); }
     .badge-running { background: #eff6ff; color: var(--blue); }
+    .badge-live { background: #dcfce7; color: var(--green); animation: pulse 1.5s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+    .log-output {
+      background: #1e1e1e; color: #d4d4d4; padding: 16px; border-radius: 8px;
+      font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.82em;
+      white-space: pre-wrap; word-break: break-all; max-height: 600px; overflow-y: auto;
+      line-height: 1.5;
+    }
+    .live-indicator {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 10px; border-radius: 99px; font-size: 0.78em; font-weight: 600;
+      background: #dcfce7; color: var(--green);
+    }
+    .live-dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: var(--green); animation: pulse 1.5s infinite;
+    }
+    .exec-link { color: var(--primary); text-decoration: none; }
+    .exec-link:hover { text-decoration: underline; }
     .badge-email { background: #f3e8ff; color: #7c3aed; }
     .badge-scheduled { background: #ecfdf5; color: #059669; }
     table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
@@ -126,6 +145,22 @@ function baseLayout(title: string, content: string, user?: UserV2 | null): strin
     .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
     .step { text-align: center; padding: 20px; }
     .step-num { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: white; font-weight: 700; font-size: 0.9em; margin-bottom: 8px; }
+    .btn-ssh {
+      padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--card-bg); cursor: pointer; font-size: 0.82em; font-weight: 600;
+      color: var(--primary); transition: background 0.15s, border-color 0.15s;
+    }
+    .btn-ssh:hover { background: #eff6ff; border-color: var(--primary); }
+    .btn-ssh:disabled { opacity: 0.5; cursor: not-allowed; }
+    .ssh-command {
+      display: inline-block; background: #1a1a1a; color: #4ade80; padding: 4px 10px;
+      border: none; border-radius: 6px; font-size: 0.82em;
+      margin-left: 8px; cursor: pointer; user-select: all;
+    }
+    .ssh-command code { font-family: 'SF Mono', 'Fira Code', monospace; color: inherit; }
+    .ssh-command:hover { background: #2a2a2a; }
+    .ssh-command:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .ssh-error { color: var(--red); font-size: 0.82em; margin-left: 8px; }
     @media (max-width: 600px) {
       main { padding: 16px; }
       nav { padding: 12px 16px; }
@@ -405,16 +440,18 @@ export function dashboardPage(data: DashboardData): string {
         const elapsed = e.elapsed_ms ? `${((e.elapsed_ms as number) / 1000).toFixed(1)}s` : "—";
         const cost = e.cost_usd ? `$${(e.cost_usd as number).toFixed(4)}` : "—";
         const turns = e.turns ?? "—";
+        const isRunning = e.status === "started" || e.status === "running";
+        const liveIcon = isRunning ? ` <span class="live-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);animation:pulse 1.5s infinite;"></span>` : "";
         const errorMsg = e.error_message
           ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 80))}</div>`
           : "";
         return `<tr>
           <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}</td>
-          <td>${statusBadge(e.status as string)}${errorMsg}</td>
+          <td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td>
           <td class="mono">${turns}</td>
           <td class="mono">${elapsed}</td>
           <td class="mono">${cost}</td>
-          <td class="text-muted text-sm" title="${escapeHtml(createdAt)}">${timeAgo(createdAt)}</td>
+          <td class="text-muted text-sm" title="${escapeHtml(createdAt)}"><a href="/execution/${e.id}" class="exec-link">${timeAgo(createdAt)}</a></td>
         </tr>`;
       })
       .join("");
@@ -467,16 +504,20 @@ export function dashboardPage(data: DashboardData): string {
         ? `<span class="badge badge-success">Active</span>`
         : `<span class="badge badge-pending">Not provisioned</span>`;
       const defaultBadge = a.is_default ? ` <span class="badge badge-running">default</span>` : "";
+      const sshBtn = a.volume_slug
+        ? `<button class="btn-ssh" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
+        : "";
       return `<tr>
         <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
         <td class="mono text-sm">${escapeHtml(a.agent_address)}</td>
         <td>${volumeInfo}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
+        <td>${sshBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
       <table>
-        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th></tr></thead>
+        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th><th>SSH</th></tr></thead>
         <tbody>${agentRows}</tbody>
       </table>
     </div>`;
@@ -508,6 +549,39 @@ export function dashboardPage(data: DashboardData): string {
         <tr><td class="text-muted">Member since</td><td>${new Date(user.created_at).toLocaleDateString()}</td></tr>
       </table>
     </div>
+    <script>
+    async function connectSsh(btn) {
+      const agentId = btn.dataset.agentId;
+      const resultEl = document.getElementById('ssh-result-' + agentId);
+      btn.disabled = true;
+      btn.textContent = 'Connecting…';
+      resultEl.replaceChildren();
+      try {
+        const res = await fetch('/api/ssh/' + agentId, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed');
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'ssh-command';
+        copyBtn.title = 'Copy SSH command to clipboard';
+        copyBtn.setAttribute('aria-label', 'Copy SSH command to clipboard');
+        const code = document.createElement('code');
+        code.textContent = data.command;
+        copyBtn.appendChild(code);
+        copyBtn.onclick = function() { navigator.clipboard.writeText(code.textContent); };
+        resultEl.replaceChildren(copyBtn);
+        btn.textContent = 'SSH';
+        btn.disabled = false;
+      } catch (err) {
+        const span = document.createElement('span');
+        span.className = 'ssh-error';
+        span.textContent = err.message || 'Failed';
+        resultEl.replaceChildren(span);
+        btn.textContent = 'SSH';
+        btn.disabled = false;
+      }
+    }
+    </script>
   `,
     user,
   );
@@ -584,15 +658,17 @@ export function adminDashboardPage(data: AdminDashboardData): string {
       const cost = e.cost_usd ? `${(e.cost_usd as number).toFixed(4)}` : "—";
       const turns = e.turns ?? "—";
       const userEmail = (e.user_email as string) || "—";
+      const isRunning = e.status === "started" || e.status === "running";
+      const liveIcon = isRunning ? ` <span class="live-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);animation:pulse 1.5s infinite;"></span>` : "";
       const errorMsg = e.error_message ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 60))}</div>` : "";
       return `<tr>
         <td class="text-sm"><a href="/admin/user/${encodeURIComponent(userEmail)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(userEmail)}</a></td>
         <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}</td>
-        <td>${statusBadge(e.status as string)}${errorMsg}</td>
+        <td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td>
         <td class="mono">${turns}</td>
         <td class="mono">${elapsed}</td>
         <td class="mono">${cost}</td>
-        <td class="text-muted text-sm" title="${escapeHtml(createdAt)}">${timeAgo(createdAt)}</td>
+        <td class="text-muted text-sm" title="${escapeHtml(createdAt)}"><a href="/admin/execution/${e.id}" class="exec-link">${timeAgo(createdAt)}</a></td>
       </tr>`;
     }).join("");
     executionsHtml = `<div style="overflow-x: auto;"><table><thead><tr><th>User</th><th>Trigger</th><th>Status</th><th>Turns</th><th>Duration</th><th>Cost</th><th>When</th></tr></thead><tbody>${execRows}</tbody></table></div>`;
@@ -656,8 +732,10 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
       const elapsed = e.elapsed_ms ? `${((e.elapsed_ms as number) / 1000).toFixed(1)}s` : "—";
       const cost = e.cost_usd ? `${(e.cost_usd as number).toFixed(4)}` : "—";
       const turns = e.turns ?? "—";
+      const isRunning = e.status === "started" || e.status === "running";
+      const liveIcon = isRunning ? ` <span class="live-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);animation:pulse 1.5s infinite;"></span>` : "";
       const errorMsg = e.error_message ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 80))}</div>` : "";
-      return `<tr><td>${triggerBadge(e.trigger_type as string)}</td><td>${statusBadge(e.status as string)}${errorMsg}</td><td class="mono">${turns}</td><td class="mono">${elapsed}</td><td class="mono">${cost}</td><td class="text-muted text-sm" title="${escapeHtml(cAt)}">${timeAgo(cAt)}</td></tr>`;
+      return `<tr><td>${triggerBadge(e.trigger_type as string)}</td><td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td><td class="mono">${turns}</td><td class="mono">${elapsed}</td><td class="mono">${cost}</td><td class="text-muted text-sm" title="${escapeHtml(cAt)}"><a href="/admin/execution/${e.id}" class="exec-link">${timeAgo(cAt)}</a></td></tr>`;
     }).join("");
     executionsHtml = `<div style="overflow-x: auto;"><table><thead><tr><th>Trigger</th><th>Status</th><th>Turns</th><th>Duration</th><th>Cost</th><th>When</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
@@ -710,6 +788,119 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
     <div class="card"><div class="card-header"><h2>Executions</h2></div>${executionsHtml}</div>
     <div class="card"><div class="card-header"><h2>Scheduled Tasks</h2></div>${tasksHtml}</div>
   `, currentUser);
+}
+
+// ============ EXECUTION DETAIL PAGE ============
+
+interface ExecutionDetailData {
+  execution: Record<string, unknown>;
+  isLive: boolean;
+  isAdmin: boolean;
+  backUrl: string;
+}
+
+export function executionDetailPage(data: ExecutionDetailData, user: UserV2): string {
+  const { execution: e, isLive, isAdmin, backUrl } = data;
+
+  const id = e.id as number;
+  const status = e.status as string;
+  const triggerType = e.trigger_type as string;
+  const agentName = (e.agent_name as string) || null;
+  const turns = e.turns ?? "—";
+  const elapsedMs = e.elapsed_ms as number | null;
+  const elapsed = elapsedMs ? `${(elapsedMs / 1000).toFixed(1)}s` : "—";
+  const costUsd = e.cost_usd as number | null;
+  const cost = costUsd ? `$${costUsd.toFixed(4)}` : "—";
+  const createdAt = String(e.created_at || "");
+  const completedAt = e.completed_at ? String(e.completed_at) : null;
+  const errorMessage = (e.error_message as string) || null;
+  const logOutput = (e.log_output as string) || null;
+  const userEmail = (e.user_email as string) || null;
+
+  const liveIndicator = isLive
+    ? `<span class="live-indicator"><span class="live-dot"></span> Live</span>`
+    : "";
+
+  const userRow = isAdmin && userEmail
+    ? `<tr><td class="text-muted" style="width:140px">User</td><td class="mono">${escapeHtml(userEmail)}</td></tr>`
+    : "";
+
+  const errorRow = errorMessage
+    ? `<tr><td class="text-muted">Error</td><td style="color: var(--red);">${escapeHtml(errorMessage.slice(0, 500))}</td></tr>`
+    : "";
+
+  const logHtml = logOutput
+    ? `<pre class="log-output" id="log-output">${escapeHtml(logOutput)}</pre>`
+    : isLive
+      ? `<pre class="log-output" id="log-output">Connecting to live stream...</pre>`
+      : `<div class="empty-state"><p>No log output available for this execution.</p></div>`;
+
+  const streamScript = isLive ? `
+    <script>
+    (function() {
+      const logEl = document.getElementById('log-output');
+      const statusEl = document.getElementById('exec-status');
+      const liveEl = document.getElementById('live-badge');
+      let receivedAny = false;
+
+      const evtSource = new EventSource('/api/execution/${id}/stream');
+      evtSource.addEventListener('log', function(event) {
+        const data = JSON.parse(event.data);
+        if (!receivedAny) {
+          logEl.textContent = '';
+          receivedAny = true;
+        }
+        if (data.text) {
+          logEl.textContent += data.text;
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+        if (data.done) {
+          evtSource.close();
+          if (liveEl) liveEl.style.display = 'none';
+          if (statusEl && data.status) {
+            const cls = data.status === 'success' ? 'badge-success' : 'badge-error';
+            statusEl.className = 'badge ' + cls;
+            statusEl.textContent = data.status;
+          }
+        }
+      });
+      evtSource.onerror = function() {
+        evtSource.close();
+        if (!receivedAny) {
+          logEl.textContent = 'Connection lost. Refresh the page to try again.';
+        }
+        if (liveEl) liveEl.style.display = 'none';
+      };
+    })();
+    </script>` : "";
+
+  return baseLayout(`Execution #${id}`, `
+    <p><a href="${escapeHtml(backUrl)}" style="color: var(--primary); text-decoration: none;">&larr; Back</a></p>
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
+      <h1>Execution #${id}</h1>
+      <span id="live-badge">${liveIndicator}</span>
+    </div>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <table>
+        ${userRow}
+        <tr><td class="text-muted" style="width:140px">Status</td><td><span id="exec-status" class="badge ${status === "success" ? "badge-success" : status === "failure" || status === "timeout" ? "badge-error" : status === "started" ? "badge-running" : "badge-pending"}">${escapeHtml(status)}</span></td></tr>
+        <tr><td class="text-muted">Trigger</td><td>${triggerBadge(triggerType)}${agentBadge(agentName)}</td></tr>
+        <tr><td class="text-muted">Turns</td><td class="mono">${turns}</td></tr>
+        <tr><td class="text-muted">Duration</td><td class="mono">${elapsed}</td></tr>
+        <tr><td class="text-muted">Cost</td><td class="mono">${cost}</td></tr>
+        <tr><td class="text-muted">Started</td><td class="text-sm">${createdAt ? new Date(createdAt).toLocaleString() : "—"}</td></tr>
+        <tr><td class="text-muted">Completed</td><td class="text-sm">${completedAt ? new Date(completedAt).toLocaleString() : "—"}</td></tr>
+        ${errorRow}
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h2>Agent Log</h2></div>
+      ${logHtml}
+    </div>
+    ${streamScript}
+  `, user);
 }
 
 // ============ JSON & HTML HELPERS ============

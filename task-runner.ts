@@ -17,6 +17,7 @@ import {
   getOrCreateAgent,
   updateScheduledTaskStatus,
   rescheduleTask,
+  resetStaleRunningTasks,
   addScheduledTask,
   type AgentV2,
 } from "./db/schema.ts";
@@ -31,6 +32,13 @@ export async function runScheduledTasks() {
 
   await initDatabase();
 
+  // Reset any tasks stuck in 'running' for more than 30 minutes (crashed executions)
+  const resetCount = await resetStaleRunningTasks();
+  if (resetCount > 0) {
+    console.log(`🔄 Reset ${resetCount} stale running task(s) back to pending`);
+  }
+
+  // getScheduledTasksDue atomically claims tasks by setting status to 'running'
   const dueTasks = await getScheduledTasksDue();
   console.log(`📋 Found ${dueTasks.length} tasks due for execution`);
 
@@ -53,7 +61,7 @@ export async function runScheduledTasks() {
     let agent: AgentV2 | null = null;
 
     try {
-      await updateScheduledTaskStatus(task.id, "running");
+      // Status is already 'running' from the atomic claim in getScheduledTasksDue
       if (task.agent_id) {
         const a = await getAgentById(task.agent_id);
         if (!a) {
