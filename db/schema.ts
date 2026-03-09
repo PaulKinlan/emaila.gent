@@ -815,6 +815,89 @@ export async function updateAgentVolume(
   `;
 }
 
+// ============ RATE LIMITING & CLEANUP ============
+
+/**
+ * Check if a verified user has exceeded the email rate limit.
+ * Limit: 10 sandbox executions per hour (email-triggered).
+ */
+export async function checkEmailRateLimit(userId: number): Promise<{ allowed: boolean; count: number }> {
+  const [row] = await sql`
+    SELECT COUNT(*)::int AS count
+    FROM sandbox_executions
+    WHERE user_id = ${userId}
+      AND trigger_type = 'email'
+      AND created_at > NOW() - INTERVAL '60 minutes'
+  `;
+  const count = row.count as number;
+  return { allowed: count < 10, count };
+}
+
+/**
+ * Check if a verification email was recently sent to this user.
+ * Cooldown: 1 per 10 minutes.
+ */
+export async function checkVerificationRateLimit(userId: number): Promise<boolean> {
+  const [row] = await sql`
+    SELECT COUNT(*)::int AS count
+    FROM email_verification_tokens
+    WHERE user_id = ${userId}
+      AND created_at > NOW() - INTERVAL '10 minutes'
+  `;
+  return (row.count as number) === 0;
+}
+
+/**
+ * Count pending emails for a user (used to cap at 5 per unverified user).
+ */
+export async function countPendingEmails(userId: number): Promise<number> {
+  const [row] = await sql`
+    SELECT COUNT(*)::int AS count FROM pending_emails WHERE user_id = ${userId}
+  `;
+  return row.count as number;
+}
+
+/**
+ * Clean up stale email data:
+ * 1. Delete pending_emails older than 7 days
+ * 2. Delete unverified users with no pending emails older than 7 days
+ * 3. Delete expired email verification tokens
+ */
+export async function cleanupStaleEmailData(): Promise<{
+  pendingEmailsDeleted: number;
+  staleUsersDeleted: number;
+  expiredTokensDeleted: number;
+}> {
+  // 1. Delete stale pending emails
+  const deletedPending = await sql`
+    DELETE FROM pending_emails
+    WHERE created_at < NOW() - INTERVAL '7 days'
+    RETURNING id
+  `;
+
+  // 2. Delete stale unverified users with no remaining pending emails
+  const deletedUsers = await sql`
+    DELETE FROM users
+    WHERE status = 'pending_verification'
+      AND created_at < NOW() - INTERVAL '7 days'
+      AND id NOT IN (SELECT DISTINCT user_id FROM pending_emails)
+    RETURNING id, email
+  `;
+
+  // 3. Delete expired email verification tokens
+  const deletedTokens = await sql`
+    DELETE FROM email_verification_tokens
+    WHERE expires_at < NOW() AND used_at IS NULL
+    RETURNING id
+  `;
+
+  return {
+    pendingEmailsDeleted: deletedPending.length,
+    staleUsersDeleted: deletedUsers.length,
+    expiredTokensDeleted: deletedTokens.length,
+  };
+}
+
 export async function updateAgentSandboxId(
   agentId: number,
   sandboxId: string | null,
