@@ -63,6 +63,7 @@ import {
 import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail } from "./lib/email.ts";
 import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
 import { runScheduledTasks } from "./task-runner.ts";
+import { monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 
@@ -73,6 +74,16 @@ Deno.cron("run-scheduled-tasks", "*/15 * * * *", async () => {
     await runScheduledTasks();
   } catch (err) {
     console.error("❌ Cron task runner error:", err);
+  }
+});
+
+// ============ CRON: Sandbox health monitor ============
+
+Deno.cron("monitor-sandboxes", "*/5 * * * *", async () => {
+  try {
+    await monitorSandboxes();
+  } catch (err) {
+    console.error("❌ Sandbox monitor error:", err);
   }
 });
 
