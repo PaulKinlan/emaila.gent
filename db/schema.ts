@@ -749,14 +749,45 @@ export function deriveAgentName(agentAddress: string): string {
     .join(" ");
 }
 
+/** Maximum number of agents (email aliases) a single user can create. */
+export const MAX_AGENTS_PER_USER = 5;
+
+/** Thrown when a user tries to create more agents than allowed. */
+export class AgentLimitError extends Error {
+  constructor(userId: number, limit: number) {
+    super(`User ${userId} has reached the maximum of ${limit} agents`);
+    this.name = "AgentLimitError";
+  }
+}
+
 /**
  * Get or create an agent for a user. Creates on first contact with a new @emaila.gent address.
+ * Throws AgentLimitError if the user already has MAX_AGENTS_PER_USER agents and the
+ * requested address doesn't match an existing one.
  */
 export async function getOrCreateAgent(
   userId: number,
   agentAddress: string,
 ): Promise<{ agent: AgentV2; isNew: boolean }> {
   const addr = agentAddress.toLowerCase();
+
+  // Fast path: check if this agent already exists (no limit check needed)
+  const existing = await sql`
+    SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
+  `;
+  if (existing.length > 0) {
+    return { agent: rowToAgent(existing[0]), isNew: false };
+  }
+
+  // New agent — enforce per-user limit before creating
+  const [countRow] = await sql`
+    SELECT COUNT(*)::int AS agent_count FROM agents WHERE user_id = ${userId}
+  `;
+  if (countRow.agent_count >= MAX_AGENTS_PER_USER) {
+    console.log(`🚫 User ${userId} hit agent limit (${countRow.agent_count}/${MAX_AGENTS_PER_USER}), rejecting ${addr}`);
+    throw new AgentLimitError(userId, MAX_AGENTS_PER_USER);
+  }
+
   const agentName = deriveAgentName(addr);
   const isDefault = addr === "agent@emaila.gent";
 
@@ -773,15 +804,15 @@ export async function getOrCreateAgent(
     return { agent: rowToAgent(insertResult[0]), isNew: true };
   }
 
-  // Row already existed — fetch it
-  const existing = await sql`
+  // Race condition: another request created it between our SELECT and INSERT
+  const raced = await sql`
     SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
   `;
-  if (existing.length === 0) {
+  if (raced.length === 0) {
     throw new Error(`Agent record for user_id=${userId}, agent_address=${addr} not found after conflict`);
   }
 
-  return { agent: rowToAgent(existing[0]), isNew: false };
+  return { agent: rowToAgent(raced[0]), isNew: false };
 }
 
 export async function getAgentById(agentId: number): Promise<AgentV2 | undefined> {
