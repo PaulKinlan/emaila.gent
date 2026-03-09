@@ -9,7 +9,7 @@
  * 4. Logs health status for observability
  */
 
-import { Client, Sandbox } from "jsr:@deno/sandbox";
+import { Client, Sandbox, type SandboxMetadata } from "jsr:@deno/sandbox";
 import sql from "./db/client.ts";
 import { initDatabase, updateAgentSandboxId } from "./db/schema.ts";
 
@@ -20,7 +20,7 @@ export async function monitorSandboxes() {
 
   // 1. List all running sandboxes from the Deno Sandbox API
   const client = new Client();
-  let liveSandboxes: Awaited<ReturnType<typeof client.sandboxes().list>> = [];
+  let liveSandboxes: SandboxMetadata[] = [];
   try {
     liveSandboxes = await client.sandboxes().list();
     console.log(`🔍 Found ${liveSandboxes.length} live sandbox(es) in the API`);
