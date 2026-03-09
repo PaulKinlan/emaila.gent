@@ -149,7 +149,6 @@ emaila.gent/
     sandbox-agent-loop.ts       — Source for agent-loop.mjs (runs in sandbox)
     sandbox-claude-md.ts        — Builds CLAUDE.md for user volumes
     scheduler.ts                — Natural language → ISO datetime
-  old/                          — Legacy Val Town implementation (reference only)
 ```
 
 ### Tech Stack
