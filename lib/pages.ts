@@ -152,6 +152,13 @@ function baseLayout(title: string, content: string, user?: UserV2 | null): strin
     }
     .btn-ssh:hover { background: #eff6ff; border-color: var(--primary); }
     .btn-ssh:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-delete-task {
+      padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--card-bg); cursor: pointer; font-size: 0.82em; font-weight: 600;
+      color: #dc2626; transition: background 0.15s, border-color 0.15s;
+    }
+    .btn-delete-task:hover { background: #fef2f2; border-color: #dc2626; }
+    .btn-delete-task:disabled { opacity: 0.5; cursor: not-allowed; }
     .ssh-command {
       display: inline-block; background: #1a1a1a; color: #4ade80; padding: 4px 10px;
       border: none; border-radius: 6px; font-size: 0.82em;
@@ -479,6 +486,7 @@ export function dashboardPage(data: DashboardData): string {
           <td>${recurring}</td>
           <td class="text-sm text-muted truncate">${escapeHtml(String(t.schedule_description || "—"))}</td>
           <td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${timeAgo(nextRun)}</td>
+          <td><button class="btn-delete-task" data-task-id="${t.id}" onclick="deleteTask(this)">Delete</button></td>
         </tr>`;
       })
       .join("");
@@ -486,7 +494,7 @@ export function dashboardPage(data: DashboardData): string {
     tasksHtml = `
       <div style="overflow-x: auto;">
         <table>
-          <thead><tr><th>Title</th><th>Status</th><th>Recurring</th><th>Schedule</th><th>Next Run</th></tr></thead>
+          <thead><tr><th>Title</th><th>Status</th><th>Recurring</th><th>Schedule</th><th>Next Run</th><th></th></tr></thead>
           <tbody>${taskRows}</tbody>
         </table>
       </div>`;
@@ -550,6 +558,21 @@ export function dashboardPage(data: DashboardData): string {
       </table>
     </div>
     <script>
+    async function deleteTask(btn) {
+      if (!confirm('Delete this scheduled task?')) return;
+      const taskId = btn.dataset.taskId;
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+      try {
+        const res = await fetch('/api/scheduled-tasks/' + taskId, { method: 'DELETE' });
+        if (!res.ok) { const d = await res.json(); throw new Error(d.error || 'Failed'); }
+        btn.closest('tr').remove();
+      } catch (err) {
+        alert(err.message || 'Failed to delete task');
+        btn.textContent = 'Delete';
+        btn.disabled = false;
+      }
+    }
     async function connectSsh(btn) {
       const agentId = btn.dataset.agentId;
       const resultEl = document.getElementById('ssh-result-' + agentId);
