@@ -3,13 +3,13 @@
  *
  * Registered as a Deno.cron job in main.ts.
  * Runs every 5 minutes and:
- * 1. Lists all running sandboxes via the Deno Sandbox API
- * 2. Cross-references with agent records in the database
+ * 1. Queries the database for agents with recorded sandbox IDs
+ * 2. Tries to connect to each sandbox and run a health check
  * 3. Cleans up stale sandbox references (sandbox died but DB still points to it)
- * 4. Logs health status for observability
+ * 4. Times out stuck sandbox executions
  */
 
-import { Client, Sandbox, type SandboxMetadata } from "jsr:@deno/sandbox";
+import { Sandbox } from "jsr:@deno/sandbox";
 import sql from "./db/client.ts";
 import { initDatabase, updateAgentSandboxId } from "./db/schema.ts";
 
@@ -18,22 +18,7 @@ export async function monitorSandboxes() {
 
   await initDatabase();
 
-  // 1. List all running sandboxes from the Deno Sandbox API
-  const client = new Client();
-  let liveSandboxes: SandboxMetadata[] = [];
-  try {
-    liveSandboxes = await client.sandboxes().list();
-    console.log(`🔍 Found ${liveSandboxes.length} live sandbox(es) in the API`);
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    console.error(`❌ Failed to list sandboxes: ${errMsg}`);
-    return;
-  }
-
-  // Build a set of live sandbox IDs for fast lookup
-  const liveSandboxIds = new Set(liveSandboxes.map((s) => s.id));
-
-  // 2. Get all agents that have a sandbox_id recorded in the database
+  // 1. Get all agents that have a sandbox_id recorded in the database
   const agentsWithSandbox = await sql`
     SELECT a.id as agent_id, a.agent_name, a.agent_address, a.sandbox_id, a.user_id,
            u.email as user_email
@@ -52,53 +37,41 @@ export async function monitorSandboxes() {
     const agentId = agent.agent_id as number;
     const agentName = agent.agent_name as string;
 
-    if (liveSandboxIds.has(sandboxId)) {
-      // Sandbox is still alive — probe it
-      let sandbox;
-      try {
-        sandbox = await Sandbox.connect({ id: sandboxId });
-        // Quick health check: can we run a simple command?
-        const result = await sandbox.sh`echo "health-ok"`.text();
-        if (result.trim() === "health-ok") {
-          healthyCount++;
-          console.log(`✅ Sandbox ${sandboxId} (agent: ${agentName}) is healthy`);
-        } else {
-          console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) responded unexpectedly: ${result.trim()}`);
-        }
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) exists but failed health check: ${errMsg}`);
-        // Don't clear the reference yet — it might just be temporarily busy
-      } finally {
-        if (sandbox) {
-          try { await sandbox.close(); } catch { /* ignore close errors */ }
-        }
+    let sandbox;
+    try {
+      sandbox = await Sandbox.connect({ id: sandboxId });
+      // Quick health check: can we run a simple command?
+      const result = await Promise.race([
+        sandbox.sh`echo "health-ok"`.text(),
+        new Promise<string>((_, reject) =>
+          setTimeout(() => reject(new Error("health check timed out")), 10_000),
+        ),
+      ]);
+      if (result.trim() === "health-ok") {
+        healthyCount++;
+        console.log(`✅ Sandbox ${sandboxId} (agent: ${agentName}) is healthy`);
+      } else {
+        console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) responded unexpectedly: ${result.trim()}`);
       }
-    } else {
-      // Sandbox is gone — clean up the stale reference
-      staleCount++;
-      console.log(`🧹 Clearing stale sandbox reference ${sandboxId} for agent ${agentId} (${agentName})`);
-      await updateAgentSandboxId(agentId, null);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      // If we can't connect at all, the sandbox is gone — clean up
+      if (!sandbox) {
+        staleCount++;
+        console.log(`🧹 Clearing stale sandbox reference ${sandboxId} for agent ${agentId} (${agentName}): ${errMsg}`);
+        await updateAgentSandboxId(agentId, null);
+      } else {
+        console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connected but failed health check: ${errMsg}`);
+        // Don't clear the reference yet — it might just be temporarily busy
+      }
+    } finally {
+      if (sandbox) {
+        try { await sandbox.close(); } catch { /* ignore close errors */ }
+      }
     }
   }
 
-  // 3. Check for orphaned sandboxes (live but not referenced by any agent)
-  const knownSandboxIds = new Set(
-    agentsWithSandbox.map((a) => a.sandbox_id as string),
-  );
-  const orphanedSandboxes = liveSandboxes.filter(
-    (s) => !knownSandboxIds.has(s.id),
-  );
-
-  if (orphanedSandboxes.length > 0) {
-    console.log(`⚠️ Found ${orphanedSandboxes.length} orphaned sandbox(es) not linked to any agent:`);
-    for (const orphan of orphanedSandboxes) {
-      const labels = (orphan as Record<string, unknown>).labels as Record<string, string> | undefined;
-      console.log(`   - ${orphan.id} (labels: ${JSON.stringify(labels || {})})`);
-    }
-  }
-
-  // 4. Bulk-timeout sandbox executions stuck in 'started' or 'running' for >30 min
+  // 2. Bulk-timeout sandbox executions stuck in 'started' or 'running' for >30 min
   const timedOutExecutions = await sql`
     UPDATE sandbox_executions
     SET status = 'timeout',
@@ -116,9 +89,9 @@ export async function monitorSandboxes() {
     }
   }
 
-  // 5. Summary
+  // 3. Summary
   console.log(
     `🔍 Sandbox monitor complete: ${healthyCount} healthy, ${staleCount} stale cleaned, ` +
-    `${orphanedSandboxes.length} orphaned, ${timedOutExecutions.length} stuck executions resolved`
+    `${timedOutExecutions.length} stuck executions resolved`
   );
 }
