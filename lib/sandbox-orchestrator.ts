@@ -52,27 +52,26 @@ const VOLUME_DIRS = [
   ".ssh",
 ];
 
-// ============ PER-AGENT EXECUTION LOCK ============
-// Serializes sandbox executions for the same agent to prevent concurrent
-// access to the shared volume and duplicate sandbox creation.
+// ============ PER-AGENT SANDBOX ACQUISITION LOCK ============
+// Serializes only sandbox get/create for the same agent to prevent duplicate
+// sandbox creation. Task execution itself runs concurrently on the shared sandbox.
 
-const agentExecutionLocks = new Map<number, Promise<unknown>>();
+const sandboxAcquisitionLocks = new Map<number, Promise<unknown>>();
 
-function withAgentLock<T>(
+function withSandboxAcquisitionLock<T>(
   agentId: number,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const prev = agentExecutionLocks.get(agentId) ?? Promise.resolve();
+  const prev = sandboxAcquisitionLocks.get(agentId) ?? Promise.resolve();
   const next = prev
-    .catch(() => {}) // don't let a failed previous execution block the next one
+    .catch(() => {}) // don't let a failed previous acquisition block the next one
     .then(() => fn());
-  agentExecutionLocks.set(agentId, next);
-  // Clean up the map entry when done (only if it's still ours)
+  sandboxAcquisitionLocks.set(agentId, next);
   next.finally(() => {
-    if (agentExecutionLocks.get(agentId) === next) {
-      agentExecutionLocks.delete(agentId);
+    if (sandboxAcquisitionLocks.get(agentId) === next) {
+      sandboxAcquisitionLocks.delete(agentId);
     }
-  }).catch(() => {}); // prevent floating promise rejection
+  }).catch(() => {});
   return next;
 }
 
@@ -254,42 +253,34 @@ async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) 
 
 // ============ TASK EXECUTION ============
 
-export function executeSandboxTask(
+export async function executeSandboxTask(
   user: UserV2,
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
 ): Promise<SandboxTaskResult> {
-  console.log(`🔒 Queuing sandbox task for agent ${agent.id} (${agent.agent_name}): "${task.title}"`);
-  return withAgentLock(agent.id, () =>
-    executeSandboxTaskInner(user, agent, task, trigger),
-  );
-}
-
-async function executeSandboxTaskInner(
-  user: UserV2,
-  agent: AgentV2,
-  task: SandboxTaskInput,
-  trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
-): Promise<SandboxTaskResult> {
-  // Re-read agent from DB to get freshest sandbox_id (may have been updated by a prior queued execution)
-  const freshAgent = await getAgentById(agent.id) ?? agent;
-
   const executionId = await logSandboxExecution({
     userId: user.id,
     triggerType: trigger.type,
     triggerId: trigger.id,
-    agentId: freshAgent.id,
+    agentId: agent.id,
   });
 
   const startTime = Date.now();
   let sandbox: Sandbox | null = null;
 
   try {
-    const client = new Client();
-    const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
-
-    const { sandbox: sb, isNew } = await getOrCreateSandbox(user, freshAgent, volumeSlug);
+    // Acquire sandbox under a narrow lock to prevent duplicate creation.
+    // Re-reads agent from DB for fresh sandbox_id, then connects or creates.
+    const { sandbox: sb, isNew } = await withSandboxAcquisitionLock(
+      agent.id,
+      async () => {
+        const freshAgent = await getAgentById(agent.id) ?? agent;
+        const client = new Client();
+        const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
+        return getOrCreateSandbox(user, freshAgent, volumeSlug);
+      },
+    );
     sandbox = sb;
 
     // Check if workspace needs initialization
@@ -297,7 +288,7 @@ async function executeSandboxTaskInner(
     try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
 
     if (needsInit) {
-      await initializeVolume(sandbox, user, freshAgent);
+      await initializeVolume(sandbox, user, agent);
     } else if (isNew) {
       await sandbox.sh`mkdir -p ${AGENT_DIR}`;
       await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
@@ -305,25 +296,28 @@ async function executeSandboxTaskInner(
       try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
     }
 
-    // Write task to inbox
+    // Write task to inbox — use random suffix to avoid collisions from concurrent tasks
     const taskId = Date.now();
-    const taskFilename = `task-${taskId}-${slugify(task.title)}.md`;
+    const taskRand = Math.random().toString(36).slice(2, 8);
+    const taskFilename = `task-${taskId}-${taskRand}-${slugify(task.title)}.md`;
     const taskContent = buildTaskFile(taskId, task);
     await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
 
-    // Run the agent loop
+    // Run the agent loop — use per-task log/script files for concurrent safety
+    const logFile = `/tmp/agent-${taskId}-${taskRand}.log`;
+    const scriptFile = `/tmp/run-agent-${taskId}-${taskRand}.sh`;
     console.log(`🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}"`);
     await sandbox.fs.writeTextFile(
-      "/tmp/run-agent.sh",
-      `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > /tmp/agent.log 2>&1; echo "EXIT=\\$?" >> /tmp/agent.log`,
+      scriptFile,
+      `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
     );
-    await sandbox.sh`bash /tmp/run-agent.sh`;
+    await sandbox.sh`bash ${scriptFile}`;
 
     // Read captured output
     let agentLog = "";
     let exitCode = 0;
     try {
-      agentLog = await sandbox.fs.readTextFile("/tmp/agent.log");
+      agentLog = await sandbox.fs.readTextFile(logFile);
       const exitMatch = agentLog.match(/EXIT=(\d+)/);
       exitCode = exitMatch ? parseInt(exitMatch[1], 10) : 0;
       console.log(`Sandbox output:\n${agentLog}`);
@@ -346,6 +340,7 @@ async function executeSandboxTaskInner(
     const turns = cycleResult?.turns || 0;
     const costUsd = cycleResult?.cost_usd ?? null;
 
+    // Disconnect without killing — sandbox stays warm for next request
     await sandbox.close();
     sandbox = null;
 
