@@ -226,7 +226,7 @@ async function getOrCreateSandbox(
 
   // Strategy 2: List sandboxes by label (agent-specific)
   try {
-    const existing = await Sandbox.list({ labels: { "agent-id": String(agent.id) } });
+    const existing = await new Client().sandboxes().list({ labels: { "agent-id": String(agent.id) } });
     if (existing.length > 0) {
       const meta = existing[0];
       console.log(`🔍 Found existing sandbox ${meta.id} via label lookup for agent ${agent.id}`);
