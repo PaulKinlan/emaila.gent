@@ -497,6 +497,8 @@ export async function updateScheduledTaskStatus(taskId: number, status: string) 
 
 /**
  * Reset tasks that have been stuck in 'running' for too long (e.g., crashed executions).
+ * Only resets tasks that have no corresponding active sandbox execution, to avoid
+ * resetting tasks that are legitimately still being processed in a batch.
  * Returns the number of tasks reset.
  */
 export async function resetStaleRunningTasks(): Promise<number> {
@@ -506,6 +508,12 @@ export async function resetStaleRunningTasks(): Promise<number> {
         next_run_at = NOW() + INTERVAL '15 minutes'
     WHERE status = 'running'
       AND updated_at < NOW() - INTERVAL '30 minutes'
+      AND NOT EXISTS (
+        SELECT 1 FROM sandbox_executions se
+        WHERE se.trigger_type = 'scheduled_task'
+          AND se.trigger_id = scheduled_tasks.id::text
+          AND se.status IN ('started', 'running')
+      )
     RETURNING id
   `;
   return result.length;

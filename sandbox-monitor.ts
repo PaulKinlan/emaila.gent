@@ -52,22 +52,26 @@ export async function monitorSandboxes() {
     const agentName = agent.agent_name as string;
 
     if (liveSandboxIds.has(sandboxId)) {
-      // Sandbox is still alive — optionally probe it
-      healthyCount++;
+      // Sandbox is still alive — probe it
+      let sandbox;
       try {
-        const sandbox = await Sandbox.connect({ id: sandboxId });
+        sandbox = await Sandbox.connect({ id: sandboxId });
         // Quick health check: can we run a simple command?
         const result = await sandbox.sh`echo "health-ok"`.text();
         if (result.trim() === "health-ok") {
+          healthyCount++;
           console.log(`✅ Sandbox ${sandboxId} (agent: ${agentName}) is healthy`);
         } else {
           console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) responded unexpectedly: ${result.trim()}`);
         }
-        await sandbox.close();
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) exists but failed health check: ${errMsg}`);
         // Don't clear the reference yet — it might just be temporarily busy
+      } finally {
+        if (sandbox) {
+          try { await sandbox.close(); } catch { /* ignore close errors */ }
+        }
       }
     } else {
       // Sandbox is gone — clean up the stale reference
@@ -93,34 +97,27 @@ export async function monitorSandboxes() {
     }
   }
 
-  // 4. Check for sandbox executions stuck in 'started' or 'running' for too long
-  const stuckExecutions = await sql`
-    SELECT se.id, se.user_id, se.trigger_type, se.created_at, se.status,
-           u.email as user_email, a.agent_name
-    FROM sandbox_executions se
-    JOIN users u ON se.user_id = u.id
-    LEFT JOIN agents a ON se.agent_id = a.id
-    WHERE se.status IN ('started', 'running')
-      AND se.created_at < NOW() - INTERVAL '30 minutes'
+  // 4. Bulk-timeout sandbox executions stuck in 'started' or 'running' for >30 min
+  const timedOutExecutions = await sql`
+    UPDATE sandbox_executions
+    SET status = 'timeout',
+        error_message = 'Timed out — marked by sandbox monitor',
+        completed_at = NOW()
+    WHERE status IN ('started', 'running')
+      AND created_at < NOW() - INTERVAL '30 minutes'
+    RETURNING id, user_id, trigger_type, created_at
   `;
 
-  if (stuckExecutions.length > 0) {
-    console.log(`⚠️ Found ${stuckExecutions.length} execution(s) stuck in started/running for >30 min:`);
-    for (const exec of stuckExecutions) {
-      console.log(`   - Execution ${exec.id}: user=${exec.user_email}, agent=${exec.agent_name || 'default'}, status=${exec.status}, started=${exec.created_at}`);
-      // Mark them as timed out so they don't confuse the system
-      await sql`
-        UPDATE sandbox_executions
-        SET status = 'timeout', error_message = 'Timed out — marked by sandbox monitor', completed_at = NOW()
-        WHERE id = ${exec.id}
-      `;
-      console.log(`   ⏱️ Marked execution ${exec.id} as timed out`);
+  if (timedOutExecutions.length > 0) {
+    console.log(`⚠️ Timed out ${timedOutExecutions.length} stuck execution(s):`);
+    for (const exec of timedOutExecutions) {
+      console.log(`   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, trigger=${exec.trigger_type}, started=${exec.created_at}`);
     }
   }
 
   // 5. Summary
   console.log(
     `🔍 Sandbox monitor complete: ${healthyCount} healthy, ${staleCount} stale cleaned, ` +
-    `${orphanedSandboxes.length} orphaned, ${stuckExecutions.length} stuck executions resolved`
+    `${orphanedSandboxes.length} orphaned, ${timedOutExecutions.length} stuck executions resolved`
   );
 }
