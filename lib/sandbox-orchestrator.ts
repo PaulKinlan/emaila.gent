@@ -16,6 +16,7 @@
 import { Client, Sandbox } from "jsr:@deno/sandbox";
 import {
   completeSandboxExecution,
+  getAgentById,
   logSandboxExecution,
   updateAgentSandboxId,
   updateAgentVolume,
@@ -34,18 +35,18 @@ import {
 // ============ RUNNING SANDBOX REGISTRY ============
 
 // Track sandboxes that are currently executing, keyed by execution ID.
-// This allows the SSE streaming endpoint to read live logs from /tmp/agent.log.
-const runningSandboxes = new Map<number, Sandbox>();
+// This allows the SSE streaming endpoint to read live logs.
+const runningSandboxes = new Map<number, { sandbox: Sandbox; logFile: string }>();
 
 export function isExecutionRunning(executionId: number): boolean {
   return runningSandboxes.has(executionId);
 }
 
 export async function readRunningExecutionLog(executionId: number): Promise<string | null> {
-  const sandbox = runningSandboxes.get(executionId);
-  if (!sandbox) return null;
+  const entry = runningSandboxes.get(executionId);
+  if (!entry) return null;
   try {
-    return await sandbox.fs.readTextFile("/tmp/agent.log");
+    return await entry.sandbox.fs.readTextFile(entry.logFile);
   } catch {
     return null;
   }
@@ -70,6 +71,29 @@ const VOLUME_DIRS = [
   "people",
   ".ssh",
 ];
+
+// ============ PER-AGENT SANDBOX ACQUISITION LOCK ============
+// Serializes only sandbox get/create for the same agent to prevent duplicate
+// sandbox creation. Task execution itself runs concurrently on the shared sandbox.
+
+const sandboxAcquisitionLocks = new Map<number, Promise<unknown>>();
+
+function withSandboxAcquisitionLock<T>(
+  agentId: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = sandboxAcquisitionLocks.get(agentId) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {}) // don't let a failed previous acquisition block the next one
+    .then(() => fn());
+  sandboxAcquisitionLocks.set(agentId, next);
+  next.finally(() => {
+    if (sandboxAcquisitionLocks.get(agentId) === next) {
+      sandboxAcquisitionLocks.delete(agentId);
+    }
+  }).catch(() => {});
+  return next;
+}
 
 // ============ TYPES ============
 
@@ -271,12 +295,18 @@ export async function executeSandboxTask(
   let sandbox: Sandbox | null = null;
 
   try {
-    const client = new Client();
-    const volumeSlug = await ensureAgentVolume(client, user, agent);
-
-    const { sandbox: sb, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
+    // Acquire sandbox under a narrow lock to prevent duplicate creation.
+    // Re-reads agent from DB for fresh sandbox_id, then connects or creates.
+    const { sandbox: sb, isNew } = await withSandboxAcquisitionLock(
+      agent.id,
+      async () => {
+        const freshAgent = await getAgentById(agent.id) ?? agent;
+        const client = new Client();
+        const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
+        return getOrCreateSandbox(user, freshAgent, volumeSlug);
+      },
+    );
     sandbox = sb;
-    runningSandboxes.set(executionId, sandbox);
 
     // Check if workspace needs initialization
     let needsInit = false;
@@ -291,25 +321,29 @@ export async function executeSandboxTask(
       try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
     }
 
-    // Write task to inbox
+    // Write task to inbox — use random suffix to avoid collisions from concurrent tasks
     const taskId = Date.now();
-    const taskFilename = `task-${taskId}-${slugify(task.title)}.md`;
+    const taskRand = Math.random().toString(36).slice(2, 8);
+    const taskFilename = `task-${taskId}-${taskRand}-${slugify(task.title)}.md`;
     const taskContent = buildTaskFile(taskId, task);
     await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
 
-    // Run the agent loop
+    // Run the agent loop — use per-task log/script files for concurrent safety
+    const logFile = `/tmp/agent-${taskId}-${taskRand}.log`;
+    const scriptFile = `/tmp/run-agent-${taskId}-${taskRand}.sh`;
+    runningSandboxes.set(executionId, { sandbox, logFile });
     console.log(`🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}"`);
     await sandbox.fs.writeTextFile(
-      "/tmp/run-agent.sh",
-      `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > /tmp/agent.log 2>&1; echo "EXIT=\\$?" >> /tmp/agent.log`,
+      scriptFile,
+      `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
     );
-    await sandbox.sh`bash /tmp/run-agent.sh`;
+    await sandbox.sh`bash ${scriptFile}`;
 
     // Read captured output
     let agentLog = "";
     let exitCode = 0;
     try {
-      agentLog = await sandbox.fs.readTextFile("/tmp/agent.log");
+      agentLog = await sandbox.fs.readTextFile(logFile);
       const exitMatch = agentLog.match(/EXIT=(\d+)/);
       exitCode = exitMatch ? parseInt(exitMatch[1], 10) : 0;
       console.log(`Sandbox output:\n${agentLog}`);
@@ -333,6 +367,7 @@ export async function executeSandboxTask(
     const costUsd = cycleResult?.cost_usd ?? null;
 
     runningSandboxes.delete(executionId);
+    // Disconnect without killing — sandbox stays warm for next request
     await sandbox.close();
     sandbox = null;
 
