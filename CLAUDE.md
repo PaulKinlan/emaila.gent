@@ -27,6 +27,15 @@ An email-based personal AI agent built on Deno Deploy with PostgreSQL. Users int
 │       │    └─ Reschedule if recurring                         │
 │       └─ Done                                                 │
 │                                                               │
+│  sandbox-monitor.ts (Deno.cron, every 5 min)                  │
+│       │                                                       │
+│       ├─ List all live sandboxes via API                       │
+│       ├─ Cross-reference with agent sandbox_id records         │
+│       ├─ Clean up stale sandbox references                     │
+│       ├─ Health-check live sandboxes                           │
+│       ├─ Detect orphaned sandboxes                             │
+│       └─ Timeout stuck sandbox_executions (>30 min)            │
+│                                                               │
 │  main.ts (http) → routes, auth, dashboard, admin              │
 └───────────────────┬───────────────────────────────────────────┘
                     │
@@ -64,6 +73,7 @@ emaila.gent/
   main.ts                      — HTTP server: routes, auth, dashboard, cron (Deno Deploy entry)
   email-handler.ts             — Email ingestion → verification or sandbox execution
   task-runner.ts               — Scheduled task polling → sandbox execution
+  sandbox-monitor.ts           — Sandbox health monitoring + stale cleanup
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)

@@ -452,15 +452,24 @@ export async function addScheduledTask(opts: {
 export async function getScheduledTasksDue(): Promise<
   (ScheduledTask & { user_email: string; user_name: string | null; volume_slug: string | null; agent_id: number | null; agent_address: string | null; agent_name: string | null })[]
 > {
+  // Atomically claim due tasks by setting status to 'running' in a single query.
+  // This prevents concurrent cron invocations from picking up the same tasks.
   const rows = await sql`
-    SELECT st.*, u.email as user_email, u.name as user_name, u.volume_slug,
-           a.agent_address, a.agent_name
-    FROM scheduled_tasks st
-    JOIN users u ON st.user_id = u.id
-    LEFT JOIN agents a ON st.agent_id = a.id
-    WHERE st.status = 'pending' AND st.next_run_at <= NOW()
-    ORDER BY st.next_run_at ASC
-    LIMIT 20
+    UPDATE scheduled_tasks
+    SET status = 'running', updated_at = NOW()
+    WHERE id IN (
+      SELECT st.id FROM scheduled_tasks st
+      WHERE st.status = 'pending' AND st.next_run_at <= NOW()
+      ORDER BY st.next_run_at ASC
+      LIMIT 20
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING *,
+      (SELECT email FROM users WHERE id = scheduled_tasks.user_id) as user_email,
+      (SELECT name FROM users WHERE id = scheduled_tasks.user_id) as user_name,
+      (SELECT volume_slug FROM users WHERE id = scheduled_tasks.user_id) as volume_slug,
+      (SELECT agent_address FROM agents WHERE id = scheduled_tasks.agent_id) as agent_address,
+      (SELECT agent_name FROM agents WHERE id = scheduled_tasks.agent_id) as agent_name
   `;
   return rows.map((row) => ({
     id: row.id as number,
@@ -486,9 +495,45 @@ export async function updateScheduledTaskStatus(taskId: number, status: string) 
   await sql`UPDATE scheduled_tasks SET status = ${status}, updated_at = NOW() WHERE id = ${taskId}`;
 }
 
+/**
+ * Reset tasks that have been stuck in 'running' for too long (e.g., crashed executions).
+ * Only resets tasks that have no corresponding active sandbox execution, to avoid
+ * resetting tasks that are legitimately still being processed in a batch.
+ * Returns the number of tasks reset.
+ */
+export async function resetStaleRunningTasks(): Promise<number> {
+  const result = await sql`
+    UPDATE scheduled_tasks
+    SET status = 'pending', updated_at = NOW(),
+        next_run_at = NOW() + INTERVAL '15 minutes'
+    WHERE status = 'running'
+      AND updated_at < NOW() - INTERVAL '30 minutes'
+      AND NOT EXISTS (
+        SELECT 1 FROM sandbox_executions se
+        WHERE se.trigger_type = 'scheduled_task'
+          AND se.trigger_id = scheduled_tasks.id::text
+          AND se.status IN ('started', 'running')
+      )
+    RETURNING id
+  `;
+  return result.length;
+}
+
 export async function rescheduleTask(taskId: number, nextRunAt: string) {
+  // Ensure next_run_at is always in the future to prevent immediate re-execution.
+  // If the computed time is in the past or too close to now, push it forward by
+  // at least 15 minutes (the cron interval) to avoid running again immediately.
+  const MIN_FUTURE_MS = 15 * 60 * 1000; // 15 minutes
+  const nextDate = new Date(nextRunAt);
+  const minDate = new Date(Date.now() + MIN_FUTURE_MS);
+
+  const safeNextRunAt = nextDate > minDate ? nextRunAt : minDate.toISOString();
+  if (safeNextRunAt !== nextRunAt) {
+    console.log(`⚠️ Adjusted next_run_at for task ${taskId}: ${nextRunAt} → ${safeNextRunAt} (was in the past or too soon)`);
+  }
+
   await sql`
-    UPDATE scheduled_tasks SET status = 'pending', next_run_at = ${nextRunAt}, updated_at = NOW()
+    UPDATE scheduled_tasks SET status = 'pending', next_run_at = ${safeNextRunAt}, updated_at = NOW()
     WHERE id = ${taskId}
   `;
 }
