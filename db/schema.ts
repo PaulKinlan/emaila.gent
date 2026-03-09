@@ -10,7 +10,52 @@
 
 import sql from "./client.ts";
 
+// Current schema version — bump this when adding new migrations.
+const SCHEMA_VERSION = 2;
+
 export async function initDatabase() {
+  // Bootstrap the version tracking table (this one CREATE is unavoidable).
+  await sql`
+    CREATE TABLE IF NOT EXISTS schema_version (
+      version INTEGER PRIMARY KEY,
+      applied_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+
+  // Check current version — skip full migration if already up to date.
+  const [row] = await sql`SELECT MAX(version) AS current_version FROM schema_version`;
+  const currentVersion = row?.current_version as number | null;
+
+  if (currentVersion !== null && currentVersion >= SCHEMA_VERSION) {
+    return;
+  }
+
+  // Serialize concurrent callers with an advisory lock to prevent races.
+  await sql`SELECT pg_advisory_lock(8675309)`;
+  try {
+    // Re-check after acquiring lock (another instance may have already migrated).
+    const [recheck] = await sql`SELECT MAX(version) AS current_version FROM schema_version`;
+    const recheckedVersion = recheck?.current_version as number | null;
+    if (recheckedVersion !== null && recheckedVersion >= SCHEMA_VERSION) {
+      return;
+    }
+
+    // Run full schema creation (only hits on first deploy or version bump).
+    await migrateSchema();
+
+    // Record this version (each version gets its own row for history).
+    await sql`
+      INSERT INTO schema_version (version) VALUES (${SCHEMA_VERSION})
+      ON CONFLICT (version) DO NOTHING
+    `;
+
+    console.log("💾 Database schema initialized (PostgreSQL) — version", SCHEMA_VERSION);
+  } finally {
+    await sql`SELECT pg_advisory_unlock(8675309)`;
+  }
+}
+
+async function migrateSchema() {
   await sql`
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
@@ -149,8 +194,7 @@ export async function initDatabase() {
     await migrateUsersToAgents();
   }
 
-  // Create indexes (IF NOT EXISTS is implicit with CREATE INDEX ... ON ... if using DO blocks,
-  // but simpler to just catch errors or use a migration tool. For now, use a safe approach.)
+  // Create indexes
   const indexes = [
     `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
     `CREATE INDEX IF NOT EXISTS idx_magic_tokens_token ON magic_tokens(token)`,
@@ -167,8 +211,6 @@ export async function initDatabase() {
   for (const idx of indexes) {
     await sql.unsafe(idx);
   }
-
-  console.log("💾 Database schema initialized (PostgreSQL)");
 }
 
 // ============ MIGRATION: Users → Agents ============
