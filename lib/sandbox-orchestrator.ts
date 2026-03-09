@@ -78,10 +78,9 @@ const VOLUME_DIRS = [
  * Uses mkdir -p, which is idempotent — safe to call on every execution.
  */
 async function ensureDirectories(sandbox: Sandbox): Promise<void> {
-  for (const dir of VOLUME_DIRS) {
-    await sandbox.sh`mkdir -p ${USER_HOME}/${dir}`;
-  }
-  await sandbox.sh`mkdir -p ${AGENT_DIR}`;
+  const allPaths = [...VOLUME_DIRS.map((d) => `${USER_HOME}/${d}`), AGENT_DIR].join(" ");
+  await sandbox.sh`bash -c ${"mkdir -p " + allPaths}`;
+  await sandbox.sh`chmod 700 ${USER_HOME}/.ssh`;
 }
 
 // ============ PER-AGENT SANDBOX ACQUISITION LOCK ============
@@ -285,8 +284,6 @@ async function getOrCreateSandbox(
 // ============ VOLUME INITIALIZATION ============
 
 async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) {
-  await ensureDirectories(sandbox);
-
   const claudeMd = buildSandboxClaudeMd({
     userName: user.name || undefined,
     agentName: agent.agent_name,
@@ -305,8 +302,6 @@ async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) 
     `${USER_HOME}/TODO.md`,
     "# TODO\n\n## Active\n_No tasks yet._\n\n## Completed\n\n## Someday\n",
   );
-
-  await sandbox.sh`chmod 700 ${USER_HOME}/.ssh`;
 
   await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
   await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
