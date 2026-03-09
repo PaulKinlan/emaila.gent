@@ -56,13 +56,13 @@ const VOLUME_DIRS = [
 // Serializes sandbox executions for the same agent to prevent concurrent
 // access to the shared volume and duplicate sandbox creation.
 
-const agentExecutionLocks = new Map<number, Promise<SandboxTaskResult>>();
+const agentExecutionLocks = new Map<number, Promise<unknown>>();
 
-function withAgentLock(
+function withAgentLock<T>(
   agentId: number,
-  fn: () => Promise<SandboxTaskResult>,
-): Promise<SandboxTaskResult> {
-  const prev = agentExecutionLocks.get(agentId) ?? Promise.resolve(null as unknown as SandboxTaskResult);
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = agentExecutionLocks.get(agentId) ?? Promise.resolve();
   const next = prev
     .catch(() => {}) // don't let a failed previous execution block the next one
     .then(() => fn());
@@ -72,7 +72,7 @@ function withAgentLock(
     if (agentExecutionLocks.get(agentId) === next) {
       agentExecutionLocks.delete(agentId);
     }
-  });
+  }).catch(() => {}); // prevent floating promise rejection
   return next;
 }
 
@@ -158,20 +158,16 @@ async function getOrCreateSandbox(
   const labels = { "user-id": String(user.id), "agent-id": String(agent.id) };
 
   // Strategy 1: Try direct reconnect via stored sandbox_id
-  // Re-read from DB to get the freshest sandbox_id (may have been set by a prior execution)
-  const freshAgent = await getAgentById(agent.id);
-  const currentSandboxId = freshAgent?.sandbox_id || agent.sandbox_id;
-
-  if (currentSandboxId) {
+  if (agent.sandbox_id) {
     try {
-      console.log(`🔌 Attempting to reconnect to sandbox ${currentSandboxId} for agent ${agent.id} (${agent.agent_name})...`);
-      const sandbox = await Sandbox.connect({ id: currentSandboxId });
+      console.log(`🔌 Attempting to reconnect to sandbox ${agent.sandbox_id} for agent ${agent.id} (${agent.agent_name})...`);
+      const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
       console.log(`♻️ Reconnected to existing sandbox ${sandbox.id} for agent ${agent.id}`);
       try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
       return { sandbox, isNew: false };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.log(`⚠️ Could not reconnect to sandbox ${currentSandboxId}: ${errMsg}`);
+      console.log(`⚠️ Could not reconnect to sandbox ${agent.sandbox_id}: ${errMsg}`);
       await updateAgentSandboxId(agent.id, null);
     }
   }
@@ -276,11 +272,14 @@ async function executeSandboxTaskInner(
   task: SandboxTaskInput,
   trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
 ): Promise<SandboxTaskResult> {
+  // Re-read agent from DB to get freshest sandbox_id (may have been updated by a prior queued execution)
+  const freshAgent = await getAgentById(agent.id) ?? agent;
+
   const executionId = await logSandboxExecution({
     userId: user.id,
     triggerType: trigger.type,
     triggerId: trigger.id,
-    agentId: agent.id,
+    agentId: freshAgent.id,
   });
 
   const startTime = Date.now();
@@ -288,9 +287,9 @@ async function executeSandboxTaskInner(
 
   try {
     const client = new Client();
-    const volumeSlug = await ensureAgentVolume(client, user, agent);
+    const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
 
-    const { sandbox: sb, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
+    const { sandbox: sb, isNew } = await getOrCreateSandbox(user, freshAgent, volumeSlug);
     sandbox = sb;
 
     // Check if workspace needs initialization
@@ -298,7 +297,7 @@ async function executeSandboxTaskInner(
     try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
 
     if (needsInit) {
-      await initializeVolume(sandbox, user, agent);
+      await initializeVolume(sandbox, user, freshAgent);
     } else if (isNew) {
       await sandbox.sh`mkdir -p ${AGENT_DIR}`;
       await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
