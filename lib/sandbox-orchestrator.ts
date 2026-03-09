@@ -224,37 +224,7 @@ async function getOrCreateSandbox(
     }
   }
 
-  // Strategy 2: List sandboxes by label (agent-specific)
-  try {
-    const existing = await new Client().sandboxes().list({ labels: { "agent-id": String(agent.id) } });
-    if (existing.length > 0) {
-      const meta = existing[0];
-      console.log(`🔍 Found existing sandbox ${meta.id} via label lookup for agent ${agent.id}`);
-      try {
-        const sandbox = await Sandbox.connect({ id: meta.id });
-        console.log(`♻️ Reconnected to labeled sandbox ${sandbox.id} for agent ${agent.id}`);
-        await updateAgentSandboxId(agent.id, sandbox.id);
-        try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
-        const healthy = await healthCheckSandbox(sandbox);
-        if (!healthy) {
-          console.log(`⚠️ Labeled sandbox ${sandbox.id} failed health check, killing`);
-          try { await sandbox.kill(); } catch { /* ignore */ }
-          await updateAgentSandboxId(agent.id, null);
-          // Fall through to Strategy 3
-        } else {
-          return { sandbox, isNew: false };
-        }
-      } catch (connectErr) {
-        const errMsg = connectErr instanceof Error ? connectErr.message : String(connectErr);
-        console.log(`⚠️ Found sandbox ${meta.id} but could not connect: ${errMsg}`);
-      }
-    }
-  } catch (listErr) {
-    const errMsg = listErr instanceof Error ? listErr.message : String(listErr);
-    console.log(`⚠️ Could not list sandboxes: ${errMsg}`);
-  }
-
-  // Strategy 3: Create a new sandbox
+  // Strategy 2: Create a new sandbox
   console.log(`🆕 Creating new sandbox for agent ${agent.id} (${agent.agent_name}, user ${user.id})...`);
   const sandbox = await Sandbox.create({
     region: VOLUME_REGION,
