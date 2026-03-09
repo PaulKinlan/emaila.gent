@@ -17,7 +17,7 @@ export async function initDatabase() {
   // Bootstrap the version tracking table (this one CREATE is unavoidable).
   await sql`
     CREATE TABLE IF NOT EXISTS schema_version (
-      version INTEGER NOT NULL,
+      version INTEGER PRIMARY KEY,
       applied_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
@@ -30,17 +30,29 @@ export async function initDatabase() {
     return;
   }
 
-  // Run full schema creation (only hits on first deploy or version bump).
-  await migrateSchema();
+  // Serialize concurrent callers with an advisory lock to prevent races.
+  await sql`SELECT pg_advisory_lock(8675309)`;
+  try {
+    // Re-check after acquiring lock (another instance may have already migrated).
+    const [recheck] = await sql`SELECT MAX(version) AS current_version FROM schema_version`;
+    const recheckedVersion = recheck?.current_version as number | null;
+    if (recheckedVersion !== null && recheckedVersion >= SCHEMA_VERSION) {
+      return;
+    }
 
-  // Record that we've applied this version.
-  if (currentVersion === null) {
-    await sql`INSERT INTO schema_version (version) VALUES (${SCHEMA_VERSION})`;
-  } else {
-    await sql`UPDATE schema_version SET version = ${SCHEMA_VERSION}, applied_at = NOW()`;
+    // Run full schema creation (only hits on first deploy or version bump).
+    await migrateSchema();
+
+    // Record this version (each version gets its own row for history).
+    await sql`
+      INSERT INTO schema_version (version) VALUES (${SCHEMA_VERSION})
+      ON CONFLICT (version) DO NOTHING
+    `;
+
+    console.log("💾 Database schema initialized (PostgreSQL) — version", SCHEMA_VERSION);
+  } finally {
+    await sql`SELECT pg_advisory_unlock(8675309)`;
   }
-
-  console.log("💾 Database schema initialized (PostgreSQL) — version", SCHEMA_VERSION);
 }
 
 async function migrateSchema() {
@@ -130,7 +142,7 @@ async function migrateSchema() {
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
       token TEXT UNIQUE NOT NULL,
-      expires_at TIMESTAMPTZ DEFAULT NOW(),
+      expires_at TIMESTAMPTZ NOT NULL,
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
