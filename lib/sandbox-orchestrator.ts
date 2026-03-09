@@ -31,6 +31,26 @@ import {
   AGENT_LOOP_SOURCE,
 } from "./sandbox-agent-loop.ts";
 
+// ============ RUNNING SANDBOX REGISTRY ============
+
+// Track sandboxes that are currently executing, keyed by execution ID.
+// This allows the SSE streaming endpoint to read live logs from /tmp/agent.log.
+const runningSandboxes = new Map<number, Sandbox>();
+
+export function isExecutionRunning(executionId: number): boolean {
+  return runningSandboxes.has(executionId);
+}
+
+export async function readRunningExecutionLog(executionId: number): Promise<string | null> {
+  const sandbox = runningSandboxes.get(executionId);
+  if (!sandbox) return null;
+  try {
+    return await sandbox.fs.readTextFile("/tmp/agent.log");
+  } catch {
+    return null;
+  }
+}
+
 // ============ CONFIGURATION ============
 
 const USER_HOME = "/home/app";
@@ -177,9 +197,14 @@ async function getOrCreateSandbox(
     labels,
     env: {
       HOME: USER_HOME,
-      ANTHROPIC_API_KEY: Deno.env.get("ANTHROPIC_API_KEY") || "",
       AGENT_MODEL: "claude-sonnet-4-6",
       AGENT_MAX_TURNS: "30",
+    },
+    secrets: {
+      ANTHROPIC_API_KEY: {
+        hosts: ["api.anthropic.com"],
+        value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+      },
     },
     volumes: {
       [USER_HOME]: volumeSlug,
@@ -251,6 +276,7 @@ export async function executeSandboxTask(
 
     const { sandbox: sb, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
     sandbox = sb;
+    runningSandboxes.set(executionId, sandbox);
 
     // Check if workspace needs initialization
     let needsInit = false;
@@ -306,6 +332,7 @@ export async function executeSandboxTask(
     const turns = cycleResult?.turns || 0;
     const costUsd = cycleResult?.cost_usd ?? null;
 
+    runningSandboxes.delete(executionId);
     await sandbox.close();
     sandbox = null;
 
@@ -315,6 +342,7 @@ export async function executeSandboxTask(
       costUsd: costUsd ?? undefined,
       elapsedMs,
       errorMessage: exitCode !== 0 ? agentLog : undefined,
+      logOutput: agentLog || undefined,
     });
 
     return {
@@ -332,6 +360,7 @@ export async function executeSandboxTask(
     const elapsedMs = Date.now() - startTime;
     const errMsg = error instanceof Error ? error.message : String(error);
 
+    runningSandboxes.delete(executionId);
     if (sandbox) {
       try { await sandbox.close(); } catch { /* ignore */ }
     }

@@ -11,6 +11,9 @@
  *   GET  /dashboard           — Authenticated user dashboard
  *   GET  /admin               — Admin dashboard
  *   GET  /admin/user/:email   — Admin user detail
+ *   GET  /execution/:id       — Execution detail page (user)
+ *   GET  /admin/execution/:id — Execution detail page (admin)
+ *   GET  /api/execution/:id/stream — SSE live log stream
  *   GET  /api/stats           — JSON stats
  *   POST /webhook/email       — Resend inbound email webhook
  *   GET  /healthz             — Health check
@@ -27,6 +30,8 @@ import {
   getUserV2,
   getUserAgents,
   getAgentById,
+  getSandboxExecution,
+  getSandboxExecutionAdmin,
 } from "./db/schema.ts";
 import {
   sendMagicLink,
@@ -45,14 +50,19 @@ import {
   dashboardPage,
   adminDashboardPage,
   adminUserDetailPage,
+  executionDetailPage,
   jsonResponse,
   htmlResponse,
   redirect,
 } from "./lib/pages.ts";
+import {
+  isExecutionRunning,
+  readRunningExecutionLog,
+  exposeSandboxSsh,
+} from "./lib/sandbox-orchestrator.ts";
 import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail } from "./lib/email.ts";
 import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
 import { runScheduledTasks } from "./task-runner.ts";
-import { exposeSandboxSsh } from "./lib/sandbox-orchestrator.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 
@@ -346,6 +356,124 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         pendingEmails: Number(pendingEmailResult[0].count),
       }),
     );
+  }
+
+  // ============ EXECUTION DETAIL (user) ============
+
+  if (url.pathname.match(/^\/execution\/\d+$/)) {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+
+    const executionId = parseInt(url.pathname.split("/")[2], 10);
+    const execution = await getSandboxExecution(executionId, user.id);
+    if (!execution) return htmlResponse("<h1>404 — Execution not found</h1>", 404);
+
+    const isLive = (execution.status === "started" || execution.status === "running") && isExecutionRunning(executionId);
+    return htmlResponse(executionDetailPage({ execution, isLive, isAdmin: false, backUrl: "/dashboard" }, user));
+  }
+
+  // ============ EXECUTION DETAIL (admin) ============
+
+  if (url.pathname.match(/^\/admin\/execution\/\d+$/)) {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const executionId = parseInt(url.pathname.split("/")[3], 10);
+    const execution = await getSandboxExecutionAdmin(executionId);
+    if (!execution) return htmlResponse("<h1>404 — Execution not found</h1>", 404);
+
+    const isLive = (execution.status === "started" || execution.status === "running") && isExecutionRunning(executionId);
+    return htmlResponse(executionDetailPage({ execution, isLive, isAdmin: true, backUrl: "/admin" }, user));
+  }
+
+  // ============ SSE: Execution log stream ============
+
+  if (url.pathname.match(/^\/api\/execution\/\d+\/stream$/)) {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const executionId = parseInt(url.pathname.split("/")[3], 10);
+
+    // Check access: user owns it, or is admin
+    let execution: Record<string, unknown> | null;
+    if (user.is_admin) {
+      execution = await getSandboxExecutionAdmin(executionId);
+    } else {
+      execution = await getSandboxExecution(executionId, user.id);
+    }
+    if (!execution) return jsonResponse({ error: "Not found" }, 404);
+
+    const status = execution.status as string;
+
+    // Completed execution: send stored log and close
+    if (status === "success" || status === "failure" || status === "timeout") {
+      const logOutput = (execution.log_output as string) || "No log output available.";
+      const body = new ReadableStream({
+        start(controller) {
+          const data = JSON.stringify({ text: logOutput, done: true, status });
+          controller.enqueue(new TextEncoder().encode(`event: log\ndata: ${data}\n\n`));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" },
+      });
+    }
+
+    // Running execution: stream live logs
+    let bytesSent = 0;
+    let pollCount = 0;
+    const MAX_POLLS = 150; // 5 min at 2s intervals
+
+    const body = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        const interval = setInterval(async () => {
+          pollCount++;
+          try {
+            if (!isExecutionRunning(executionId) || pollCount >= MAX_POLLS) {
+              // Execution finished — send final log from DB and close
+              clearInterval(interval);
+              const final = user.is_admin
+                ? await getSandboxExecutionAdmin(executionId)
+                : await getSandboxExecution(executionId, user.id);
+              const finalLog = (final?.log_output as string) || "";
+              const finalStatus = (final?.status as string) || "unknown";
+              // Send any remaining content
+              const remaining = finalLog.slice(bytesSent);
+              if (remaining) {
+                const data = JSON.stringify({ text: remaining, done: false });
+                controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
+              }
+              const doneData = JSON.stringify({ text: "", done: true, status: finalStatus });
+              controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
+              controller.close();
+              return;
+            }
+
+            const log = await readRunningExecutionLog(executionId);
+            if (log && log.length > bytesSent) {
+              const newContent = log.slice(bytesSent);
+              bytesSent = log.length;
+              const data = JSON.stringify({ text: newContent, done: false });
+              controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
+            }
+          } catch {
+            clearInterval(interval);
+            try {
+              const doneData = JSON.stringify({ text: "", done: true, status: "error" });
+              controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
+              controller.close();
+            } catch { /* stream already closed */ }
+          }
+        }, 2000);
+      },
+    });
+
+    return new Response(body, {
+      headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" },
+    });
   }
 
   // ============ SSH API ============
