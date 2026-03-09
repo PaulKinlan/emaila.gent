@@ -441,18 +441,19 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const POLL_INTERVAL = inMemory ? 2000 : 3000;
     const MAX_POLLS = inMemory ? 150 : 100; // ~5 min either way
 
+    let intervalHandle: ReturnType<typeof setInterval>;
     const body = new ReadableStream({
       start(controller) {
         const encoder = new TextEncoder();
-        const interval = setInterval(async () => {
+        intervalHandle = setInterval(async () => {
           pollCount++;
           try {
             // Check if execution is done (either left memory or hit poll limit)
             const stillInMemory = isExecutionRunning(executionId);
 
-            if (inMemory && !stillInMemory || pollCount >= MAX_POLLS) {
+            if ((inMemory && !stillInMemory) || pollCount >= MAX_POLLS) {
               // Execution finished or timed out — send final log from DB and close
-              clearInterval(interval);
+              clearInterval(intervalHandle);
               const final = user.is_admin
                 ? await getSandboxExecutionAdmin(executionId)
                 : await getSandboxExecution(executionId, user.id);
@@ -484,7 +485,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
                 ? await getSandboxExecutionAdmin(executionId)
                 : await getSandboxExecution(executionId, user.id);
               if (!current) {
-                clearInterval(interval);
+                clearInterval(intervalHandle);
                 const doneData = JSON.stringify({ text: "", done: true, status: "unknown" });
                 controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
                 controller.close();
@@ -503,7 +504,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
               // Check if execution reached a terminal state
               if (currentStatus === "success" || currentStatus === "failure" || currentStatus === "timeout") {
-                clearInterval(interval);
+                clearInterval(intervalHandle);
                 const doneData = JSON.stringify({ text: "", done: true, status: currentStatus });
                 controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
                 controller.close();
@@ -511,7 +512,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
               }
             }
           } catch {
-            clearInterval(interval);
+            clearInterval(intervalHandle);
             try {
               const doneData = JSON.stringify({ text: "", done: true, status: "error" });
               controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
@@ -519,6 +520,9 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
             } catch { /* stream already closed */ }
           }
         }, POLL_INTERVAL);
+      },
+      cancel() {
+        clearInterval(intervalHandle);
       },
     });
 
