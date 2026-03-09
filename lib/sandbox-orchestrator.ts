@@ -172,7 +172,12 @@ async function ensureAgentVolume(client: Client, user: UserV2, agent: AgentV2): 
 
 async function healthCheckSandbox(sandbox: Sandbox): Promise<boolean> {
   try {
-    const result = await sandbox.sh`echo "health-ok"`.text();
+    const result = await Promise.race([
+      sandbox.sh`echo "health-ok"`.text(),
+      new Promise<string>((_, reject) =>
+        setTimeout(() => reject(new Error("health check timed out")), 10_000),
+      ),
+    ]);
     return result.trim() === "health-ok";
   } catch {
     return false;
@@ -195,8 +200,8 @@ async function getOrCreateSandbox(
       try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
       const healthy = await healthCheckSandbox(sandbox);
       if (!healthy) {
-        console.log(`⚠️ Sandbox ${sandbox.id} reconnected but failed health check, discarding`);
-        try { await sandbox.close(); } catch { /* ignore */ }
+        console.log(`⚠️ Sandbox ${sandbox.id} reconnected but failed health check, killing`);
+        try { await sandbox.kill(); } catch { /* ignore */ }
         await updateAgentSandboxId(agent.id, null);
         // Fall through to Strategy 2
       } else {
@@ -222,8 +227,8 @@ async function getOrCreateSandbox(
         try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
         const healthy = await healthCheckSandbox(sandbox);
         if (!healthy) {
-          console.log(`⚠️ Labeled sandbox ${sandbox.id} failed health check, discarding`);
-          try { await sandbox.close(); } catch { /* ignore */ }
+          console.log(`⚠️ Labeled sandbox ${sandbox.id} failed health check, killing`);
+          try { await sandbox.kill(); } catch { /* ignore */ }
           await updateAgentSandboxId(agent.id, null);
           // Fall through to Strategy 3
         } else {
@@ -302,6 +307,36 @@ async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) 
   console.log(`📦 Initialized workspace for agent ${agent.id} (${agent.agent_name}) of user ${user.id} (${user.email})`);
 }
 
+// ============ AGENT-LOOP SYNC ============
+
+/**
+ * Ensures the agent-loop.mjs and its dependencies are current on the sandbox.
+ * Called for both new sandboxes (where volume already exists) and reconnected ones.
+ */
+async function ensureAgentLoop(sandbox: Sandbox, agentId: number, isNew: boolean): Promise<void> {
+  await sandbox.sh`mkdir -p ${AGENT_DIR}`;
+  await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
+
+  if (isNew) {
+    // New sandbox, volume already has CLAUDE.md — install deps if missing
+    await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+    try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+  } else {
+    // Reconnected sandbox — only reinstall if package.json changed
+    try {
+      const currentPkg = await sandbox.fs.readTextFile(`${AGENT_DIR}/package.json`);
+      if (currentPkg.trim() !== AGENT_LOOP_PACKAGE_JSON.trim()) {
+        await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+        await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
+        console.log(`📦 Updated agent-loop dependencies for agent ${agentId}`);
+      }
+    } catch {
+      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+      await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
+    }
+  }
+}
+
 // ============ TASK EXECUTION ============
 
 export async function executeSandboxTask(
@@ -341,26 +376,8 @@ export async function executeSandboxTask(
 
     if (needsInit) {
       await initializeVolume(sandbox, user, agent);
-    } else if (isNew) {
-      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-      try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
     } else {
-      // Reconnected sandbox — ensure agent-loop.mjs is current
-      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
-      try {
-        const currentPkg = await sandbox.fs.readTextFile(`${AGENT_DIR}/package.json`);
-        if (currentPkg.trim() !== AGENT_LOOP_PACKAGE_JSON.trim()) {
-          await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-          await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
-          console.log(`📦 Updated agent-loop dependencies for agent ${agent.id}`);
-        }
-      } catch {
-        await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-        await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
-      }
+      await ensureAgentLoop(sandbox, agent.id, isNew);
     }
 
     // Write task to inbox — use random suffix to avoid collisions from concurrent tasks
@@ -542,27 +559,8 @@ export async function exposeSandboxSsh(
 
     if (needsInit) {
       await initializeVolume(sandbox, user, agent);
-    } else if (isNew) {
-      // Sandbox is new but volume already has CLAUDE.md — just ensure agent-loop is current
-      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-      try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
     } else {
-      // Reconnected sandbox — ensure agent-loop.mjs is current
-      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
-      try {
-        const currentPkg = await sandbox.fs.readTextFile(`${AGENT_DIR}/package.json`);
-        if (currentPkg.trim() !== AGENT_LOOP_PACKAGE_JSON.trim()) {
-          await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-          await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
-          console.log(`📦 Updated agent-loop dependencies for agent ${agent.id}`);
-        }
-      } catch {
-        await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-        await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
-      }
+      await ensureAgentLoop(sandbox, agent.id, isNew);
     }
 
     const { hostname, username } = await sandbox.exposeSsh();
