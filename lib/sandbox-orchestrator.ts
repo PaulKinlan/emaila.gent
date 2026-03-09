@@ -474,31 +474,32 @@ export async function exposeSandboxSsh(
 // ============ READING RESULTS ============
 
 async function readOutboxResponse(sandbox: Sandbox, taskId: number): Promise<string | null> {
-  const responsePath = `${USER_HOME}/.mail/outbox/response-${taskId}.md`;
   try {
-    return await sandbox.fs.readTextFile(responsePath);
-  } catch {
-    try {
-      const fileList = await sandbox.sh`ls -t ${USER_HOME}/.mail/outbox/*.md 2>/dev/null || true`.text();
-      const files = fileList.trim().split("\n").filter(Boolean);
-      if (files.length > 0) return await sandbox.fs.readTextFile(files[0]);
-    } catch { /* ignore */ }
-    return null;
-  }
+    const responsePath = `${USER_HOME}/.mail/outbox/response-${taskId}.md`;
+    const content = await sandbox.sh`cat ${responsePath} 2>/dev/null || true`.text();
+    if (content.trim()) return content;
+    // Fallback: try to find any .md response file
+    const fallback = await sandbox.sh`cat "$(ls -t ${USER_HOME}/.mail/outbox/*.md 2>/dev/null | head -1)" 2>/dev/null || true`.text();
+    return fallback.trim() ? fallback : null;
+  } catch { return null; }
 }
 
 async function readOutboxFiles(sandbox: Sandbox, taskId: number): Promise<string[]> {
   try {
-    const json = await sandbox.fs.readTextFile(`${USER_HOME}/.mail/outbox/response-${taskId}.files.json`);
+    const filePath = `${USER_HOME}/.mail/outbox/response-${taskId}.files.json`;
+    const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
+    if (!json.trim()) return [];
     return JSON.parse(json);
   } catch { return []; }
 }
 
 async function readOutboxSchedules(sandbox: Sandbox): Promise<ScheduleRequest[]> {
   try {
-    const json = await sandbox.fs.readTextFile(`${USER_HOME}/.mail/outbox/schedule.json`);
+    const filePath = `${USER_HOME}/.mail/outbox/schedule.json`;
+    const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
+    if (!json.trim()) return [];
     const schedules = JSON.parse(json);
-    await sandbox.sh`rm -f ${USER_HOME}/.mail/outbox/schedule.json`;
+    await sandbox.sh`rm -f ${filePath}`;
     return Array.isArray(schedules) ? schedules : [];
   } catch { return []; }
 }
@@ -507,10 +508,9 @@ async function readLatestCycleResult(
   sandbox: Sandbox,
 ): Promise<{ turns: number; cost_usd: number | null; status: string } | null> {
   try {
-    const latestFile = await sandbox.sh`ls -t ${USER_HOME}/.agent-results/ | head -1`.text();
-    const filename = latestFile.trim();
-    if (!filename) return null;
-    const json = await sandbox.fs.readTextFile(`${USER_HOME}/.agent-results/${filename}`);
+    const resultsDir = `${USER_HOME}/.agent-results`;
+    const json = await sandbox.sh`f=$(ls -t ${resultsDir}/ 2>/dev/null | head -1) && [ -n "$f" ] && cat "${resultsDir}/$f" 2>/dev/null || true`.text();
+    if (!json.trim()) return null;
     return JSON.parse(json);
   } catch { return null; }
 }
