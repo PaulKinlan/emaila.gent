@@ -478,12 +478,12 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
   // ============ SSH API ============
 
-  if (url.pathname.startsWith("/api/ssh/") && req.method === "POST") {
+  const sshPathMatch = url.pathname.match(/^\/api\/ssh\/(\d+)$/) ;
+  if (sshPathMatch && req.method === "POST") {
     const user = await getSessionUser(req);
     if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
 
-    const agentId = parseInt(url.pathname.replace("/api/ssh/", ""), 10);
-    if (isNaN(agentId)) return jsonResponse({ error: "Invalid agent ID" }, 400);
+    const agentId = parseInt(sshPathMatch[1], 10);
 
     const agent = await getAgentById(agentId);
     if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
@@ -495,7 +495,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       console.error(`❌ SSH expose error for agent ${agentId}:`, errMsg);
-      return jsonResponse({ error: `Failed to expose SSH: ${errMsg}` }, 500);
+      return jsonResponse({ error: "Failed to expose SSH", code: "SSH_EXPOSE_FAILED" }, 500);
     }
   }
 

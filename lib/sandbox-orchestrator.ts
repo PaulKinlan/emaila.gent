@@ -407,31 +407,33 @@ export async function exposeSandboxSsh(
   const volumeSlug = await ensureAgentVolume(client, user, agent);
   const { sandbox, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
 
-  // Check if workspace needs initialization (always check, not just when isNew)
-  let needsInit = false;
-  try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
+  try {
+    // Check if workspace needs initialization (always check, not just when isNew)
+    let needsInit = false;
+    try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
 
-  if (needsInit) {
-    await initializeVolume(sandbox, user, agent);
-  } else if (isNew) {
-    // Sandbox is new but volume already has CLAUDE.md — just ensure agent-loop is current
-    await sandbox.sh`mkdir -p ${AGENT_DIR}`;
-    await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
-    await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-    try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+    if (needsInit) {
+      await initializeVolume(sandbox, user, agent);
+    } else if (isNew) {
+      // Sandbox is new but volume already has CLAUDE.md — just ensure agent-loop is current
+      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
+      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
+      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+      try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+    }
+
+    const { hostname, username } = await sandbox.exposeSsh();
+    console.log(`🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`);
+
+    return {
+      hostname,
+      username,
+      command: `ssh ${username}@${hostname}`,
+    };
+  } finally {
+    // Disconnect without killing — sandbox stays alive for SSH session
+    try { await sandbox.close(); } catch { /* ignore */ }
   }
-
-  const { hostname, username } = await sandbox.exposeSsh();
-  console.log(`🔑 SSH exposed for agent ${agent.id} (${agent.agent_name}): ssh ${username}@${hostname}`);
-
-  // Disconnect without killing — sandbox stays alive for SSH session
-  await sandbox.close();
-
-  return {
-    hostname,
-    username,
-    command: `ssh ${username}@${hostname}`,
-  };
 }
 
 // ============ READING RESULTS ============

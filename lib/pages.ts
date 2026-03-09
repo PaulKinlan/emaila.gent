@@ -154,10 +154,12 @@ function baseLayout(title: string, content: string, user?: UserV2 | null): strin
     .btn-ssh:disabled { opacity: 0.5; cursor: not-allowed; }
     .ssh-command {
       display: inline-block; background: #1a1a1a; color: #4ade80; padding: 4px 10px;
-      border-radius: 6px; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.82em;
+      border: none; border-radius: 6px; font-size: 0.82em;
       margin-left: 8px; cursor: pointer; user-select: all;
     }
+    .ssh-command code { font-family: 'SF Mono', 'Fira Code', monospace; color: inherit; }
     .ssh-command:hover { background: #2a2a2a; }
+    .ssh-command:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     .ssh-error { color: var(--red); font-size: 0.82em; margin-left: 8px; }
     @media (max-width: 600px) {
       main { padding: 16px; }
@@ -548,36 +550,33 @@ export function dashboardPage(data: DashboardData): string {
       </table>
     </div>
     <script>
-    function escapeHtmlClient(str) {
-      const div = document.createElement('div');
-      div.textContent = str;
-      return div.innerHTML;
-    }
     async function connectSsh(btn) {
       const agentId = btn.dataset.agentId;
       const resultEl = document.getElementById('ssh-result-' + agentId);
       btn.disabled = true;
       btn.textContent = 'Connecting…';
-      resultEl.innerHTML = '';
+      resultEl.replaceChildren();
       try {
         const res = await fetch('/api/ssh/' + agentId, { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed');
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'ssh-command';
+        copyBtn.title = 'Copy SSH command to clipboard';
+        copyBtn.setAttribute('aria-label', 'Copy SSH command to clipboard');
         const code = document.createElement('code');
-        code.className = 'ssh-command';
-        code.title = 'Click to copy';
         code.textContent = data.command;
-        code.onclick = function() { navigator.clipboard.writeText(this.textContent); };
-        resultEl.innerHTML = '';
-        resultEl.appendChild(code);
+        copyBtn.appendChild(code);
+        copyBtn.onclick = function() { navigator.clipboard.writeText(code.textContent); };
+        resultEl.replaceChildren(copyBtn);
         btn.textContent = 'SSH';
         btn.disabled = false;
       } catch (err) {
         const span = document.createElement('span');
         span.className = 'ssh-error';
-        span.textContent = err.message;
-        resultEl.innerHTML = '';
-        resultEl.appendChild(span);
+        span.textContent = err.message || 'Failed';
+        resultEl.replaceChildren(span);
         btn.textContent = 'SSH';
         btn.disabled = false;
       }
