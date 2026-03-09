@@ -137,10 +137,11 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       // The webhook payload does NOT include the email body (html/text) or
       // attachment content — we must call the Retrieve Received Email API.
       try {
+        let emailToProcess = email;
         if (email.emailId) {
           try {
             const fullEmail = await retrieveReceivedEmail(email.emailId);
-            const enrichedEmail = {
+            emailToProcess = {
               ...email,
               html: fullEmail.html ?? email.html,
               text: fullEmail.text ?? email.text,
@@ -150,18 +151,16 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
                   : email.attachments,
             };
             console.log(`📨 Retrieved full email content for ${email.emailId}`);
-            await handleInboundEmail(enrichedEmail);
           } catch (err) {
             console.error(
               `⚠️ Failed to retrieve email content (id: ${email.emailId}), proceeding with webhook data:`,
               err,
             );
-            await handleInboundEmail(email);
           }
         } else {
           console.warn("⚠️ No email_id in webhook payload, using webhook data directly");
-          await handleInboundEmail(email);
         }
+        await handleInboundEmail(emailToProcess);
       } catch (err) {
         console.error("❌ Email handler error:", err);
       }
@@ -245,15 +244,20 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const user = await getUserV2(userId);
     console.log(`✅ User ${user?.email} verified their email address`);
 
-    // Process pending emails in the background
-    if (user) {
-      processPendingEmailsForUser({ ...user, status: "verified" }).catch((err) => {
-        console.error(`Failed to process pending emails for ${user.email}:`, err);
-      });
-    }
-
     // Auto-login: create a session and redirect to dashboard
     const sessionToken = await createSession(userId);
+
+    // Process pending emails AFTER creating the session but BEFORE returning
+    // the redirect. Same as the webhook fix: on Deno Deploy the isolate can be
+    // shut down once the response is sent, so we must await this work.
+    if (user) {
+      try {
+        await processPendingEmailsForUser({ ...user, status: "verified" });
+      } catch (err) {
+        console.error(`Failed to process pending emails for ${user.email}:`, err);
+      }
+    }
+
     return redirect("/dashboard", {
       "Set-Cookie": sessionCookie(sessionToken),
     });
