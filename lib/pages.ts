@@ -548,6 +548,11 @@ export function dashboardPage(data: DashboardData): string {
       </table>
     </div>
     <script>
+    function escapeHtmlClient(str) {
+      const div = document.createElement('div');
+      div.textContent = str;
+      return div.innerHTML;
+    }
     async function connectSsh(btn) {
       const agentId = btn.dataset.agentId;
       const resultEl = document.getElementById('ssh-result-' + agentId);
@@ -558,11 +563,21 @@ export function dashboardPage(data: DashboardData): string {
         const res = await fetch('/api/ssh/' + agentId, { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed');
-        resultEl.innerHTML = '<code class="ssh-command" title="Click to copy" onclick="navigator.clipboard.writeText(this.textContent)">' + data.command + '</code>';
+        const code = document.createElement('code');
+        code.className = 'ssh-command';
+        code.title = 'Click to copy';
+        code.textContent = data.command;
+        code.onclick = function() { navigator.clipboard.writeText(this.textContent); };
+        resultEl.innerHTML = '';
+        resultEl.appendChild(code);
         btn.textContent = 'SSH';
         btn.disabled = false;
       } catch (err) {
-        resultEl.innerHTML = '<span class="ssh-error">' + err.message + '</span>';
+        const span = document.createElement('span');
+        span.className = 'ssh-error';
+        span.textContent = err.message;
+        resultEl.innerHTML = '';
+        resultEl.appendChild(span);
         btn.textContent = 'SSH';
         btn.disabled = false;
       }
