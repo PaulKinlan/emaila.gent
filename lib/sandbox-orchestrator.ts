@@ -476,29 +476,36 @@ export async function exposeSandboxSsh(
 async function readOutboxResponse(sandbox: Sandbox, taskId: number): Promise<string | null> {
   const responsePath = `${USER_HOME}/.mail/outbox/response-${taskId}.md`;
   try {
-    return await sandbox.fs.readTextFile(responsePath);
-  } catch {
-    try {
-      const fileList = await sandbox.sh`ls -t ${USER_HOME}/.mail/outbox/*.md 2>/dev/null || true`.text();
-      const files = fileList.trim().split("\n").filter(Boolean);
-      if (files.length > 0) return await sandbox.fs.readTextFile(files[0]);
-    } catch { /* ignore */ }
+    const exists = await sandbox.sh`test -f ${responsePath} && echo yes || echo no`.text();
+    if (exists.trim() === "yes") {
+      return await sandbox.fs.readTextFile(responsePath);
+    }
+    // Fallback: try to find any .md response file
+    const fileList = await sandbox.sh`ls -t ${USER_HOME}/.mail/outbox/*.md 2>/dev/null || true`.text();
+    const files = fileList.trim().split("\n").filter(Boolean);
+    if (files.length > 0) return await sandbox.fs.readTextFile(files[0]);
     return null;
-  }
+  } catch { return null; }
 }
 
 async function readOutboxFiles(sandbox: Sandbox, taskId: number): Promise<string[]> {
+  const filePath = `${USER_HOME}/.mail/outbox/response-${taskId}.files.json`;
   try {
-    const json = await sandbox.fs.readTextFile(`${USER_HOME}/.mail/outbox/response-${taskId}.files.json`);
+    const exists = await sandbox.sh`test -f ${filePath} && echo yes || echo no`.text();
+    if (exists.trim() !== "yes") return [];
+    const json = await sandbox.fs.readTextFile(filePath);
     return JSON.parse(json);
   } catch { return []; }
 }
 
 async function readOutboxSchedules(sandbox: Sandbox): Promise<ScheduleRequest[]> {
+  const filePath = `${USER_HOME}/.mail/outbox/schedule.json`;
   try {
-    const json = await sandbox.fs.readTextFile(`${USER_HOME}/.mail/outbox/schedule.json`);
+    const exists = await sandbox.sh`test -f ${filePath} && echo yes || echo no`.text();
+    if (exists.trim() !== "yes") return [];
+    const json = await sandbox.fs.readTextFile(filePath);
     const schedules = JSON.parse(json);
-    await sandbox.sh`rm -f ${USER_HOME}/.mail/outbox/schedule.json`;
+    await sandbox.sh`rm -f ${filePath}`;
     return Array.isArray(schedules) ? schedules : [];
   } catch { return []; }
 }
@@ -507,10 +514,13 @@ async function readLatestCycleResult(
   sandbox: Sandbox,
 ): Promise<{ turns: number; cost_usd: number | null; status: string } | null> {
   try {
-    const latestFile = await sandbox.sh`ls -t ${USER_HOME}/.agent-results/ | head -1`.text();
+    const latestFile = await sandbox.sh`ls -t ${USER_HOME}/.agent-results/ 2>/dev/null | head -1`.text();
     const filename = latestFile.trim();
     if (!filename) return null;
-    const json = await sandbox.fs.readTextFile(`${USER_HOME}/.agent-results/${filename}`);
+    const filePath = `${USER_HOME}/.agent-results/${filename}`;
+    const exists = await sandbox.sh`test -f ${filePath} && echo yes || echo no`.text();
+    if (exists.trim() !== "yes") return null;
+    const json = await sandbox.fs.readTextFile(filePath);
     return JSON.parse(json);
   } catch { return null; }
 }
