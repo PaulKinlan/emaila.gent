@@ -587,6 +587,27 @@ export async function completeSandboxExecution(
   `;
 }
 
+export async function updateExecutionLog(
+  executionId: number,
+  logOutput: string,
+  status?: "running",
+) {
+  const truncated = logOutput.slice(0, 1_000_000);
+  if (status) {
+    await sql`
+      UPDATE sandbox_executions
+      SET log_output = ${truncated}, status = ${status}
+      WHERE id = ${executionId} AND status IN ('started', 'running')
+    `;
+  } else {
+    await sql`
+      UPDATE sandbox_executions
+      SET log_output = ${truncated}
+      WHERE id = ${executionId} AND status IN ('started', 'running')
+    `;
+  }
+}
+
 export async function getSandboxExecution(
   executionId: number,
   userId: number,

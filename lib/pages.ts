@@ -907,7 +907,7 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
     <div class="card" style="margin-bottom: 16px;">
       <table>
         ${userRow}
-        <tr><td class="text-muted" style="width:140px">Status</td><td><span id="exec-status" class="badge ${status === "success" ? "badge-success" : status === "failure" || status === "timeout" ? "badge-error" : status === "started" ? "badge-running" : "badge-pending"}">${escapeHtml(status)}</span></td></tr>
+        <tr><td class="text-muted" style="width:140px">Status</td><td><span id="exec-status" class="badge ${status === "success" ? "badge-success" : status === "failure" || status === "timeout" ? "badge-error" : status === "started" || status === "running" ? "badge-running" : "badge-pending"}">${escapeHtml(status)}</span></td></tr>
         <tr><td class="text-muted">Trigger</td><td>${triggerBadge(triggerType)}${agentBadge(agentName)}</td></tr>
         <tr><td class="text-muted">Turns</td><td class="mono">${turns}</td></tr>
         <tr><td class="text-muted">Duration</td><td class="mono">${elapsed}</td></tr>

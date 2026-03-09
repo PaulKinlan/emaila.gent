@@ -396,7 +396,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const execution = await getSandboxExecution(executionId, user.id);
     if (!execution) return htmlResponse("<h1>404 — Execution not found</h1>", 404);
 
-    const isLive = (execution.status === "started" || execution.status === "running") && isExecutionRunning(executionId);
+    const isLive = execution.status === "started" || execution.status === "running";
     return htmlResponse(executionDetailPage({ execution, isLive, isAdmin: false, backUrl: "/dashboard" }, user));
   }
 
@@ -411,7 +411,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const execution = await getSandboxExecutionAdmin(executionId);
     if (!execution) return htmlResponse("<h1>404 — Execution not found</h1>", 404);
 
-    const isLive = (execution.status === "started" || execution.status === "running") && isExecutionRunning(executionId);
+    const isLive = execution.status === "started" || execution.status === "running";
     return htmlResponse(executionDetailPage({ execution, isLive, isAdmin: true, backUrl: "/admin" }, user));
   }
 
@@ -450,25 +450,32 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     }
 
     // Running execution: stream live logs
+    // Fast path: if execution is in this isolate's memory, read from sandbox filesystem
+    // Fallback: poll the database for log_output updates (cross-isolate support)
+    const inMemory = isExecutionRunning(executionId);
     let bytesSent = 0;
     let pollCount = 0;
-    const MAX_POLLS = 150; // 5 min at 2s intervals
+    const POLL_INTERVAL = inMemory ? 2000 : 3000;
+    const MAX_POLLS = inMemory ? 150 : 100; // ~5 min either way
 
+    let intervalHandle: ReturnType<typeof setInterval>;
     const body = new ReadableStream({
       start(controller) {
         const encoder = new TextEncoder();
-        const interval = setInterval(async () => {
+        intervalHandle = setInterval(async () => {
           pollCount++;
           try {
-            if (!isExecutionRunning(executionId) || pollCount >= MAX_POLLS) {
-              // Execution finished — send final log from DB and close
-              clearInterval(interval);
+            // Check if execution is done (either left memory or hit poll limit)
+            const stillInMemory = isExecutionRunning(executionId);
+
+            if ((inMemory && !stillInMemory) || pollCount >= MAX_POLLS) {
+              // Execution finished or timed out — send final log from DB and close
+              clearInterval(intervalHandle);
               const final = user.is_admin
                 ? await getSandboxExecutionAdmin(executionId)
                 : await getSandboxExecution(executionId, user.id);
               const finalLog = (final?.log_output as string) || "";
               const finalStatus = (final?.status as string) || "unknown";
-              // Send any remaining content
               const remaining = finalLog.slice(bytesSent);
               if (remaining) {
                 const data = JSON.stringify({ text: remaining, done: false });
@@ -480,22 +487,59 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
               return;
             }
 
-            const log = await readRunningExecutionLog(executionId);
-            if (log && log.length > bytesSent) {
-              const newContent = log.slice(bytesSent);
-              bytesSent = log.length;
-              const data = JSON.stringify({ text: newContent, done: false });
-              controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
+            if (stillInMemory) {
+              // Fast path: read directly from sandbox filesystem
+              const log = await readRunningExecutionLog(executionId);
+              if (log && log.length > bytesSent) {
+                const newContent = log.slice(bytesSent);
+                bytesSent = log.length;
+                const data = JSON.stringify({ text: newContent, done: false });
+                controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
+              }
+            } else {
+              // DB fallback: poll database for log_output updates (cross-isolate)
+              const current = user.is_admin
+                ? await getSandboxExecutionAdmin(executionId)
+                : await getSandboxExecution(executionId, user.id);
+              if (!current) {
+                clearInterval(intervalHandle);
+                const doneData = JSON.stringify({ text: "", done: true, status: "unknown" });
+                controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
+                controller.close();
+                return;
+              }
+              const currentStatus = current.status as string;
+              const currentLog = (current.log_output as string) || "";
+
+              // Send any new log content
+              if (currentLog.length > bytesSent) {
+                const newContent = currentLog.slice(bytesSent);
+                bytesSent = currentLog.length;
+                const data = JSON.stringify({ text: newContent, done: false });
+                controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
+              }
+
+              // Check if execution reached a terminal state
+              if (currentStatus === "success" || currentStatus === "failure" || currentStatus === "timeout") {
+                clearInterval(intervalHandle);
+                const doneData = JSON.stringify({ text: "", done: true, status: currentStatus });
+                controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
+                controller.close();
+                return;
+              }
             }
           } catch {
-            clearInterval(interval);
+            clearInterval(intervalHandle);
             try {
               const doneData = JSON.stringify({ text: "", done: true, status: "error" });
               controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
               controller.close();
             } catch { /* stream already closed */ }
           }
-        }, 2000);
+        }, POLL_INTERVAL);
+      },
+      cancel() {
+        clearInterval(intervalHandle);
       },
     });
 
