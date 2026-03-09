@@ -170,6 +170,20 @@ async function ensureAgentVolume(client: Client, user: UserV2, agent: AgentV2): 
 
 // ============ SANDBOX LIFECYCLE ============
 
+async function healthCheckSandbox(sandbox: Sandbox): Promise<boolean> {
+  try {
+    const result = await Promise.race([
+      sandbox.sh`echo "health-ok"`.text(),
+      new Promise<string>((_, reject) =>
+        setTimeout(() => reject(new Error("health check timed out")), 10_000),
+      ),
+    ]);
+    return result.trim() === "health-ok";
+  } catch {
+    return false;
+  }
+}
+
 async function getOrCreateSandbox(
   user: UserV2,
   agent: AgentV2,
@@ -184,7 +198,15 @@ async function getOrCreateSandbox(
       const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
       console.log(`♻️ Reconnected to existing sandbox ${sandbox.id} for agent ${agent.id}`);
       try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
-      return { sandbox, isNew: false };
+      const healthy = await healthCheckSandbox(sandbox);
+      if (!healthy) {
+        console.log(`⚠️ Sandbox ${sandbox.id} reconnected but failed health check, killing`);
+        try { await sandbox.kill(); } catch { /* ignore */ }
+        await updateAgentSandboxId(agent.id, null);
+        // Fall through to Strategy 2
+      } else {
+        return { sandbox, isNew: false };
+      }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       console.log(`⚠️ Could not reconnect to sandbox ${agent.sandbox_id}: ${errMsg}`);
@@ -203,7 +225,15 @@ async function getOrCreateSandbox(
         console.log(`♻️ Reconnected to labeled sandbox ${sandbox.id} for agent ${agent.id}`);
         await updateAgentSandboxId(agent.id, sandbox.id);
         try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
-        return { sandbox, isNew: false };
+        const healthy = await healthCheckSandbox(sandbox);
+        if (!healthy) {
+          console.log(`⚠️ Labeled sandbox ${sandbox.id} failed health check, killing`);
+          try { await sandbox.kill(); } catch { /* ignore */ }
+          await updateAgentSandboxId(agent.id, null);
+          // Fall through to Strategy 3
+        } else {
+          return { sandbox, isNew: false };
+        }
       } catch (connectErr) {
         const errMsg = connectErr instanceof Error ? connectErr.message : String(connectErr);
         console.log(`⚠️ Found sandbox ${meta.id} but could not connect: ${errMsg}`);
@@ -277,6 +307,36 @@ async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) 
   console.log(`📦 Initialized workspace for agent ${agent.id} (${agent.agent_name}) of user ${user.id} (${user.email})`);
 }
 
+// ============ AGENT-LOOP SYNC ============
+
+/**
+ * Ensures the agent-loop.mjs and its dependencies are current on the sandbox.
+ * Called for both new sandboxes (where volume already exists) and reconnected ones.
+ */
+async function ensureAgentLoop(sandbox: Sandbox, agentId: number, isNew: boolean): Promise<void> {
+  await sandbox.sh`mkdir -p ${AGENT_DIR}`;
+  await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
+
+  if (isNew) {
+    // New sandbox, volume already has CLAUDE.md — install deps if missing
+    await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+    try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+  } else {
+    // Reconnected sandbox — only reinstall if package.json changed
+    try {
+      const currentPkg = await sandbox.fs.readTextFile(`${AGENT_DIR}/package.json`);
+      if (currentPkg.trim() !== AGENT_LOOP_PACKAGE_JSON.trim()) {
+        await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+        await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
+        console.log(`📦 Updated agent-loop dependencies for agent ${agentId}`);
+      }
+    } catch {
+      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+      await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
+    }
+  }
+}
+
 // ============ TASK EXECUTION ============
 
 export async function executeSandboxTask(
@@ -284,6 +344,7 @@ export async function executeSandboxTask(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
+  retryCount = 0,
 ): Promise<SandboxTaskResult> {
   const executionId = await logSandboxExecution({
     userId: user.id,
@@ -315,11 +376,8 @@ export async function executeSandboxTask(
 
     if (needsInit) {
       await initializeVolume(sandbox, user, agent);
-    } else if (isNew) {
-      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-      try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+    } else {
+      await ensureAgentLoop(sandbox, agent.id, isNew);
     }
 
     // Write task to inbox — use random suffix to avoid collisions from concurrent tasks
@@ -364,8 +422,11 @@ export async function executeSandboxTask(
       agentLog = await sandbox.fs.readTextFile(logFile);
       const exitMatch = agentLog.match(/EXIT=(\d+)/);
       exitCode = exitMatch ? parseInt(exitMatch[1], 10) : 0;
-      console.log(`Sandbox output:\n${agentLog}`);
-    } catch { console.log("Could not read agent log"); }
+      console.log(`📋 Agent log (${agentLog.length} chars, exit=${exitCode}):\n${agentLog.slice(0, 2000)}`);
+    } catch (logErr) {
+      const logErrMsg = logErr instanceof Error ? logErr.message : String(logErr);
+      console.log(`⚠️ Could not read agent log: ${logErrMsg}`);
+    }
 
     // Read results
     const response = await readOutboxResponse(sandbox, taskId);
@@ -384,23 +445,54 @@ export async function executeSandboxTask(
     const turns = cycleResult?.turns || 0;
     const costUsd = cycleResult?.cost_usd ?? null;
 
+    // Detect suspiciously fast exits with no work done
+    const MINIMUM_EXPECTED_MS = 15_000;
+    const isInstantExit = elapsedMs < MINIMUM_EXPECTED_MS && turns === 0 && !response;
+
+    if (isInstantExit && retryCount === 0) {
+      console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Retrying with fresh sandbox...`);
+      console.log(`📋 Failed agent log:\n${agentLog}`);
+
+      runningSandboxes.delete(executionId);
+      await updateAgentSandboxId(agent.id, null);
+      try { await sandbox.kill(); } catch { /* ignore */ }
+      sandbox = null;
+
+      await completeSandboxExecution(executionId, {
+        status: "failure",
+        turns: 0,
+        elapsedMs,
+        errorMessage: `Agent instant exit (${elapsedMs}ms). Retrying. Log: ${agentLog.slice(0, 500)}`,
+        logOutput: agentLog || undefined,
+      });
+
+      // Retry once with a fresh sandbox
+      return executeSandboxTask(user, agent, task, trigger, retryCount + 1);
+    }
+
+    if (isInstantExit) {
+      console.log(`⚠️ Agent exited instantly on retry (${elapsedMs}ms, 0 turns). Giving up.`);
+    }
+
     runningSandboxes.delete(executionId);
     // Disconnect without killing — sandbox stays warm for next request
     await sandbox.close();
     sandbox = null;
 
     await completeSandboxExecution(executionId, {
-      status: exitCode === 0 ? "success" : "failure",
+      status: exitCode === 0 && !isInstantExit ? "success" : "failure",
       turns,
       costUsd: costUsd ?? undefined,
       elapsedMs,
-      errorMessage: exitCode !== 0 ? agentLog : undefined,
+      errorMessage: exitCode !== 0 ? agentLog.slice(0, 1000) : isInstantExit ? `Agent exited instantly (${elapsedMs}ms, 0 turns)` : undefined,
       logOutput: agentLog || undefined,
     });
 
     return {
-      success: exitCode === 0,
-      response: response || `Task "${task.title}" was processed.`,
+      success: exitCode === 0 && !isInstantExit,
+      response: isInstantExit
+        ? `I had trouble processing your request — the agent exited unexpectedly. Please try resending your email.`
+        : response || `Task "${task.title}" was processed.`,
       filesCreated,
       fileAttachments,
       schedules,
@@ -467,12 +559,8 @@ export async function exposeSandboxSsh(
 
     if (needsInit) {
       await initializeVolume(sandbox, user, agent);
-    } else if (isNew) {
-      // Sandbox is new but volume already has CLAUDE.md — just ensure agent-loop is current
-      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-      try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+    } else {
+      await ensureAgentLoop(sandbox, agent.id, isNew);
     }
 
     const { hostname, username } = await sandbox.exposeSsh();

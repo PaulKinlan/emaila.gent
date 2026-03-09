@@ -210,7 +210,7 @@ export const AGENT_LOOP_PACKAGE_JSON = JSON.stringify(
     version: "1.0.0",
     type: "module",
     dependencies: {
-      "@anthropic-ai/claude-agent-sdk": "latest",
+      "@anthropic-ai/claude-agent-sdk": "0.2.71",
     },
   },
   null,
