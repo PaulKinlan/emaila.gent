@@ -20,6 +20,7 @@ import {
   logSandboxExecution,
   updateAgentSandboxId,
   updateAgentVolume,
+  updateExecutionLog,
   type UserV2,
   type AgentV2,
 } from "../db/schema.ts";
@@ -337,7 +338,24 @@ export async function executeSandboxTask(
       scriptFile,
       `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
     );
-    await sandbox.sh`bash ${scriptFile}`;
+
+    // Periodically flush logs to DB so other isolates can stream them
+    let flushedOnce = false;
+    const flushInterval = setInterval(async () => {
+      try {
+        const log = await sandbox!.fs.readTextFile(logFile);
+        if (log) {
+          await updateExecutionLog(executionId, log, flushedOnce ? undefined : "running");
+          flushedOnce = true;
+        }
+      } catch { /* sandbox might not have started writing yet */ }
+    }, 5000);
+
+    try {
+      await sandbox.sh`bash ${scriptFile}`;
+    } finally {
+      clearInterval(flushInterval);
+    }
 
     // Read captured output
     let agentLog = "";
