@@ -126,6 +126,20 @@ function baseLayout(title: string, content: string, user?: UserV2 | null): strin
     .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
     .step { text-align: center; padding: 20px; }
     .step-num { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: white; font-weight: 700; font-size: 0.9em; margin-bottom: 8px; }
+    .btn-ssh {
+      padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--card-bg); cursor: pointer; font-size: 0.82em; font-weight: 600;
+      color: var(--primary); transition: background 0.15s, border-color 0.15s;
+    }
+    .btn-ssh:hover { background: #eff6ff; border-color: var(--primary); }
+    .btn-ssh:disabled { opacity: 0.5; cursor: not-allowed; }
+    .ssh-command {
+      display: inline-block; background: #1a1a1a; color: #4ade80; padding: 4px 10px;
+      border-radius: 6px; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.82em;
+      margin-left: 8px; cursor: pointer; user-select: all;
+    }
+    .ssh-command:hover { background: #2a2a2a; }
+    .ssh-error { color: var(--red); font-size: 0.82em; margin-left: 8px; }
     @media (max-width: 600px) {
       main { padding: 16px; }
       nav { padding: 12px 16px; }
@@ -467,16 +481,20 @@ export function dashboardPage(data: DashboardData): string {
         ? `<span class="badge badge-success">Active</span>`
         : `<span class="badge badge-pending">Not provisioned</span>`;
       const defaultBadge = a.is_default ? ` <span class="badge badge-running">default</span>` : "";
+      const sshBtn = a.volume_slug
+        ? `<button class="btn-ssh" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
+        : "";
       return `<tr>
         <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
         <td class="mono text-sm">${escapeHtml(a.agent_address)}</td>
         <td>${volumeInfo}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
+        <td>${sshBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
       <table>
-        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th></tr></thead>
+        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th><th>SSH</th></tr></thead>
         <tbody>${agentRows}</tbody>
       </table>
     </div>`;
@@ -508,6 +526,27 @@ export function dashboardPage(data: DashboardData): string {
         <tr><td class="text-muted">Member since</td><td>${new Date(user.created_at).toLocaleDateString()}</td></tr>
       </table>
     </div>
+    <script>
+    async function connectSsh(btn) {
+      const agentId = btn.dataset.agentId;
+      const resultEl = document.getElementById('ssh-result-' + agentId);
+      btn.disabled = true;
+      btn.textContent = 'Connecting…';
+      resultEl.innerHTML = '';
+      try {
+        const res = await fetch('/api/ssh/' + agentId, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed');
+        resultEl.innerHTML = '<code class="ssh-command" title="Click to copy" onclick="navigator.clipboard.writeText(this.textContent)">' + data.command + '</code>';
+        btn.textContent = 'SSH';
+        btn.disabled = false;
+      } catch (err) {
+        resultEl.innerHTML = '<span class="ssh-error">' + err.message + '</span>';
+        btn.textContent = 'SSH';
+        btn.disabled = false;
+      }
+    }
+    </script>
   `,
     user,
   );

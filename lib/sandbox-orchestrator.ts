@@ -357,6 +357,49 @@ export async function executeSandboxTask(
   }
 }
 
+// ============ SSH ACCESS ============
+
+export interface SshConnectionInfo {
+  hostname: string;
+  username: string;
+  command: string;
+}
+
+/**
+ * Expose SSH access to a user's agent sandbox.
+ * Boots or reconnects the sandbox and calls exposeSsh() on it.
+ * Returns connection credentials the user can use to SSH in.
+ */
+export async function exposeSandboxSsh(
+  user: UserV2,
+  agent: AgentV2,
+): Promise<SshConnectionInfo> {
+  const client = new Client();
+  const volumeSlug = await ensureAgentVolume(client, user, agent);
+  const { sandbox, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
+
+  // Initialize volume if needed
+  if (isNew) {
+    let needsInit = false;
+    try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
+    if (needsInit) {
+      await initializeVolume(sandbox, user, agent);
+    }
+  }
+
+  const { hostname, username } = await sandbox.exposeSsh();
+  console.log(`🔑 SSH exposed for agent ${agent.id} (${agent.agent_name}): ssh ${username}@${hostname}`);
+
+  // Disconnect without killing — sandbox stays alive for SSH session
+  await sandbox.close();
+
+  return {
+    hostname,
+    username,
+    command: `ssh ${username}@${hostname}`,
+  };
+}
+
 // ============ READING RESULTS ============
 
 async function readOutboxResponse(sandbox: Sandbox, taskId: number): Promise<string | null> {
