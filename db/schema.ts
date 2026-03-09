@@ -139,6 +139,9 @@ export async function initDatabase() {
   try {
     await sql`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS agent_address TEXT DEFAULT 'agent@emaila.gent'`;
   } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
+  } catch { /* column may already exist */ }
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
@@ -514,8 +517,11 @@ export async function completeSandboxExecution(
     costUsd?: number;
     elapsedMs?: number;
     errorMessage?: string;
+    logOutput?: string;
   },
 ) {
+  // Truncate log output to 1MB to avoid bloating the database
+  const logOutput = result.logOutput ? result.logOutput.slice(0, 1_000_000) : null;
   await sql`
     UPDATE sandbox_executions
     SET status = ${result.status},
@@ -523,9 +529,38 @@ export async function completeSandboxExecution(
         cost_usd = ${result.costUsd ?? null},
         elapsed_ms = ${result.elapsedMs ?? null},
         error_message = ${result.errorMessage ?? null},
+        log_output = ${logOutput},
         completed_at = NOW()
     WHERE id = ${executionId}
   `;
+}
+
+export async function getSandboxExecution(
+  executionId: number,
+  userId: number,
+): Promise<Record<string, unknown> | null> {
+  const rows = await sql`
+    SELECT se.*, a.agent_name, a.agent_address
+    FROM sandbox_executions se
+    LEFT JOIN agents a ON se.agent_id = a.id
+    WHERE se.id = ${executionId} AND se.user_id = ${userId}
+  `;
+  if (rows.length === 0) return null;
+  return rows[0] as Record<string, unknown>;
+}
+
+export async function getSandboxExecutionAdmin(
+  executionId: number,
+): Promise<Record<string, unknown> | null> {
+  const rows = await sql`
+    SELECT se.*, a.agent_name, a.agent_address, u.email as user_email
+    FROM sandbox_executions se
+    LEFT JOIN agents a ON se.agent_id = a.id
+    JOIN users u ON se.user_id = u.id
+    WHERE se.id = ${executionId}
+  `;
+  if (rows.length === 0) return null;
+  return rows[0] as Record<string, unknown>;
 }
 
 // ============ EMAIL DEDUP ============
