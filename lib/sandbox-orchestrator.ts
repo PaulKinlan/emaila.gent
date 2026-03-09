@@ -73,6 +73,16 @@ const VOLUME_DIRS = [
   ".ssh",
 ];
 
+/**
+ * Ensures all critical directories exist on the volume.
+ * Uses mkdir -p, which is idempotent — safe to call on every execution.
+ */
+async function ensureDirectories(sandbox: Sandbox): Promise<void> {
+  const allPaths = [...VOLUME_DIRS.map((d) => `${USER_HOME}/${d}`), AGENT_DIR].join(" ");
+  await sandbox.sh`bash -c ${"mkdir -p " + allPaths}`;
+  await sandbox.sh`chmod 700 ${USER_HOME}/.ssh`;
+}
+
 // ============ PER-AGENT SANDBOX ACQUISITION LOCK ============
 // Serializes only sandbox get/create for the same agent to prevent duplicate
 // sandbox creation. Task execution itself runs concurrently on the shared sandbox.
@@ -274,10 +284,6 @@ async function getOrCreateSandbox(
 // ============ VOLUME INITIALIZATION ============
 
 async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) {
-  for (const dir of VOLUME_DIRS) {
-    await sandbox.sh`mkdir -p ${USER_HOME}/${dir}`;
-  }
-
   const claudeMd = buildSandboxClaudeMd({
     userName: user.name || undefined,
     agentName: agent.agent_name,
@@ -297,9 +303,6 @@ async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) 
     "# TODO\n\n## Active\n_No tasks yet._\n\n## Completed\n\n## Someday\n",
   );
 
-  await sandbox.sh`chmod 700 ${USER_HOME}/.ssh`;
-
-  await sandbox.sh`mkdir -p ${AGENT_DIR}`;
   await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
   await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
   await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
@@ -374,6 +377,9 @@ export async function executeSandboxTask(
     let needsInit = false;
     try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
 
+    // Always ensure critical directories exist (idempotent)
+    await ensureDirectories(sandbox);
+
     if (needsInit) {
       await initializeVolume(sandbox, user, agent);
     } else {
@@ -385,7 +391,14 @@ export async function executeSandboxTask(
     const taskRand = Math.random().toString(36).slice(2, 8);
     const taskFilename = `task-${taskId}-${taskRand}-${slugify(task.title)}.md`;
     const taskContent = buildTaskFile(taskId, task);
-    await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
+    try {
+      await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
+      console.log(`📥 Wrote task file: ${taskFilename}`);
+    } catch (writeErr) {
+      const writeErrMsg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+      console.error(`❌ Failed to write task to inbox: ${writeErrMsg}`);
+      throw writeErr;
+    }
 
     // Run the agent loop — use per-task log/script files for concurrent safety
     const logFile = `/tmp/agent-${taskId}-${taskRand}.log`;
@@ -556,6 +569,9 @@ export async function exposeSandboxSsh(
     // Check if workspace needs initialization (always check, not just when isNew)
     let needsInit = false;
     try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
+
+    // Always ensure critical directories exist (idempotent)
+    await ensureDirectories(sandbox);
 
     if (needsInit) {
       await initializeVolume(sandbox, user, agent);
