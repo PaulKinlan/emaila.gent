@@ -177,9 +177,14 @@ async function getOrCreateSandbox(
     labels,
     env: {
       HOME: USER_HOME,
-      ANTHROPIC_API_KEY: Deno.env.get("ANTHROPIC_API_KEY") || "",
       AGENT_MODEL: "claude-sonnet-4-6",
       AGENT_MAX_TURNS: "30",
+    },
+    secrets: {
+      ANTHROPIC_API_KEY: {
+        hosts: ["api.anthropic.com"],
+        value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+      },
     },
     volumes: {
       [USER_HOME]: volumeSlug,
