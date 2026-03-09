@@ -15,6 +15,7 @@
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream
  *   GET  /api/stats           — JSON stats
+ *   DELETE /api/scheduled-tasks/:id — Delete a scheduled task
  *   POST /webhook/email       — Resend inbound email webhook
  *   GET  /healthz             — Health check
  *
@@ -32,6 +33,7 @@ import {
   getAgentById,
   getSandboxExecution,
   getSandboxExecutionAdmin,
+  deleteScheduledTask,
 } from "./db/schema.ts";
 import {
   sendMagicLink,
@@ -284,6 +286,21 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         totalCost: Number(totalCostResult[0].total),
       }),
     );
+  }
+
+  // ============ DELETE SCHEDULED TASK ============
+
+  const deleteTaskMatch = url.pathname.match(/^\/api\/scheduled-tasks\/(\d+)$/);
+  if (deleteTaskMatch && req.method === "DELETE") {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const taskId = Number(deleteTaskMatch[1]);
+    const deleted = await deleteScheduledTask(taskId, user.id);
+    if (!deleted) return jsonResponse({ error: "Task not found" }, 404);
+
+    console.log(`🗑️ User ${user.email} deleted scheduled task ${taskId}`);
+    return jsonResponse({ ok: true });
   }
 
   // ============ ADMIN ROUTES ============
