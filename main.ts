@@ -29,6 +29,9 @@ import {
   verifyUser,
   getUserV2,
   getUserAgents,
+  getAgentById,
+  getSandboxExecution,
+  getSandboxExecutionAdmin,
 } from "./db/schema.ts";
 import {
   sendMagicLink,
@@ -53,12 +56,9 @@ import {
   redirect,
 } from "./lib/pages.ts";
 import {
-  getSandboxExecution,
-  getSandboxExecutionAdmin,
-} from "./db/schema.ts";
-import {
   isExecutionRunning,
   readRunningExecutionLog,
+  exposeSandboxSsh,
 } from "./lib/sandbox-orchestrator.ts";
 import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail } from "./lib/email.ts";
 import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
@@ -474,6 +474,29 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     return new Response(body, {
       headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" },
     });
+  }
+
+  // ============ SSH API ============
+
+  const sshPathMatch = url.pathname.match(/^\/api\/ssh\/(\d+)$/) ;
+  if (sshPathMatch && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const agentId = parseInt(sshPathMatch[1], 10);
+
+    const agent = await getAgentById(agentId);
+    if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+    if (agent.user_id !== user.id) return jsonResponse({ error: "Forbidden" }, 403);
+
+    try {
+      const sshInfo = await exposeSandboxSsh(user, agent);
+      return jsonResponse(sshInfo);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error(`❌ SSH expose error for agent ${agentId}:`, errMsg);
+      return jsonResponse({ error: "Failed to expose SSH", code: "SSH_EXPOSE_FAILED" }, 500);
+    }
   }
 
   // ============ JSON API ============

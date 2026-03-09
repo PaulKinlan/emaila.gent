@@ -386,6 +386,56 @@ export async function executeSandboxTask(
   }
 }
 
+// ============ SSH ACCESS ============
+
+export interface SshConnectionInfo {
+  hostname: string;
+  username: string;
+  command: string;
+}
+
+/**
+ * Expose SSH access to a user's agent sandbox.
+ * Boots or reconnects the sandbox and calls exposeSsh() on it.
+ * Returns connection credentials the user can use to SSH in.
+ */
+export async function exposeSandboxSsh(
+  user: UserV2,
+  agent: AgentV2,
+): Promise<SshConnectionInfo> {
+  const client = new Client();
+  const volumeSlug = await ensureAgentVolume(client, user, agent);
+  const { sandbox, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
+
+  try {
+    // Check if workspace needs initialization (always check, not just when isNew)
+    let needsInit = false;
+    try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
+
+    if (needsInit) {
+      await initializeVolume(sandbox, user, agent);
+    } else if (isNew) {
+      // Sandbox is new but volume already has CLAUDE.md — just ensure agent-loop is current
+      await sandbox.sh`mkdir -p ${AGENT_DIR}`;
+      await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
+      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+      try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+    }
+
+    const { hostname, username } = await sandbox.exposeSsh();
+    console.log(`🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`);
+
+    return {
+      hostname,
+      username,
+      command: `ssh ${username}@${hostname}`,
+    };
+  } finally {
+    // Disconnect without killing — sandbox stays alive for SSH session
+    try { await sandbox.close(); } catch { /* ignore */ }
+  }
+}
+
 // ============ READING RESULTS ============
 
 async function readOutboxResponse(sandbox: Sandbox, taskId: number): Promise<string | null> {
