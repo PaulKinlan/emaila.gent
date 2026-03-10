@@ -394,8 +394,8 @@ export async function handleInboundEmail(email: InboundEmail) {
 async function processVerifiedEmail(user: UserV2, agent: AgentV2, email: InboundEmail) {
   const subject = email.subject || "Your message";
 
-  // Rate limit: max 10 sandbox executions per hour per user
-  const rateLimit = await checkEmailRateLimit(user.id);
+  // Rate limit: per-user limit (default 50/hour)
+  const rateLimit = await checkEmailRateLimit(user.id, user.rate_limit_per_hour);
   if (!rateLimit.allowed) {
     console.log(`🚦 Rate limit exceeded for ${user.email} (${rateLimit.count} emails in last hour)`);
     try {

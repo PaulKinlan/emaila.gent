@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 export async function initDatabase() {
   // Bootstrap the version tracking table (this one CREATE is unavoidable).
@@ -187,6 +187,9 @@ async function migrateSchema() {
   try {
     await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
   } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER`;
+  } catch { /* column may already exist */ }
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
@@ -285,6 +288,7 @@ export interface UserV2 {
   name: string | null;
   status: "pending_verification" | "verified";
   is_admin: boolean;
+  rate_limit_per_hour: number | null;
   volume_slug: string | null;
   volume_id: string | null;
   volume_region: string;
@@ -301,6 +305,7 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     name: (row.name as string) || null,
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
+    rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -354,6 +359,16 @@ export async function getUserByEmailV2(email: string): Promise<UserV2 | undefine
   const result = await sql`SELECT * FROM users WHERE email = ${email.toLowerCase()}`;
   if (result.length === 0) return undefined;
   return rowToUser(result[0]);
+}
+
+/**
+ * Update a user's per-hour email rate limit. Pass null to reset to default.
+ */
+export async function updateUserRateLimit(userId: number, rateLimitPerHour: number | null) {
+  await sql`
+    UPDATE users SET rate_limit_per_hour = ${rateLimitPerHour}, updated_at = NOW()
+    WHERE id = ${userId}
+  `;
 }
 
 export async function updateUserVolume(
@@ -817,11 +832,18 @@ export async function updateAgentVolume(
 
 // ============ RATE LIMITING & CLEANUP ============
 
+/** Default email rate limit per hour if no per-user override is set. */
+const DEFAULT_RATE_LIMIT_PER_HOUR = 50;
+
 /**
  * Check if a verified user has exceeded the email rate limit.
- * Limit: 10 sandbox executions per hour (email-triggered).
+ * Uses per-user rate_limit_per_hour if set, otherwise defaults to 50.
  */
-export async function checkEmailRateLimit(userId: number): Promise<{ allowed: boolean; count: number }> {
+export async function checkEmailRateLimit(
+  userId: number,
+  userRateLimit?: number | null,
+): Promise<{ allowed: boolean; count: number; limit: number }> {
+  const limit = userRateLimit ?? DEFAULT_RATE_LIMIT_PER_HOUR;
   const [row] = await sql`
     SELECT COUNT(*)::int AS count
     FROM sandbox_executions
@@ -830,7 +852,7 @@ export async function checkEmailRateLimit(userId: number): Promise<{ allowed: bo
       AND created_at > NOW() - INTERVAL '60 minutes'
   `;
   const count = row.count as number;
-  return { allowed: count < 10, count };
+  return { allowed: count < limit, count, limit };
 }
 
 /**
