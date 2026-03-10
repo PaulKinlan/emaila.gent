@@ -37,6 +37,7 @@ import {
   deleteScheduledTask,
   updateUserMaxAgents,
   MAX_AGENTS_PER_USER,
+  updateUserRateLimit,
 } from "./db/schema.ts";
 import {
   sendMagicLink,
@@ -148,6 +149,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
               ...email,
               html: fullEmail.html ?? email.html,
               text: fullEmail.text ?? email.text,
+              headers: fullEmail.headers,
               attachments:
                 fullEmail.attachments && fullEmail.attachments.length > 0
                   ? fullEmail.attachments
@@ -420,6 +422,32 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     await updateUserMaxAgents(targetUserId, maxAgents);
     console.log(`🔧 Admin ${user.email} set max_agents=${maxAgents ?? "default"} for user ${targetUserId}`);
+
+    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+  }
+
+  // ============ ADMIN: Update user rate limit ============
+
+  if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/rate-limit") && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", "").replace("/rate-limit", ""));
+    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+    if (targetUserResult.length === 0) return htmlResponse("<h1>User not found</h1>", 404);
+
+    const targetUserId = targetUserResult[0].id as number;
+    const formData = await req.formData();
+    const rawValue = (formData.get("rate_limit_per_hour") as string || "").trim();
+    const rateLimitPerHour = rawValue === "" ? null : parseInt(rawValue, 10);
+
+    if (rateLimitPerHour !== null && (isNaN(rateLimitPerHour) || rateLimitPerHour < 0 || rateLimitPerHour > 10000)) {
+      return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+    }
+
+    await updateUserRateLimit(targetUserId, rateLimitPerHour);
+    console.log(`⚙️ Admin ${user.email} set rate limit for ${targetEmail} to ${rateLimitPerHour ?? "default"}/hour`);
 
     return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
   }

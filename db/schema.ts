@@ -187,6 +187,9 @@ async function migrateSchema() {
   try {
     await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
   } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER`;
+  } catch { /* column may already exist */ }
 
   // Per-user agent limit override (NULL = use system default)
   try {
@@ -291,6 +294,7 @@ export interface UserV2 {
   status: "pending_verification" | "verified";
   is_admin: boolean;
   max_agents: number | null;
+  rate_limit_per_hour: number | null;
   volume_slug: string | null;
   volume_id: string | null;
   volume_region: string;
@@ -308,6 +312,7 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
     max_agents: row.max_agents != null ? Number(row.max_agents) : null,
+    rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -361,6 +366,16 @@ export async function getUserByEmailV2(email: string): Promise<UserV2 | undefine
   const result = await sql`SELECT * FROM users WHERE email = ${email.toLowerCase()}`;
   if (result.length === 0) return undefined;
   return rowToUser(result[0]);
+}
+
+/**
+ * Update a user's per-hour email rate limit. Pass null to reset to default.
+ */
+export async function updateUserRateLimit(userId: number, rateLimitPerHour: number | null) {
+  await sql`
+    UPDATE users SET rate_limit_per_hour = ${rateLimitPerHour}, updated_at = NOW()
+    WHERE id = ${userId}
+  `;
 }
 
 export async function updateUserVolume(
@@ -889,6 +904,127 @@ export async function updateAgentVolume(
         volume_region = ${region}, updated_at = NOW()
     WHERE id = ${agentId}
   `;
+}
+
+// ============ RATE LIMITING & CLEANUP ============
+
+/** Default email rate limit per hour if no per-user override is set. */
+const DEFAULT_RATE_LIMIT_PER_HOUR = 50;
+
+/**
+ * Check if a verified user has exceeded the email rate limit.
+ * Uses per-user rate_limit_per_hour if set, otherwise defaults to 50.
+ *
+ * Note: This is a non-atomic check (read-then-act), so concurrent webhook
+ * deliveries could both pass the check. This is acceptable because:
+ * 1. Email dedup prevents duplicate webhook processing of the same email
+ * 2. The limit is a soft guardrail, not a hard security boundary
+ * 3. Sandbox execution is serialized per-agent (reuses same sandbox)
+ */
+export async function checkEmailRateLimit(
+  userId: number,
+  userRateLimit?: number | null,
+): Promise<{ allowed: boolean; count: number; limit: number }> {
+  const limit = userRateLimit ?? DEFAULT_RATE_LIMIT_PER_HOUR;
+  const [row] = await sql`
+    SELECT COUNT(*)::int AS count
+    FROM sandbox_executions
+    WHERE user_id = ${userId}
+      AND trigger_type = 'email'
+      AND created_at > NOW() - INTERVAL '60 minutes'
+  `;
+  const count = row.count as number;
+  return { allowed: count < limit, count, limit };
+}
+
+/**
+ * Atomically check and create a verification token if cooldown has passed.
+ * Cooldown: 1 per 10 minutes. Uses INSERT ... SELECT to avoid TOCTOU races.
+ * Returns the token string if created, or null if rate limited.
+ */
+export async function tryCreateVerificationToken(userId: number): Promise<string | null> {
+  const arr = new Uint8Array(32);
+  crypto.getRandomValues(arr);
+  const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+  // Atomic: only insert if no token was created in the last 10 minutes
+  const result = await sql`
+    INSERT INTO email_verification_tokens (user_id, token, expires_at)
+    SELECT ${userId}, ${token}, ${expiresAt}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM email_verification_tokens
+      WHERE user_id = ${userId}
+        AND created_at > NOW() - INTERVAL '10 minutes'
+    )
+    RETURNING token
+  `;
+
+  if (result.length === 0) return null;
+  return result[0].token as string;
+}
+
+/**
+ * Count pending emails for a user (used to cap at 5 per unverified user).
+ */
+export async function countPendingEmails(userId: number): Promise<number> {
+  const [row] = await sql`
+    SELECT COUNT(*)::int AS count FROM pending_emails WHERE user_id = ${userId}
+  `;
+  return row.count as number;
+}
+
+/**
+ * Clean up stale email data:
+ * 1. Delete pending_emails older than 7 days
+ * 2. Delete expired email verification tokens (must come before user deletion due to FK)
+ * 3. Delete unverified users with no pending emails older than 7 days
+ */
+export async function cleanupStaleEmailData(): Promise<{
+  pendingEmailsDeleted: number;
+  staleUsersDeleted: number;
+  expiredTokensDeleted: number;
+}> {
+  // 1. Delete stale pending emails
+  const [{ count: pendingEmailsDeleted }] = await sql`
+    WITH deleted AS (
+      DELETE FROM pending_emails
+      WHERE created_at < NOW() - INTERVAL '7 days'
+      RETURNING 1
+    ) SELECT COUNT(*)::int AS count FROM deleted
+  `;
+
+  // 2. Delete expired email verification tokens (before users, due to FK constraint)
+  const [{ count: expiredTokensDeleted }] = await sql`
+    WITH deleted AS (
+      DELETE FROM email_verification_tokens
+      WHERE expires_at < NOW() AND used_at IS NULL
+      RETURNING 1
+    ) SELECT COUNT(*)::int AS count FROM deleted
+  `;
+
+  // 3. Delete stale unverified users with no remaining pending emails or tokens
+  const [{ count: staleUsersDeleted }] = await sql`
+    WITH deleted AS (
+      DELETE FROM users
+      WHERE status = 'pending_verification'
+        AND created_at < NOW() - INTERVAL '7 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM pending_emails pe WHERE pe.user_id = users.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM email_verification_tokens evt
+          WHERE evt.user_id = users.id AND evt.used_at IS NULL
+        )
+      RETURNING 1
+    ) SELECT COUNT(*)::int AS count FROM deleted
+  `;
+
+  return {
+    pendingEmailsDeleted: pendingEmailsDeleted as number,
+    staleUsersDeleted: staleUsersDeleted as number,
+    expiredTokensDeleted: expiredTokensDeleted as number,
+  };
 }
 
 export async function updateAgentSandboxId(

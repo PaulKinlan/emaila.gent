@@ -10,7 +10,7 @@
 
 import { Sandbox } from "jsr:@deno/sandbox";
 import sql from "./db/client.ts";
-import { initDatabase, updateAgentSandboxId } from "./db/schema.ts";
+import { initDatabase, updateAgentSandboxId, cleanupStaleEmailData } from "./db/schema.ts";
 
 /** Error messages that indicate the sandbox is definitively gone (not a transient failure). */
 const DEFINITIVE_GONE_PATTERNS = [
@@ -115,6 +115,20 @@ export async function monitorSandboxes() {
     for (const exec of timedOutExecutions) {
       console.log(`   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, trigger=${exec.trigger_type}, started=${exec.created_at}`);
     }
+  }
+
+  // 4. Clean up stale email data (pending emails, unverified users, expired tokens)
+  try {
+    const cleanup = await cleanupStaleEmailData();
+    if (cleanup.pendingEmailsDeleted > 0 || cleanup.staleUsersDeleted > 0 || cleanup.expiredTokensDeleted > 0) {
+      console.log(
+        `🧹 Email cleanup: ${cleanup.pendingEmailsDeleted} stale pending emails, ` +
+        `${cleanup.staleUsersDeleted} stale unverified users, ` +
+        `${cleanup.expiredTokensDeleted} expired verification tokens`
+      );
+    }
+  } catch (err) {
+    console.error("⚠️ Email cleanup error:", err);
   }
 
   console.log(

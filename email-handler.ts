@@ -17,15 +17,18 @@ import {
   getUserAgents,
   addScheduledTask,
   storePendingEmail,
-  createEmailVerificationToken,
+  tryCreateVerificationToken,
   getPendingEmails,
   deletePendingEmails,
   claimEmailProcessing,
+  checkEmailRateLimit,
+  countPendingEmails,
   extractEmail,
   type UserV2,
   type AgentV2,
 } from "./db/schema.ts";
 import { sendEmail, type InboundEmail } from "./lib/email.ts";
+import { isBlockedSender, isAutomatedEmail } from "./lib/email-filter.ts";
 import {
   executeSandboxTask,
   type ScheduleRequest,
@@ -146,8 +149,7 @@ function serializeAttachments(email: InboundEmail): string | undefined {
 
 // ============ VERIFICATION EMAIL ============
 
-async function sendVerificationEmail(user: UserV2, isFirstEmail: boolean) {
-  const token = await createEmailVerificationToken(user.id);
+async function sendVerificationEmail(user: UserV2, token: string, isFirstEmail: boolean) {
   const verifyUrl = `${BASE_URL}/verify-email?token=${token}`;
 
   if (isFirstEmail) {
@@ -311,6 +313,20 @@ export async function handleInboundEmail(email: InboundEmail) {
     return;
   }
 
+  // Layer 1: Block known automated/no-reply senders
+  const senderCheck = isBlockedSender(email.from);
+  if (senderCheck.blocked) {
+    console.log(`🚫 Blocked sender: ${email.from} (${senderCheck.reason})`);
+    return;
+  }
+
+  // Layer 2: Detect automated emails via header heuristics
+  const headerCheck = isAutomatedEmail(email.headers);
+  if (headerCheck.automated) {
+    console.log(`🚫 Automated email blocked from ${email.from} (${headerCheck.reason})`);
+    return;
+  }
+
   // Deduplication
   const fingerprint = emailFingerprint(email);
   const shouldProcess = await claimEmailProcessing(fingerprint);
@@ -334,19 +350,33 @@ export async function handleInboundEmail(email: InboundEmail) {
   if (user.status === "pending_verification") {
     console.log(`🔒 User is unverified — storing email and sending ${isNew ? "welcome" : "reminder"} verification email`);
 
-    const body = email.text || email.html || "(empty email)";
-    const attachmentsJson = serializeAttachments(email);
+    // Cap pending emails at 5 per unverified user to prevent DB bloat
+    const pendingCount = await countPendingEmails(user.id);
+    if (pendingCount < 5) {
+      const body = email.text || email.html || "(empty email)";
+      const attachmentsJson = serializeAttachments(email);
 
-    await storePendingEmail({
-      userId: user.id,
-      subject: email.subject,
-      body,
-      attachmentsJson,
-      agentAddress,
-    });
+      await storePendingEmail({
+        userId: user.id,
+        subject: email.subject,
+        body,
+        attachmentsJson,
+        agentAddress,
+      });
+    } else {
+      console.log(`🚫 Pending email cap reached for ${user.email} (${pendingCount} stored), not storing`);
+    }
+
+    // Atomically create verification token with 10-min cooldown — always attempt
+    // even when pending cap is reached, so users can still get verification links
+    const token = await tryCreateVerificationToken(user.id);
+    if (!token) {
+      console.log(`🚦 Verification email rate limited for ${user.email} (sent one recently)`);
+      return;
+    }
 
     try {
-      await sendVerificationEmail(user, isNew);
+      await sendVerificationEmail(user, token, isNew);
       console.log(`📤 Verification email sent to ${user.email}`);
     } catch (err) {
       console.error("Failed to send verification email:", err);
@@ -384,6 +414,30 @@ export async function handleInboundEmail(email: InboundEmail) {
 
 async function processVerifiedEmail(user: UserV2, agent: AgentV2, email: InboundEmail) {
   const subject = email.subject || "Your message";
+
+  // Rate limit: per-user limit (default 50/hour)
+  const rateLimit = await checkEmailRateLimit(user.id, user.rate_limit_per_hour);
+  if (!rateLimit.allowed) {
+    console.log(`🚦 Rate limit exceeded for ${user.email} (${rateLimit.count} emails in last hour)`);
+    try {
+      await sendEmail({
+        from: agentFromAddress(agent.agent_name, agent.agent_address),
+        to: user.email,
+        subject: `Re: ${subject}`,
+        replyTo: agent.agent_address,
+        text: "I've received your message but I'm at capacity right now. Please try again in a bit.",
+        html: `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
+  <p>I've received your message but I'm at capacity right now. Please try again in a bit.</p>
+</body></html>`,
+      });
+    } catch (err) {
+      console.error("Failed to send rate limit notification:", err);
+    }
+    return;
+  }
+
   const taskDescription = buildTaskDescription(email);
 
   console.log(`🚀 Launching sandbox for agent ${agent.agent_name} (${agent.agent_address})...`);

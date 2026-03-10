@@ -91,6 +91,7 @@ export interface InboundEmail {
   text: string | null;
   html: string | null;
   attachments: InboundAttachment[];
+  headers?: Record<string, string>[];
 }
 
 export interface InboundAttachment {

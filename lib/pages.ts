@@ -816,6 +816,17 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
             <span class="text-muted text-sm">${targetUser.max_agents != null ? `Custom (system default: ${MAX_AGENTS_PER_USER})` : `Using system default (${MAX_AGENTS_PER_USER})`}</span>
           </form>
         </td></tr>
+        <tr><td class="text-muted">Rate limit</td><td>
+          <form method="POST" action="/admin/user/${encodeURIComponent(email)}/rate-limit" style="display:flex;align-items:center;gap:8px;margin:0;">
+            <input type="number" name="rate_limit_per_hour" min="0" max="10000"
+              placeholder="50 (default)"
+              value="${targetUser.rate_limit_per_hour != null ? String(targetUser.rate_limit_per_hour) : ""}"
+              style="width:120px;padding:4px 8px;border:1px solid #ccc;border-radius:4px;font-size:0.9em;">
+            <span class="text-muted text-sm">/ hour</span>
+            <button type="submit" style="padding:4px 12px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Save</button>
+          </form>
+          <div class="text-sm text-muted" style="margin-top:4px;">Leave empty for default (50/hour)</div>
+        </td></tr>
       </table>
     </div>
     <div class="card"><div class="card-header"><h2>Agents (${agents.length})</h2></div>${agentsHtml}</div>
