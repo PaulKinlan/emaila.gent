@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 export async function initDatabase() {
   // Bootstrap the version tracking table (this one CREATE is unavoidable).
@@ -188,6 +188,11 @@ async function migrateSchema() {
     await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
   } catch { /* column may already exist */ }
 
+  // Per-user agent limit override (NULL = use system default)
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_agents INTEGER`;
+  } catch { /* column may already exist */ }
+
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
   if (agent_count === 0) {
@@ -285,6 +290,7 @@ export interface UserV2 {
   name: string | null;
   status: "pending_verification" | "verified";
   is_admin: boolean;
+  max_agents: number | null;
   volume_slug: string | null;
   volume_id: string | null;
   volume_region: string;
@@ -301,6 +307,7 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     name: (row.name as string) || null,
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
+    max_agents: row.max_agents != null ? Number(row.max_agents) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -377,6 +384,23 @@ export async function updateUserSandboxId(
   await sql`
     UPDATE users SET sandbox_id = ${sandboxId}, updated_at = NOW() WHERE id = ${userId}
   `;
+}
+
+export async function updateUserMaxAgents(
+  userId: number,
+  maxAgents: number | null,
+) {
+  await sql`
+    UPDATE users SET max_agents = ${maxAgents}, updated_at = NOW() WHERE id = ${userId}
+  `;
+}
+
+/**
+ * Get the effective agent limit for a user.
+ * Returns the per-user override if set, otherwise the system default.
+ */
+export function getEffectiveMaxAgents(user: { max_agents: number | null }): number {
+  return user.max_agents ?? MAX_AGENTS_PER_USER;
 }
 
 // ============ PENDING EMAIL QUERIES ============
@@ -754,9 +778,11 @@ export const MAX_AGENTS_PER_USER = 5;
 
 /** Thrown when a user tries to create more agents than allowed. */
 export class AgentLimitError extends Error {
+  public readonly limit: number;
   constructor(userId: number, limit: number) {
     super(`User ${userId} has reached the maximum of ${limit} agents`);
     this.name = "AgentLimitError";
+    this.limit = limit;
   }
 }
 
@@ -780,12 +806,14 @@ export async function getOrCreateAgent(
   }
 
   // New agent — enforce per-user limit before creating
+  const [userRow] = await sql`SELECT max_agents FROM users WHERE id = ${userId}`;
+  const effectiveLimit = getEffectiveMaxAgents({ max_agents: userRow?.max_agents ?? null });
   const [countRow] = await sql`
     SELECT COUNT(*)::int AS agent_count FROM agents WHERE user_id = ${userId}
   `;
-  if (countRow.agent_count >= MAX_AGENTS_PER_USER) {
-    console.log(`🚫 User ${userId} hit agent limit (${countRow.agent_count}/${MAX_AGENTS_PER_USER}), rejecting ${addr}`);
-    throw new AgentLimitError(userId, MAX_AGENTS_PER_USER);
+  if (countRow.agent_count >= effectiveLimit) {
+    console.log(`🚫 User ${userId} hit agent limit (${countRow.agent_count}/${effectiveLimit}), rejecting ${addr}`);
+    throw new AgentLimitError(userId, effectiveLimit);
   }
 
   const agentName = deriveAgentName(addr);

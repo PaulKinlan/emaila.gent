@@ -14,7 +14,6 @@ import {
   getOrCreateUserV2,
   getOrCreateAgent,
   AgentLimitError,
-  MAX_AGENTS_PER_USER,
   getUserAgents,
   addScheduledTask,
   storePendingEmail,
@@ -368,7 +367,7 @@ export async function handleInboundEmail(email: InboundEmail) {
       await sendEmail({
         to: user.email,
         subject: `Re: ${email.subject || "Your message"}`,
-        text: `Hi! You've reached the maximum of ${MAX_AGENTS_PER_USER} email agents.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead. Each agent has its own memory, tasks, and personality — so they're ready to help!\n\nIf you need to free up a slot, visit your dashboard to manage your agents.`,
+        text: `Hi! You've reached the maximum of ${err.limit} email agents.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead. Each agent has its own memory, tasks, and personality — so they're ready to help!\n\nIf you need to free up a slot, visit your dashboard to manage your agents.`,
         replyTo: "agent@emaila.gent",
       });
       return;
@@ -487,7 +486,7 @@ export async function processPendingEmailsForUser(user: UserV2) {
         await sendEmail({
           to: user.email,
           subject: `Re: ${subject}`,
-          text: `Hi! You've reached the maximum of ${MAX_AGENTS_PER_USER} email agents, so I couldn't create an agent at ${agentAddress}.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead.`,
+          text: `Hi! You've reached the maximum of ${err.limit} email agents, so I couldn't create an agent at ${agentAddress}.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead.`,
           replyTo: "agent@emaila.gent",
         });
         continue;
