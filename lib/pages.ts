@@ -702,7 +702,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
       const execs = (row.execution_count as number) || 0;
       const avgCost = execs > 0 ? cost / execs : 0;
       return `<tr>
-        <td><a href="/admin/user/${encodeURIComponent(row.email as string)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(row.email as string)}</a></td>
+        <td class="truncate" title="${escapeHtml(row.email as string)}"><a href="/admin/user/${encodeURIComponent(row.email as string)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(row.email as string)}</a></td>
         <td>${escapeHtml((row.name as string) || "—")}</td>
         <td class="mono">${execs}</td>
         <td class="mono">${cost.toFixed(4)}</td>
@@ -720,7 +720,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     const adminBadge = admin ? ` <span class="badge badge-running">admin</span>` : "";
     const createdAt = String(u.created_at || "");
     return `<tr>
-      <td><a href="/admin/user/${encodeURIComponent(u.email as string)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(u.email as string)}</a></td>
+      <td class="truncate" title="${escapeHtml(u.email as string)}"><a href="/admin/user/${encodeURIComponent(u.email as string)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(u.email as string)}</a></td>
       <td>${escapeHtml((u.name as string) || "—")}</td>
       <td>${statusBadgeHtml}${adminBadge}</td>
       <td>${volume}</td>
@@ -742,7 +742,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
       const liveIcon = isRunning ? ` <span class="live-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);animation:pulse 1.5s infinite;"></span>` : "";
       const errorMsg = e.error_message ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 60))}</div>` : "";
       return `<tr>
-        <td class="text-sm"><a href="/admin/user/${encodeURIComponent(userEmail)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(userEmail)}</a></td>
+        <td class="text-sm truncate" title="${escapeHtml(userEmail)}"><a href="/admin/user/${encodeURIComponent(userEmail)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(userEmail)}</a></td>
         <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}</td>
         <td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td>
         <td class="mono">${turns}</td>
