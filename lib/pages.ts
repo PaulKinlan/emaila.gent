@@ -81,7 +81,7 @@ const SHARED_CSS = `
     th { text-align: left; padding: 8px 12px; border-bottom: 2px solid var(--border); color: var(--muted); font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.03em; }
     td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
     tr:last-child td { border-bottom: none; }
-    .truncate { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .truncate { display: block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mono { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.85em; }
     .text-muted { color: var(--muted); }
     .text-sm { font-size: 0.85em; }
@@ -702,7 +702,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
       const execs = (row.execution_count as number) || 0;
       const avgCost = execs > 0 ? cost / execs : 0;
       return `<tr>
-        <td><a href="/admin/user/${encodeURIComponent(row.email as string)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(row.email as string)}</a></td>
+        <td><span class="truncate"><a href="/admin/user/${encodeURIComponent(row.email as string)}" style="color: var(--primary); text-decoration: none;" title="${escapeHtml(row.email as string)}" aria-label="${escapeHtml(row.email as string)}">${escapeHtml(row.email as string)}</a></span></td>
         <td>${escapeHtml((row.name as string) || "—")}</td>
         <td class="mono">${execs}</td>
         <td class="mono">${cost.toFixed(4)}</td>
@@ -720,7 +720,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     const adminBadge = admin ? ` <span class="badge badge-running">admin</span>` : "";
     const createdAt = String(u.created_at || "");
     return `<tr>
-      <td><a href="/admin/user/${encodeURIComponent(u.email as string)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(u.email as string)}</a></td>
+      <td><span class="truncate"><a href="/admin/user/${encodeURIComponent(u.email as string)}" style="color: var(--primary); text-decoration: none;" title="${escapeHtml(u.email as string)}" aria-label="${escapeHtml(u.email as string)}">${escapeHtml(u.email as string)}</a></span></td>
       <td>${escapeHtml((u.name as string) || "—")}</td>
       <td>${statusBadgeHtml}${adminBadge}</td>
       <td>${volume}</td>
@@ -742,7 +742,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
       const liveIcon = isRunning ? ` <span class="live-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);animation:pulse 1.5s infinite;"></span>` : "";
       const errorMsg = e.error_message ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 60))}</div>` : "";
       return `<tr>
-        <td class="text-sm"><a href="/admin/user/${encodeURIComponent(userEmail)}" style="color: var(--primary); text-decoration: none;">${escapeHtml(userEmail)}</a></td>
+        <td class="text-sm"><span class="truncate"><a href="/admin/user/${encodeURIComponent(userEmail)}" style="color: var(--primary); text-decoration: none;" title="${escapeHtml(userEmail)}" aria-label="${escapeHtml(userEmail)}">${escapeHtml(userEmail)}</a></span></td>
         <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}</td>
         <td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td>
         <td class="mono">${turns}</td>
