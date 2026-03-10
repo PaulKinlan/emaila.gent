@@ -108,7 +108,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
   const url = new URL(req.url);
   const baseUrl = `${url.protocol}//${url.host}`;
 
-  // Auth cleanup moved to hourly cron — see cleanup-expired-auth below.
+  // Auth cleanup moved to hourly cron — see cleanup-expired-auth cron registration above.
 
   // ============ HEALTH CHECK ============
 
@@ -186,7 +186,9 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
   if (url.pathname === "/") {
     const user = await getSessionUser(req);
-    const cacheHeaders = user ? {} : { "Cache-Control": "public, max-age=300" };
+    const cacheHeaders = user
+      ? { "Cache-Control": "private, no-store" }
+      : { "Cache-Control": "public, max-age=300", "Vary": "Cookie" };
     return htmlResponse(homePage(user), 200, cacheHeaders);
   }
 

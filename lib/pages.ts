@@ -221,9 +221,10 @@ export function streamingHtmlResponse(
         const content = await contentFn();
         controller.enqueue(encoder.encode(content));
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const requestId = crypto.randomUUID();
+        console.error(`❌ Streaming HTML error (requestId=${requestId}):`, err);
         controller.enqueue(encoder.encode(
-          `<div class="card"><p>Something went wrong loading this page: ${escapeHtml(msg)}</p></div>`
+          `<div class="card"><p>Something went wrong loading this page. Please try again later. If the problem persists, mention this code: <code>${escapeHtml(requestId)}</code></p></div>`
         ));
       }
       // Phase 3: close the page

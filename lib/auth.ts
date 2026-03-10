@@ -140,9 +140,38 @@ export async function verifyMagicToken(
   return { sessionToken, user };
 }
 
-/** In-memory session cache (per-isolate, resets on recycle). */
-const sessionCache = new Map<string, { user: UserV2; cachedAt: number }>();
+/**
+ * In-memory session cache (per-isolate, resets on recycle).
+ * Stores session expiry so expired/revoked sessions aren't served from cache.
+ * Capped at MAX_CACHE_SIZE to prevent unbounded memory growth.
+ */
+interface CachedSession {
+  user: UserV2;
+  cachedAt: number;
+  expiresAt: number; // session expiry from DB (ms since epoch)
+}
+const sessionCache = new Map<string, CachedSession>();
 const SESSION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const MAX_CACHE_SIZE = 500;
+
+/** Prune expired and stale entries when cache exceeds size limit. */
+function pruneSessionCache() {
+  const now = Date.now();
+  for (const [key, entry] of sessionCache) {
+    if (now > entry.expiresAt || (now - entry.cachedAt) >= SESSION_CACHE_TTL_MS) {
+      sessionCache.delete(key);
+    }
+  }
+  // If still over limit after pruning, drop oldest entries
+  if (sessionCache.size > MAX_CACHE_SIZE) {
+    const entries = [...sessionCache.entries()]
+      .sort((a, b) => a[1].cachedAt - b[1].cachedAt);
+    const toRemove = entries.slice(0, sessionCache.size - MAX_CACHE_SIZE);
+    for (const [key] of toRemove) {
+      sessionCache.delete(key);
+    }
+  }
+}
 
 /** Get the authenticated user from a request's session cookie. */
 export async function getSessionUser(req: Request): Promise<UserV2 | null> {
@@ -151,15 +180,23 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
   if (!match) return null;
 
   const token = match[1];
+  const now = Date.now();
 
-  // Check cache first
+  // Check cache — validate both TTL and session expiry
   const cached = sessionCache.get(token);
-  if (cached && (Date.now() - cached.cachedAt) < SESSION_CACHE_TTL_MS) {
-    return cached.user;
+  if (cached) {
+    if (now > cached.expiresAt) {
+      // Session has expired — evict and reject
+      sessionCache.delete(token);
+      return null;
+    }
+    if ((now - cached.cachedAt) < SESSION_CACHE_TTL_MS) {
+      return cached.user;
+    }
   }
 
   const result = await sql`
-    SELECT u.* FROM sessions s
+    SELECT u.*, s.expires_at AS session_expires_at FROM sessions s
     JOIN users u ON s.user_id = u.id
     WHERE s.token = ${token} AND s.expires_at > NOW()
   `;
@@ -185,7 +222,16 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
     updated_at: String(row.updated_at),
   };
 
-  sessionCache.set(token, { user, cachedAt: Date.now() });
+  // Enforce cache size limit before inserting
+  if (sessionCache.size >= MAX_CACHE_SIZE) {
+    pruneSessionCache();
+  }
+
+  sessionCache.set(token, {
+    user,
+    cachedAt: now,
+    expiresAt: new Date(String(row.session_expires_at)).getTime(),
+  });
   return user;
 }
 
