@@ -191,6 +191,11 @@ async function migrateSchema() {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER`;
   } catch { /* column may already exist */ }
 
+  // Per-user agent limit override (NULL = use system default)
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_agents INTEGER`;
+  } catch { /* column may already exist */ }
+
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
   if (agent_count === 0) {
@@ -288,6 +293,7 @@ export interface UserV2 {
   name: string | null;
   status: "pending_verification" | "verified";
   is_admin: boolean;
+  max_agents: number | null;
   rate_limit_per_hour: number | null;
   volume_slug: string | null;
   volume_id: string | null;
@@ -305,6 +311,7 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     name: (row.name as string) || null,
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
+    max_agents: row.max_agents != null ? Number(row.max_agents) : null,
     rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
@@ -392,6 +399,23 @@ export async function updateUserSandboxId(
   await sql`
     UPDATE users SET sandbox_id = ${sandboxId}, updated_at = NOW() WHERE id = ${userId}
   `;
+}
+
+export async function updateUserMaxAgents(
+  userId: number,
+  maxAgents: number | null,
+) {
+  await sql`
+    UPDATE users SET max_agents = ${maxAgents}, updated_at = NOW() WHERE id = ${userId}
+  `;
+}
+
+/**
+ * Get the effective agent limit for a user.
+ * Returns the per-user override if set, otherwise the system default.
+ */
+export function getEffectiveMaxAgents(user: { max_agents: number | null }): number {
+  return user.max_agents ?? MAX_AGENTS_PER_USER;
 }
 
 // ============ PENDING EMAIL QUERIES ============
@@ -764,39 +788,91 @@ export function deriveAgentName(agentAddress: string): string {
     .join(" ");
 }
 
+/** Maximum number of agents (email aliases) a single user can create. */
+export const MAX_AGENTS_PER_USER = 5;
+
+/** Thrown when a user tries to create more agents than allowed. */
+export class AgentLimitError extends Error {
+  public readonly limit: number;
+  constructor(userId: number, limit: number) {
+    super(`User ${userId} has reached the maximum of ${limit} agents`);
+    this.name = "AgentLimitError";
+    this.limit = limit;
+  }
+}
+
 /**
  * Get or create an agent for a user. Creates on first contact with a new @emaila.gent address.
+ * Throws AgentLimitError if the user already has too many agents and the
+ * requested address doesn't match an existing one.
+ * The default agent (agent@emaila.gent) is always exempt from the limit.
  */
 export async function getOrCreateAgent(
   userId: number,
   agentAddress: string,
 ): Promise<{ agent: AgentV2; isNew: boolean }> {
   const addr = agentAddress.toLowerCase();
-  const agentName = deriveAgentName(addr);
-  const isDefault = addr === "agent@emaila.gent";
 
-  // Atomic INSERT with ON CONFLICT to avoid race conditions on (user_id, agent_address)
-  const insertResult = await sql`
-    INSERT INTO agents (user_id, agent_address, agent_name, is_default)
-    VALUES (${userId}, ${addr}, ${agentName}, ${isDefault})
-    ON CONFLICT (user_id, agent_address) DO NOTHING
-    RETURNING *
-  `;
-
-  if (insertResult.length > 0) {
-    console.log(`🤖 Created new agent "${agentName}" (${addr}) for user ${userId}`);
-    return { agent: rowToAgent(insertResult[0]), isNew: true };
-  }
-
-  // Row already existed — fetch it
+  // Fast path: check if this agent already exists (no limit check needed)
   const existing = await sql`
     SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
   `;
-  if (existing.length === 0) {
-    throw new Error(`Agent record for user_id=${userId}, agent_address=${addr} not found after conflict`);
+  if (existing.length > 0) {
+    return { agent: rowToAgent(existing[0]), isNew: false };
   }
 
-  return { agent: rowToAgent(existing[0]), isNew: false };
+  const agentName = deriveAgentName(addr);
+  const isDefault = addr === "agent@emaila.gent";
+
+  // Use advisory lock to serialize agent creation per user, preventing
+  // concurrent requests from both passing the count check and exceeding the limit.
+  const result = await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(${userId})`;
+
+    // Re-check existence inside the lock (another request may have just created it)
+    const existsNow = await tx`
+      SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
+    `;
+    if (existsNow.length > 0) {
+      return { agent: rowToAgent(existsNow[0]), isNew: false };
+    }
+
+    // Default agent is always allowed — skip limit check
+    if (!isDefault) {
+      const [userRow] = await tx`SELECT max_agents FROM users WHERE id = ${userId}`;
+      const effectiveLimit = getEffectiveMaxAgents({ max_agents: userRow?.max_agents ?? null });
+      const [countRow] = await tx`
+        SELECT COUNT(*)::int AS agent_count FROM agents WHERE user_id = ${userId}
+      `;
+      if (countRow.agent_count >= effectiveLimit) {
+        console.log(`🚫 User ${userId} hit agent limit (${countRow.agent_count}/${effectiveLimit}), rejecting ${addr}`);
+        throw new AgentLimitError(userId, effectiveLimit);
+      }
+    }
+
+    const insertResult = await tx`
+      INSERT INTO agents (user_id, agent_address, agent_name, is_default)
+      VALUES (${userId}, ${addr}, ${agentName}, ${isDefault})
+      ON CONFLICT (user_id, agent_address) DO NOTHING
+      RETURNING *
+    `;
+
+    if (insertResult.length > 0) {
+      console.log(`🤖 Created new agent "${agentName}" (${addr}) for user ${userId}`);
+      return { agent: rowToAgent(insertResult[0]), isNew: true };
+    }
+
+    // ON CONFLICT hit inside the lock — fetch the existing row
+    const raced = await tx`
+      SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
+    `;
+    if (raced.length === 0) {
+      throw new Error(`Agent record for user_id=${userId}, agent_address=${addr} not found after conflict`);
+    }
+    return { agent: rowToAgent(raced[0]), isNew: false };
+  });
+
+  return result;
 }
 
 export async function getAgentById(agentId: number): Promise<AgentV2 | undefined> {

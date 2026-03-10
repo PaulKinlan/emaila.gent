@@ -11,6 +11,7 @@
  *   GET  /dashboard           — Authenticated user dashboard
  *   GET  /admin               — Admin dashboard
  *   GET  /admin/user/:email   — Admin user detail
+ *   POST /admin/update-max-agents — Update user agent limit
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream
@@ -34,6 +35,8 @@ import {
   getSandboxExecution,
   getSandboxExecutionAdmin,
   deleteScheduledTask,
+  updateUserMaxAgents,
+  MAX_AGENTS_PER_USER,
   updateUserRateLimit,
 } from "./db/schema.ts";
 import {
@@ -395,6 +398,34 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     );
   }
 
+  // ============ ADMIN: UPDATE USER MAX AGENTS ============
+
+  if (url.pathname === "/admin/update-max-agents" && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const formData = await req.formData();
+    const targetUserId = parseInt(formData.get("user_id") as string, 10);
+    const maxAgentsRaw = (formData.get("max_agents") as string || "").trim();
+    const targetEmail = formData.get("user_email") as string || "";
+
+    if (isNaN(targetUserId)) {
+      return htmlResponse("<h1>400 Bad Request</h1>", 400);
+    }
+
+    // Empty string = reset to system default (NULL)
+    const maxAgents = maxAgentsRaw === "" ? null : parseInt(maxAgentsRaw, 10);
+    if (maxAgents !== null && (isNaN(maxAgents) || maxAgents < 1 || maxAgents > 100)) {
+      return htmlResponse("<h1>400 — max_agents must be between 1 and 100 (or blank for default)</h1>", 400);
+    }
+
+    await updateUserMaxAgents(targetUserId, maxAgents);
+    console.log(`🔧 Admin ${user.email} set max_agents=${maxAgents ?? "default"} for user ${targetUserId}`);
+
+    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+  }
+
   // ============ ADMIN: Update user rate limit ============
 
   if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/rate-limit") && req.method === "POST") {
@@ -417,6 +448,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     await updateUserRateLimit(targetUserId, rateLimitPerHour);
     console.log(`⚙️ Admin ${user.email} set rate limit for ${targetEmail} to ${rateLimitPerHour ?? "default"}/hour`);
+
     return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
   }
 

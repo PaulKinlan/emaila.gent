@@ -13,6 +13,8 @@ import {
   initDatabase,
   getOrCreateUserV2,
   getOrCreateAgent,
+  AgentLimitError,
+  getUserAgents,
   addScheduledTask,
   storePendingEmail,
   tryCreateVerificationToken,
@@ -384,7 +386,28 @@ export async function handleInboundEmail(email: InboundEmail) {
   }
 
   // 3. User is verified — resolve/create agent and process
-  const { agent } = await getOrCreateAgent(user.id, agentAddress);
+  let agent: AgentV2;
+  try {
+    ({ agent } = await getOrCreateAgent(user.id, agentAddress));
+  } catch (err) {
+    if (err instanceof AgentLimitError) {
+      console.log(`🚫 Agent limit reached for user ${user.email}, sending rejection email`);
+      try {
+        const existingAgents = await getUserAgents(user.id);
+        const agentList = existingAgents.map((a) => `  • ${a.agent_name} (${a.agent_address})`).join("\n");
+        await sendEmail({
+          to: user.email,
+          subject: `Re: ${email.subject || "Your message"}`,
+          text: `Hi! You've reached the maximum of ${err.limit} email agents.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead. Each agent has its own memory, tasks, and personality — so they're ready to help!\n\nIf you need to free up a slot, visit your dashboard to manage your agents.`,
+          replyTo: AGENT_EMAIL,
+        });
+      } catch (notifyErr) {
+        console.error("Failed to send agent limit rejection email:", notifyErr);
+      }
+      return;
+    }
+    throw err;
+  }
   console.log(`🤖 Agent: ${agent.agent_name} (id: ${agent.id}, address: ${agent.agent_address})`);
   await processVerifiedEmail(user, agent, email);
 }
@@ -510,7 +533,28 @@ export async function processPendingEmailsForUser(user: UserV2) {
     const agentAddress = pending.agent_address || AGENT_EMAIL;
 
     // Resolve/create the agent for this pending email
-    const { agent } = await getOrCreateAgent(user.id, agentAddress);
+    let agent: AgentV2;
+    try {
+      ({ agent } = await getOrCreateAgent(user.id, agentAddress));
+    } catch (err) {
+      if (err instanceof AgentLimitError) {
+        console.log(`🚫 Agent limit reached while replaying pending email to ${agentAddress} for user ${user.email}, skipping`);
+        try {
+          const existingAgents = await getUserAgents(user.id);
+          const agentList = existingAgents.map((a) => `  • ${a.agent_name} (${a.agent_address})`).join("\n");
+          await sendEmail({
+            to: user.email,
+            subject: `Re: ${subject}`,
+            text: `Hi! You've reached the maximum of ${err.limit} email agents, so I couldn't create an agent at ${agentAddress}.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead.`,
+            replyTo: AGENT_EMAIL,
+          });
+        } catch (notifyErr) {
+          console.error("Failed to send agent limit notification email:", notifyErr);
+        }
+        continue;
+      }
+      throw err;
+    }
 
     let taskDescription = `## Email from: ${user.email}\n`;
     taskDescription += `**Subject**: ${subject}\n\n`;

@@ -5,7 +5,7 @@
  * Email: agent@emaila.gent
  */
 
-import type { UserV2, AgentV2 } from "../db/schema.ts";
+import { MAX_AGENTS_PER_USER, type UserV2, type AgentV2 } from "../db/schema.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 
@@ -805,6 +805,17 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
         <tr><td class="text-muted">Name</td><td>${escapeHtml(name)}</td></tr>
         <tr><td class="text-muted">Status</td><td>${statusBadgeHtml}${adminBadge}</td></tr>
         <tr><td class="text-muted">Member since</td><td>${createdAt ? new Date(createdAt).toLocaleDateString() : "—"}</td></tr>
+        <tr><td class="text-muted">Agent limit</td><td>
+          <form method="POST" action="/admin/update-max-agents" style="display:flex;align-items:center;gap:8px;margin:0;">
+            <input type="hidden" name="user_id" value="${targetUser.id}">
+            <input type="hidden" name="user_email" value="${escapeHtml(email)}">
+            <input type="number" name="max_agents" min="1" max="100" placeholder="${MAX_AGENTS_PER_USER} (default)"
+              value="${targetUser.max_agents != null ? targetUser.max_agents : ""}"
+              style="width:120px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font-size:0.9em;">
+            <button type="submit" style="padding:4px 12px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Save</button>
+            <span class="text-muted text-sm">${targetUser.max_agents != null ? `Custom (system default: ${MAX_AGENTS_PER_USER})` : `Using system default (${MAX_AGENTS_PER_USER})`}</span>
+          </form>
+        </td></tr>
         <tr><td class="text-muted">Rate limit</td><td>
           <form method="POST" action="/admin/user/${encodeURIComponent(email)}/rate-limit" style="display:flex;align-items:center;gap:8px;margin:0;">
             <input type="number" name="rate_limit_per_hour" min="0" max="10000"
