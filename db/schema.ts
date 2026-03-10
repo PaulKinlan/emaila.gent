@@ -13,7 +13,12 @@ import sql from "./client.ts";
 // Current schema version — bump this when adding new migrations.
 const SCHEMA_VERSION = 2;
 
+// Module-level flag: skip DB checks after first successful init (per-isolate).
+// Resets naturally when Deno Deploy recycles the isolate.
+let dbInitialized = false;
+
 export async function initDatabase() {
+  if (dbInitialized) return;
   // Bootstrap the version tracking table (this one CREATE is unavoidable).
   await sql`
     CREATE TABLE IF NOT EXISTS schema_version (
@@ -27,6 +32,7 @@ export async function initDatabase() {
   const currentVersion = row?.current_version as number | null;
 
   if (currentVersion !== null && currentVersion >= SCHEMA_VERSION) {
+    dbInitialized = true;
     return;
   }
 
@@ -37,6 +43,7 @@ export async function initDatabase() {
     const [recheck] = await sql`SELECT MAX(version) AS current_version FROM schema_version`;
     const recheckedVersion = recheck?.current_version as number | null;
     if (recheckedVersion !== null && recheckedVersion >= SCHEMA_VERSION) {
+      dbInitialized = true;
       return;
     }
 
@@ -50,6 +57,7 @@ export async function initDatabase() {
     `;
 
     console.log("💾 Database schema initialized (PostgreSQL) — version", SCHEMA_VERSION);
+    dbInitialized = true;
   } finally {
     await sql`SELECT pg_advisory_unlock(8675309)`;
   }

@@ -9,32 +9,8 @@ import type { UserV2, AgentV2 } from "../db/schema.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 
-function baseLayout(title: string, content: string, user?: UserV2 | null): string {
-  const adminLink = user?.is_admin ? `<a href="/admin">Admin</a>` : "";
-  const nav = user
-    ? `<nav>
-        <a href="/" class="logo">Email Agent</a>
-        <div class="nav-right">
-          <span class="nav-user">${escapeHtml(user.email)}</span>
-          <a href="/dashboard">Dashboard</a>
-          ${adminLink}
-          <a href="/auth/logout">Sign out</a>
-        </div>
-      </nav>`
-    : `<nav>
-        <a href="/" class="logo">Email Agent</a>
-        <div class="nav-right">
-          <a href="/login">Sign in</a>
-        </div>
-      </nav>`;
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(title)} — emaila.gent</title>
-  <style>
+// Shared CSS — extracted to avoid duplication between baseLayout and streaming.
+const SHARED_CSS = `
     :root {
       --bg: #fafafa; --fg: #1a1a1a; --muted: #666; --border: #e5e5e5;
       --primary: #2563eb; --primary-hover: #1d4ed8;
@@ -175,14 +151,92 @@ function baseLayout(title: string, content: string, user?: UserV2 | null): strin
       .hero h1 { font-size: 1.8em; }
       table { font-size: 0.82em; }
       td, th { padding: 6px 8px; }
-    }
+    }`;
+
+function buildNav(user?: UserV2 | null): string {
+  const adminLink = user?.is_admin ? `<a href="/admin">Admin</a>` : "";
+  return user
+    ? `<nav>
+        <a href="/" class="logo">Email Agent</a>
+        <div class="nav-right">
+          <span class="nav-user">${escapeHtml(user.email)}</span>
+          <a href="/dashboard">Dashboard</a>
+          ${adminLink}
+          <a href="/auth/logout">Sign out</a>
+        </div>
+      </nav>`
+    : `<nav>
+        <a href="/" class="logo">Email Agent</a>
+        <div class="nav-right">
+          <a href="/login">Sign in</a>
+        </div>
+      </nav>`;
+}
+
+/** Returns everything from <!DOCTYPE> through opening <main> — flushed immediately for streaming. */
+export function baseLayoutHead(title: string, user?: UserV2 | null): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(title)} — emaila.gent</title>
+  <style>${SHARED_CSS}
   </style>
 </head>
 <body>
-  ${nav}
-  <main>${content}</main>
+  ${buildNav(user)}
+  <main>`;
+}
+
+/** Closing tags for streamed pages. */
+export function baseLayoutFoot(): string {
+  return `</main>
 </body>
 </html>`;
+}
+
+/** Original buffered layout — used for simple/static pages that don't benefit from streaming. */
+function baseLayout(title: string, content: string, user?: UserV2 | null): string {
+  return `${baseLayoutHead(title, user)}${content}${baseLayoutFoot()}`;
+}
+
+/**
+ * Streaming HTML response — sends the page shell (head, CSS, nav) immediately,
+ * then streams the data-dependent content once it's ready.
+ * This lets the browser start rendering the layout while DB queries are still running.
+ */
+export function streamingHtmlResponse(
+  title: string,
+  user: UserV2 | null,
+  contentFn: () => Promise<string>,
+): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      // Phase 1: flush the shell immediately (head, CSS, nav, <main>)
+      controller.enqueue(encoder.encode(baseLayoutHead(title, user)));
+      try {
+        // Phase 2: await data and flush content
+        const content = await contentFn();
+        controller.enqueue(encoder.encode(content));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        controller.enqueue(encoder.encode(
+          `<div class="card"><p>Something went wrong loading this page: ${escapeHtml(msg)}</p></div>`
+        ));
+      }
+      // Phase 3: close the page
+      controller.enqueue(encoder.encode(baseLayoutFoot()));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "private, no-cache",
+    },
+  });
 }
 
 function escapeHtml(s: string): string {
@@ -401,7 +455,8 @@ interface DashboardData {
   totalCost: number;
 }
 
-export function dashboardPage(data: DashboardData): string {
+/** Dashboard content only — for use with streamingHtmlResponse. */
+export function dashboardContent(data: DashboardData): string {
   const { user, agents, executions, scheduledTasks, totalExecutions, totalCost } = data;
 
   const pendingTasks = scheduledTasks.filter((t) => t.status === "pending").length;
@@ -531,9 +586,7 @@ export function dashboardPage(data: DashboardData): string {
     </div>`;
   }
 
-  return baseLayout(
-    "Dashboard",
-    `
+  return `
     <h1>Dashboard</h1>
     <p class="subtitle">Welcome back${user.name ? `, ${escapeHtml(user.name)}` : ""}.</p>
     ${stats}
@@ -605,9 +658,11 @@ export function dashboardPage(data: DashboardData): string {
       }
     }
     </script>
-  `,
-    user,
-  );
+  `;
+}
+
+export function dashboardPage(data: DashboardData): string {
+  return baseLayout("Dashboard", dashboardContent(data), data.user);
 }
 
 // ============ ADMIN DASHBOARD ============
@@ -624,8 +679,9 @@ interface AdminDashboardData {
   pendingTasks: number;
 }
 
-export function adminDashboardPage(data: AdminDashboardData): string {
-  const { currentUser, allUsers, recentExecutions, totalUsers, totalExecutions, totalCost, costPerUser, pendingVerifications, pendingTasks } = data;
+/** Admin dashboard content only — for use with streamingHtmlResponse. */
+export function adminDashboardContent(data: AdminDashboardData): string {
+  const { allUsers, recentExecutions, totalUsers, totalExecutions, totalCost, costPerUser, pendingVerifications, pendingTasks } = data;
 
   const stats = `
     <div class="stat-grid">
@@ -697,7 +753,7 @@ export function adminDashboardPage(data: AdminDashboardData): string {
     executionsHtml = `<div style="overflow-x: auto;"><table><thead><tr><th>User</th><th>Trigger</th><th>Status</th><th>Turns</th><th>Duration</th><th>Cost</th><th>When</th></tr></thead><tbody>${execRows}</tbody></table></div>`;
   }
 
-  return baseLayout("Admin", `
+  return `
     <h1>Admin Dashboard</h1>
     <p class="subtitle">System-wide overview across all users.</p>
     ${stats}
@@ -706,7 +762,11 @@ export function adminDashboardPage(data: AdminDashboardData): string {
       <div style="overflow-x: auto;"><table><thead><tr><th>Email</th><th>Name</th><th>Status</th><th>Volume</th><th>Joined</th></tr></thead><tbody>${userRows}</tbody></table></div>
     </div>
     <div class="card"><div class="card-header"><h2>Recent Executions (all users)</h2></div>${executionsHtml}</div>
-  `, currentUser);
+  `;
+}
+
+export function adminDashboardPage(data: AdminDashboardData): string {
+  return baseLayout("Admin", adminDashboardContent(data), data.currentUser);
 }
 
 // ============ ADMIN USER DETAIL ============
@@ -722,21 +782,18 @@ interface AdminUserDetailData {
   pendingEmails: number;
 }
 
-export function adminUserDetailPage(data: AdminUserDetailData): string {
-  const { currentUser, targetUser, agents, executions, scheduledTasks, totalExecutions, totalCost, pendingEmails } = data;
+/** Admin user detail content only — for use with streamingHtmlResponse. */
+export function adminUserDetailContent(data: AdminUserDetailData): string {
+  const { targetUser, agents, executions, scheduledTasks, totalExecutions, totalCost, pendingEmails } = data;
 
   const email = targetUser.email as string;
   const name = (targetUser.name as string) || "—";
   const status = targetUser.status as string;
   const isAdmin = targetUser.is_admin === true;
-  const volumeSlug = targetUser.volume_slug as string | null;
   const createdAt = String(targetUser.created_at || "");
 
   const statusBadgeHtml = status === "verified" ? `<span class="badge badge-success">verified</span>` : `<span class="badge badge-pending">pending</span>`;
   const adminBadge = isAdmin ? ` <span class="badge badge-running">admin</span>` : "";
-  const volumeInfo = volumeSlug
-    ? `<span class="badge badge-success">Active</span> <span class="mono text-sm">${escapeHtml(volumeSlug)}</span>`
-    : `<span class="badge badge-pending">Not provisioned</span>`;
 
   const stats = `
     <div class="stat-grid">
@@ -794,8 +851,8 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
     agentsHtml = `<div style="overflow-x: auto;"><table><thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th></tr></thead><tbody>${agentRows}</tbody></table></div>`;
   }
 
-  return baseLayout(`User: ${email}`, `
-    <p><a href="/admin" style="color: var(--primary); text-decoration: none;">← Back to Admin</a></p>
+  return `
+    <p><a href="/admin" style="color: var(--primary); text-decoration: none;">&larr; Back to Admin</a></p>
     <h1>${escapeHtml(name !== "—" ? name : email)}</h1>
     <p class="subtitle">${escapeHtml(email)}</p>
     ${stats}
@@ -810,7 +867,11 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
     <div class="card"><div class="card-header"><h2>Agents (${agents.length})</h2></div>${agentsHtml}</div>
     <div class="card"><div class="card-header"><h2>Executions</h2></div>${executionsHtml}</div>
     <div class="card"><div class="card-header"><h2>Scheduled Tasks</h2></div>${tasksHtml}</div>
-  `, currentUser);
+  `;
+}
+
+export function adminUserDetailPage(data: AdminUserDetailData): string {
+  return baseLayout(`User: ${(data.targetUser.email as string)}`, adminUserDetailContent(data), data.currentUser);
 }
 
 // ============ EXECUTION DETAIL PAGE ============

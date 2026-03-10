@@ -140,6 +140,10 @@ export async function verifyMagicToken(
   return { sessionToken, user };
 }
 
+/** In-memory session cache (per-isolate, resets on recycle). */
+const sessionCache = new Map<string, { user: UserV2; cachedAt: number }>();
+const SESSION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
 /** Get the authenticated user from a request's session cookie. */
 export async function getSessionUser(req: Request): Promise<UserV2 | null> {
   const cookieHeader = req.headers.get("cookie") || "";
@@ -148,16 +152,25 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
 
   const token = match[1];
 
+  // Check cache first
+  const cached = sessionCache.get(token);
+  if (cached && (Date.now() - cached.cachedAt) < SESSION_CACHE_TTL_MS) {
+    return cached.user;
+  }
+
   const result = await sql`
     SELECT u.* FROM sessions s
     JOIN users u ON s.user_id = u.id
     WHERE s.token = ${token} AND s.expires_at > NOW()
   `;
 
-  if (result.length === 0) return null;
+  if (result.length === 0) {
+    sessionCache.delete(token);
+    return null;
+  }
 
   const row = result[0];
-  return {
+  const user: UserV2 = {
     id: row.id as number,
     email: row.email as string,
     name: (row.name as string) || null,
@@ -171,6 +184,9 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
+
+  sessionCache.set(token, { user, cachedAt: Date.now() });
+  return user;
 }
 
 /** Create a session for a user and return the session token. */

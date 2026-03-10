@@ -49,13 +49,14 @@ import {
   loginPage,
   magicLinkSentPage,
   authErrorPage,
-  dashboardPage,
-  adminDashboardPage,
-  adminUserDetailPage,
+  dashboardContent,
+  adminDashboardContent,
+  adminUserDetailContent,
   executionDetailPage,
   jsonResponse,
   htmlResponse,
   redirect,
+  streamingHtmlResponse,
 } from "./lib/pages.ts";
 import {
   isExecutionRunning,
@@ -89,6 +90,16 @@ Deno.cron("monitor-sandboxes", "*/5 * * * *", async () => {
   }
 });
 
+// ============ CRON: Cleanup expired auth tokens ============
+
+Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
+  try {
+    await cleanupExpiredAuth();
+  } catch (err) {
+    console.error("❌ Auth cleanup error:", err);
+  }
+});
+
 // ============ HTTP SERVER ============
 
 Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
@@ -97,8 +108,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
   const url = new URL(req.url);
   const baseUrl = `${url.protocol}//${url.host}`;
 
-  // Opportunistic cleanup (non-blocking)
-  cleanupExpiredAuth().catch(() => {});
+  // Auth cleanup moved to hourly cron — see cleanup-expired-auth below.
 
   // ============ HEALTH CHECK ============
 
@@ -176,11 +186,12 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
   if (url.pathname === "/") {
     const user = await getSessionUser(req);
-    return htmlResponse(homePage(user));
+    const cacheHeaders = user ? {} : { "Cache-Control": "public, max-age=300" };
+    return htmlResponse(homePage(user), 200, cacheHeaders);
   }
 
   if (url.pathname === "/login") {
-    return htmlResponse(loginPage());
+    return htmlResponse(loginPage(), 200, { "Cache-Control": "public, max-age=300" });
   }
 
   if (url.pathname === "/auth/send-link" && req.method === "POST") {
@@ -269,30 +280,29 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const user = await getSessionUser(req);
     if (!user) return redirect("/login");
 
-    const [executions, scheduledTasks, totalExecResult, totalCostResult, agents] =
-      await Promise.all([
-        sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
-            LEFT JOIN agents a ON se.agent_id = a.id
-            WHERE se.user_id = ${user.id} ORDER BY se.created_at DESC LIMIT 50`,
-        sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
-            LEFT JOIN agents a ON st.agent_id = a.id
-            WHERE st.user_id = ${user.id}
-            ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
-        sql`SELECT COUNT(*) as count FROM sandbox_executions WHERE user_id = ${user.id}`,
-        sql`SELECT COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${user.id}`,
-        getUserAgents(user.id),
-      ]);
+    return streamingHtmlResponse("Dashboard", user, async () => {
+      const [executions, scheduledTasks, statsResult, agents] =
+        await Promise.all([
+          sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
+              LEFT JOIN agents a ON se.agent_id = a.id
+              WHERE se.user_id = ${user.id} ORDER BY se.created_at DESC LIMIT 50`,
+          sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
+              LEFT JOIN agents a ON st.agent_id = a.id
+              WHERE st.user_id = ${user.id}
+              ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
+          sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${user.id}`,
+          getUserAgents(user.id),
+        ]);
 
-    return htmlResponse(
-      dashboardPage({
+      return dashboardContent({
         user,
         agents,
         executions: executions as unknown as Record<string, unknown>[],
         scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
-        totalExecutions: Number(totalExecResult[0].count),
-        totalCost: Number(totalCostResult[0].total),
-      }),
-    );
+        totalExecutions: Number(statsResult[0].count),
+        totalCost: Number(statsResult[0].total),
+      });
+    });
   }
 
   // ============ DELETE SCHEDULED TASK ============
@@ -317,36 +327,35 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     if (!user) return redirect("/login");
     if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
-    const [allUsers, totalUsersResult, totalExecsResult, totalCostResult, costPerUser, pendingVerifResult, pendingTasksResult, recentExecutions] =
-      await Promise.all([
-        sql`SELECT * FROM users ORDER BY created_at DESC`,
-        sql`SELECT COUNT(*) as count FROM users`,
-        sql`SELECT COUNT(*) as count FROM sandbox_executions`,
-        sql`SELECT COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions`,
-        sql`SELECT u.email, u.name, COUNT(se.id) as execution_count, COALESCE(SUM(se.cost_usd), 0) as total_cost
-            FROM users u LEFT JOIN sandbox_executions se ON se.user_id = u.id
-            GROUP BY u.id, u.email, u.name ORDER BY total_cost DESC`,
-        sql`SELECT COUNT(*) as count FROM users WHERE status = 'pending_verification'`,
-        sql`SELECT COUNT(*) as count FROM scheduled_tasks WHERE status = 'pending'`,
-        sql`SELECT se.*, u.email as user_email, a.agent_name, a.agent_address FROM sandbox_executions se
-            JOIN users u ON se.user_id = u.id
-            LEFT JOIN agents a ON se.agent_id = a.id
-            ORDER BY se.created_at DESC LIMIT 100`,
-      ]);
+    return streamingHtmlResponse("Admin", user, async () => {
+      const [allUsers, totalUsersResult, execStatsResult, costPerUser, pendingVerifResult, pendingTasksResult, recentExecutions] =
+        await Promise.all([
+          sql`SELECT * FROM users ORDER BY created_at DESC`,
+          sql`SELECT COUNT(*) as count FROM users`,
+          sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions`,
+          sql`SELECT u.email, u.name, COUNT(se.id) as execution_count, COALESCE(SUM(se.cost_usd), 0) as total_cost
+              FROM users u LEFT JOIN sandbox_executions se ON se.user_id = u.id
+              GROUP BY u.id, u.email, u.name ORDER BY total_cost DESC`,
+          sql`SELECT COUNT(*) as count FROM users WHERE status = 'pending_verification'`,
+          sql`SELECT COUNT(*) as count FROM scheduled_tasks WHERE status = 'pending'`,
+          sql`SELECT se.*, u.email as user_email, a.agent_name, a.agent_address FROM sandbox_executions se
+              JOIN users u ON se.user_id = u.id
+              LEFT JOIN agents a ON se.agent_id = a.id
+              ORDER BY se.created_at DESC LIMIT 100`,
+        ]);
 
-    return htmlResponse(
-      adminDashboardPage({
+      return adminDashboardContent({
         currentUser: user,
         allUsers: allUsers as unknown as Record<string, unknown>[],
         recentExecutions: recentExecutions as unknown as Record<string, unknown>[],
         totalUsers: Number(totalUsersResult[0].count),
-        totalExecutions: Number(totalExecsResult[0].count),
-        totalCost: Number(totalCostResult[0].total),
+        totalExecutions: Number(execStatsResult[0].count),
+        totalCost: Number(execStatsResult[0].total),
         costPerUser: costPerUser as unknown as Record<string, unknown>[],
         pendingVerifications: Number(pendingVerifResult[0].count),
         pendingTasks: Number(pendingTasksResult[0].count),
-      }),
-    );
+      });
+    });
   }
 
   if (url.pathname.startsWith("/admin/user/")) {
@@ -364,33 +373,32 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const targetUser = targetUserResult[0] as unknown as Record<string, unknown>;
     const targetUserId = targetUser.id as number;
 
-    const [executions, scheduledTasks, totalExecResult, totalCostResult, pendingEmailResult, agents] =
-      await Promise.all([
-        sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
-            LEFT JOIN agents a ON se.agent_id = a.id
-            WHERE se.user_id = ${targetUserId} ORDER BY se.created_at DESC LIMIT 50`,
-        sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
-            LEFT JOIN agents a ON st.agent_id = a.id
-            WHERE st.user_id = ${targetUserId}
-            ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
-        sql`SELECT COUNT(*) as count FROM sandbox_executions WHERE user_id = ${targetUserId}`,
-        sql`SELECT COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${targetUserId}`,
-        sql`SELECT COUNT(*) as count FROM pending_emails WHERE user_id = ${targetUserId}`,
-        getUserAgents(targetUserId),
-      ]);
+    return streamingHtmlResponse(`User: ${targetEmail}`, user, async () => {
+      const [executions, scheduledTasks, statsResult, pendingEmailResult, agents] =
+        await Promise.all([
+          sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
+              LEFT JOIN agents a ON se.agent_id = a.id
+              WHERE se.user_id = ${targetUserId} ORDER BY se.created_at DESC LIMIT 50`,
+          sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
+              LEFT JOIN agents a ON st.agent_id = a.id
+              WHERE st.user_id = ${targetUserId}
+              ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
+          sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${targetUserId}`,
+          sql`SELECT COUNT(*) as count FROM pending_emails WHERE user_id = ${targetUserId}`,
+          getUserAgents(targetUserId),
+        ]);
 
-    return htmlResponse(
-      adminUserDetailPage({
+      return adminUserDetailContent({
         currentUser: user,
         targetUser,
         agents,
         executions: executions as unknown as Record<string, unknown>[],
         scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
-        totalExecutions: Number(totalExecResult[0].count),
-        totalCost: Number(totalCostResult[0].total),
+        totalExecutions: Number(statsResult[0].count),
+        totalCost: Number(statsResult[0].total),
         pendingEmails: Number(pendingEmailResult[0].count),
-      }),
-    );
+      });
+    });
   }
 
   // ============ EXECUTION DETAIL (user) ============
