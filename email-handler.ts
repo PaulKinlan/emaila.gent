@@ -15,12 +15,11 @@ import {
   getOrCreateAgent,
   addScheduledTask,
   storePendingEmail,
-  createEmailVerificationToken,
+  tryCreateVerificationToken,
   getPendingEmails,
   deletePendingEmails,
   claimEmailProcessing,
   checkEmailRateLimit,
-  checkVerificationRateLimit,
   countPendingEmails,
   extractEmail,
   type UserV2,
@@ -148,8 +147,7 @@ function serializeAttachments(email: InboundEmail): string | undefined {
 
 // ============ VERIFICATION EMAIL ============
 
-async function sendVerificationEmail(user: UserV2, isFirstEmail: boolean) {
-  const token = await createEmailVerificationToken(user.id);
+async function sendVerificationEmail(user: UserV2, token: string, isFirstEmail: boolean) {
   const verifyUrl = `${BASE_URL}/verify-email?token=${token}`;
 
   if (isFirstEmail) {
@@ -352,31 +350,31 @@ export async function handleInboundEmail(email: InboundEmail) {
 
     // Cap pending emails at 5 per unverified user to prevent DB bloat
     const pendingCount = await countPendingEmails(user.id);
-    if (pendingCount >= 5) {
-      console.log(`🚫 Pending email cap reached for ${user.email} (${pendingCount} stored), skipping`);
-      return;
+    if (pendingCount < 5) {
+      const body = email.text || email.html || "(empty email)";
+      const attachmentsJson = serializeAttachments(email);
+
+      await storePendingEmail({
+        userId: user.id,
+        subject: email.subject,
+        body,
+        attachmentsJson,
+        agentAddress,
+      });
+    } else {
+      console.log(`🚫 Pending email cap reached for ${user.email} (${pendingCount} stored), not storing`);
     }
 
-    const body = email.text || email.html || "(empty email)";
-    const attachmentsJson = serializeAttachments(email);
-
-    await storePendingEmail({
-      userId: user.id,
-      subject: email.subject,
-      body,
-      attachmentsJson,
-      agentAddress,
-    });
-
-    // Rate limit verification emails (1 per 10 min per user)
-    const canSendVerification = await checkVerificationRateLimit(user.id);
-    if (!canSendVerification) {
+    // Atomically create verification token with 10-min cooldown — always attempt
+    // even when pending cap is reached, so users can still get verification links
+    const token = await tryCreateVerificationToken(user.id);
+    if (!token) {
       console.log(`🚦 Verification email rate limited for ${user.email} (sent one recently)`);
       return;
     }
 
     try {
-      await sendVerificationEmail(user, isNew);
+      await sendVerificationEmail(user, token, isNew);
       console.log(`📤 Verification email sent to ${user.email}`);
     } catch (err) {
       console.error("Failed to send verification email:", err);

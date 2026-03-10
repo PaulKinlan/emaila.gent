@@ -82,9 +82,11 @@ export function isBlockedSender(fromAddress: string): { blocked: boolean; reason
     }
   }
 
-  // Check domain blocklist
-  if (BLOCKED_DOMAINS.has(domain)) {
-    return { blocked: true, reason: `blocked domain: ${domain}` };
+  // Check domain blocklist (exact match or subdomain of a blocked domain)
+  for (const blockedDomain of BLOCKED_DOMAINS) {
+    if (domain === blockedDomain || domain.endsWith(`.${blockedDomain}`)) {
+      return { blocked: true, reason: `blocked domain: ${domain}` };
+    }
   }
 
   return { blocked: false, reason: "" };

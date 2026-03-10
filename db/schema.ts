@@ -838,6 +838,12 @@ const DEFAULT_RATE_LIMIT_PER_HOUR = 50;
 /**
  * Check if a verified user has exceeded the email rate limit.
  * Uses per-user rate_limit_per_hour if set, otherwise defaults to 50.
+ *
+ * Note: This is a non-atomic check (read-then-act), so concurrent webhook
+ * deliveries could both pass the check. This is acceptable because:
+ * 1. Email dedup prevents duplicate webhook processing of the same email
+ * 2. The limit is a soft guardrail, not a hard security boundary
+ * 3. Sandbox execution is serialized per-agent (reuses same sandbox)
  */
 export async function checkEmailRateLimit(
   userId: number,
@@ -856,17 +862,30 @@ export async function checkEmailRateLimit(
 }
 
 /**
- * Check if a verification email was recently sent to this user.
- * Cooldown: 1 per 10 minutes.
+ * Atomically check and create a verification token if cooldown has passed.
+ * Cooldown: 1 per 10 minutes. Uses INSERT ... SELECT to avoid TOCTOU races.
+ * Returns the token string if created, or null if rate limited.
  */
-export async function checkVerificationRateLimit(userId: number): Promise<boolean> {
-  const [row] = await sql`
-    SELECT COUNT(*)::int AS count
-    FROM email_verification_tokens
-    WHERE user_id = ${userId}
-      AND created_at > NOW() - INTERVAL '10 minutes'
+export async function tryCreateVerificationToken(userId: number): Promise<string | null> {
+  const arr = new Uint8Array(32);
+  crypto.getRandomValues(arr);
+  const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+  // Atomic: only insert if no token was created in the last 10 minutes
+  const result = await sql`
+    INSERT INTO email_verification_tokens (user_id, token, expires_at)
+    SELECT ${userId}, ${token}, ${expiresAt}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM email_verification_tokens
+      WHERE user_id = ${userId}
+        AND created_at > NOW() - INTERVAL '10 minutes'
+    )
+    RETURNING token
   `;
-  return (row.count as number) === 0;
+
+  if (result.length === 0) return null;
+  return result[0].token as string;
 }
 
 /**
@@ -882,8 +901,8 @@ export async function countPendingEmails(userId: number): Promise<number> {
 /**
  * Clean up stale email data:
  * 1. Delete pending_emails older than 7 days
- * 2. Delete unverified users with no pending emails older than 7 days
- * 3. Delete expired email verification tokens
+ * 2. Delete expired email verification tokens (must come before user deletion due to FK)
+ * 3. Delete unverified users with no pending emails older than 7 days
  */
 export async function cleanupStaleEmailData(): Promise<{
   pendingEmailsDeleted: number;
@@ -891,32 +910,44 @@ export async function cleanupStaleEmailData(): Promise<{
   expiredTokensDeleted: number;
 }> {
   // 1. Delete stale pending emails
-  const deletedPending = await sql`
-    DELETE FROM pending_emails
-    WHERE created_at < NOW() - INTERVAL '7 days'
-    RETURNING id
+  const [{ count: pendingEmailsDeleted }] = await sql`
+    WITH deleted AS (
+      DELETE FROM pending_emails
+      WHERE created_at < NOW() - INTERVAL '7 days'
+      RETURNING 1
+    ) SELECT COUNT(*)::int AS count FROM deleted
   `;
 
-  // 2. Delete stale unverified users with no remaining pending emails
-  const deletedUsers = await sql`
-    DELETE FROM users
-    WHERE status = 'pending_verification'
-      AND created_at < NOW() - INTERVAL '7 days'
-      AND id NOT IN (SELECT DISTINCT user_id FROM pending_emails)
-    RETURNING id, email
+  // 2. Delete expired email verification tokens (before users, due to FK constraint)
+  const [{ count: expiredTokensDeleted }] = await sql`
+    WITH deleted AS (
+      DELETE FROM email_verification_tokens
+      WHERE expires_at < NOW() AND used_at IS NULL
+      RETURNING 1
+    ) SELECT COUNT(*)::int AS count FROM deleted
   `;
 
-  // 3. Delete expired email verification tokens
-  const deletedTokens = await sql`
-    DELETE FROM email_verification_tokens
-    WHERE expires_at < NOW() AND used_at IS NULL
-    RETURNING id
+  // 3. Delete stale unverified users with no remaining pending emails or tokens
+  const [{ count: staleUsersDeleted }] = await sql`
+    WITH deleted AS (
+      DELETE FROM users
+      WHERE status = 'pending_verification'
+        AND created_at < NOW() - INTERVAL '7 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM pending_emails pe WHERE pe.user_id = users.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM email_verification_tokens evt
+          WHERE evt.user_id = users.id AND evt.used_at IS NULL
+        )
+      RETURNING 1
+    ) SELECT COUNT(*)::int AS count FROM deleted
   `;
 
   return {
-    pendingEmailsDeleted: deletedPending.length,
-    staleUsersDeleted: deletedUsers.length,
-    expiredTokensDeleted: deletedTokens.length,
+    pendingEmailsDeleted: pendingEmailsDeleted as number,
+    staleUsersDeleted: staleUsersDeleted as number,
+    expiredTokensDeleted: expiredTokensDeleted as number,
   };
 }
 
