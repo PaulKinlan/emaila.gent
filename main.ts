@@ -158,7 +158,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         let emailToProcess = email;
         if (email.emailId) {
           try {
-            const fullEmail = await retrieveReceivedEmail(email.emailId);
+            const fullEmail = await retrieveReceivedEmail(email.emailId, email.attachments?.length);
             emailToProcess = {
               ...email,
               html: fullEmail.html ?? email.html,

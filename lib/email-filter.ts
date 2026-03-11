@@ -96,13 +96,23 @@ export function isBlockedSender(fromAddress: string): { blocked: boolean; reason
 
 /**
  * Helper to find a header value by name (case-insensitive).
- * Resend returns headers as an array of { name, value } objects.
+ * Handles both Resend API format (plain object) and array of {name, value} objects.
  */
 function findHeader(
-  headers: Record<string, string>[],
+  headers: Record<string, string>[] | Record<string, string>,
   name: string,
 ): string | undefined {
   const lowerName = name.toLowerCase();
+
+  // Plain object format: {"Header-Name": "value", ...} (Resend API format)
+  if (!Array.isArray(headers)) {
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === lowerName) return String(value);
+    }
+    return undefined;
+  }
+
+  // Array format: [{name: "...", value: "..."}, ...]
   for (const h of headers) {
     const headerName = h.name || Object.keys(h)[0];
     const headerValue = h.value || h[headerName];
@@ -118,9 +128,11 @@ function findHeader(
  * Score >= 3 triggers blocking. Returns { automated: true, reason } if blocked.
  */
 export function isAutomatedEmail(
-  headers?: Record<string, string>[],
+  headers?: Record<string, string>[] | Record<string, string>,
 ): { automated: boolean; reason: string } {
-  if (!headers || headers.length === 0) {
+  if (!headers) return { automated: false, reason: "" };
+  if (Array.isArray(headers) && headers.length === 0) return { automated: false, reason: "" };
+  if (!Array.isArray(headers) && typeof headers === "object" && Object.keys(headers).length === 0) {
     return { automated: false, reason: "" };
   }
 
