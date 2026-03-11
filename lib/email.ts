@@ -341,7 +341,8 @@ export async function retrieveReceivedEmail(emailId: string): Promise<{
   // download URLs, fall back to the list-attachments endpoint which provides them.
   let attachmentList = Array.isArray(data.attachments) ? data.attachments : [];
   const needsListFetch = attachmentList.length > 0 &&
-    attachmentList.some((a: Record<string, unknown>) => !a.id && !a.content && !a.download_url);
+    // deno-lint-ignore no-explicit-any
+    attachmentList.some((a: any) => !a.id && !a.content && !a.download_url);
 
   if (needsListFetch) {
     try {

@@ -97,6 +97,11 @@ function buildTaskDescription(email: InboundEmail): string {
     taskDescription += "\n\n## Attachments\n";
 
     for (const file of email.attachments) {
+      if (!file.content) {
+        // No content available (download failed or skipped due to size limit)
+        taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — content unavailable\n`;
+        continue;
+      }
       // Resend inbound attachments come as base64, try to decode text
       try {
         const textContent = atob(file.content);
@@ -106,7 +111,7 @@ function buildTaskDescription(email: InboundEmail): string {
             : textContent;
           taskDescription += `\n### ${file.name} (${file.type})\n\`\`\`\n${truncated}\n\`\`\`\n`;
         } else {
-          taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — binary file attached below\n`;
+          taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — binary file, saved to sandbox\n`;
         }
       } catch {
         taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — could not read content\n`;

@@ -372,23 +372,39 @@ export async function executeSandboxTask(
     // Write inbound attachment files to the sandbox so the agent can read them
     const attachmentPaths: string[] = [];
     if (task.inboundAttachments && task.inboundAttachments.length > 0) {
-      const attachDir = `${USER_HOME}/.mail/inbox/attachments-${taskId}-${taskRand}`;
+      // Use /tmp so attachments don't accumulate on the persistent 1GB volume
+      const attachDir = `/tmp/mail-attachments-${taskId}-${taskRand}`;
       await sandbox.sh`mkdir -p ${attachDir}`;
+      const usedNames = new Set<string>();
       for (const att of task.inboundAttachments) {
         if (!att.content) {
           console.log(`📎 Skipping attachment "${att.name}" (no content)`);
           continue;
         }
-        const filePath = `${attachDir}/${att.name}`;
+        // Sanitize filename: strip path separators to prevent traversal
+        let safeName = att.name.replace(/[/\\]/g, "_").replace(/^\.+/, "_");
+        if (!safeName) safeName = "attachment";
+        // Deduplicate filenames
+        if (usedNames.has(safeName)) {
+          const ext = safeName.includes(".") ? "." + safeName.split(".").pop() : "";
+          const base = ext ? safeName.slice(0, -ext.length) : safeName;
+          let i = 2;
+          while (usedNames.has(`${base}-${i}${ext}`)) i++;
+          safeName = `${base}-${i}${ext}`;
+        }
+        usedNames.add(safeName);
+        const filePath = `${attachDir}/${safeName}`;
+        const tempB64 = `${filePath}.b64`;
         try {
           // Write base64 content to file, then decode it in-place
-          const tempB64 = `${filePath}.b64`;
           await sandbox.fs.writeTextFile(tempB64, att.content);
-          await sandbox.sh`base64 -d ${tempB64} > ${filePath} && rm ${tempB64}`;
+          await sandbox.sh`base64 -d ${tempB64} > ${filePath}`;
           attachmentPaths.push(filePath);
-          console.log(`📎 Wrote attachment "${att.name}" to sandbox (${att.size} bytes)`);
+          console.log(`📎 Wrote attachment "${safeName}" to sandbox (${att.size} bytes)`);
         } catch (err) {
-          console.error(`⚠️ Failed to write attachment "${att.name}":`, err);
+          console.error(`⚠️ Failed to write attachment "${safeName}":`, err);
+        } finally {
+          try { await sandbox.sh`rm -f ${tempB64}`; } catch { /* ignore cleanup errors */ }
         }
       }
     }
