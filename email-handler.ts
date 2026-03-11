@@ -22,6 +22,7 @@ import {
   deletePendingEmails,
   claimEmailProcessing,
   checkEmailRateLimit,
+  checkDailySpendLimit,
   countPendingEmails,
   extractEmail,
   type UserV2,
@@ -434,6 +435,29 @@ async function processVerifiedEmail(user: UserV2, agent: AgentV2, email: Inbound
       });
     } catch (err) {
       console.error("Failed to send rate limit notification:", err);
+    }
+    return;
+  }
+
+  // Daily spend limit check
+  const spendCheck = await checkDailySpendLimit(user.id, user.daily_spend_limit_usd);
+  if (!spendCheck.allowed) {
+    console.log(`💰 Daily spend limit exceeded for ${user.email} ($${spendCheck.spent.toFixed(4)} spent, limit: $${spendCheck.limit})`);
+    try {
+      await sendEmail({
+        from: agentFromAddress(agent.agent_name, agent.agent_address),
+        to: user.email,
+        subject: `Re: ${subject}`,
+        replyTo: agent.agent_address,
+        text: `I've reached the daily spend limit of $${spendCheck.limit.toFixed(2)} (spent $${spendCheck.spent.toFixed(2)} in the last 24 hours). Please try again later.`,
+        html: `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
+  <p>I've reached the daily spend limit of <strong>$${spendCheck.limit.toFixed(2)}</strong> (spent $${spendCheck.spent.toFixed(2)} in the last 24 hours). Please try again later.</p>
+</body></html>`,
+      });
+    } catch (err) {
+      console.error("Failed to send daily spend limit notification:", err);
     }
     return;
   }
