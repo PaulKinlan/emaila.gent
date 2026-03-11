@@ -1,67 +1,78 @@
 # emaila.gent — Development Guide
 
-An email-based personal AI agent built on Deno Deploy with PostgreSQL. Users interact entirely via email — sending messages, tasks, ideas, and memories to `agent@emaila.gent`. The agent processes requests inside per-user Deno Sandboxes with full Linux tooling.
+An email-based personal AI agent built on Deno Deploy with PostgreSQL. Users interact entirely via email — sending messages, tasks, ideas, and memories to `*@emaila.gent` addresses. The agent processes requests inside per-agent Deno Sandboxes with full Linux tooling.
 
 ## Architecture Overview
 
 ```
-┌───────────────────────────────────────────────────────────────┐
-│                   DENO DEPLOY (orchestrator)                   │
-│                                                               │
-│  email-handler.ts (webhook) → receives email via Resend      │
-│       │                                                       │
-│       ├─ Get/create user (PostgreSQL: users table)            │
-│       ├─ Write email to user's sandbox inbox                  │
-│       ├─ Boot sandbox → run agent-loop.mjs                    │
-│       ├─ Read response from sandbox outbox                    │
-│       ├─ Process schedule.json → scheduled_tasks table        │
-│       └─ Send reply email                                     │
-│                                                               │
-│  task-runner.ts (Deno.cron, every 15 min)                     │
-│       │                                                       │
-│       ├─ Query scheduled_tasks WHERE next_run_at <= now       │
-│       ├─ For each due task:                                   │
-│       │    ├─ Write task to user's sandbox inbox              │
-│       │    ├─ Boot sandbox → run agent-loop.mjs               │
-│       │    ├─ Read response, email user                       │
-│       │    └─ Reschedule if recurring                         │
-│       └─ Done                                                 │
-│                                                               │
-│  sandbox-monitor.ts (Deno.cron, every 5 min)                  │
-│       │                                                       │
-│       ├─ List all live sandboxes via API                       │
-│       ├─ Cross-reference with agent sandbox_id records         │
-│       ├─ Clean up stale sandbox references                     │
-│       ├─ Health-check live sandboxes                           │
-│       ├─ Detect orphaned sandboxes                             │
-│       └─ Timeout stuck sandbox_executions (>30 min)            │
-│                                                               │
-│  main.ts (http) → routes, auth, dashboard, admin              │
-└───────────────────┬───────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│                   DENO DEPLOY (orchestrator)                    │
+│                                                                │
+│  email-handler.ts (webhook) → receives email via Resend       │
+│       │                                                        │
+│       ├─ Email filtering (lib/email-filter.ts)                 │
+│       ├─ Deduplication (fingerprint-based)                     │
+│       ├─ Get/create user (PostgreSQL: users table)             │
+│       ├─ Rate limit check (per-user, default 50/hr)            │
+│       ├─ Daily spend limit check (per-user, default $5/day)    │
+│       ├─ Route to agent (get/create from recipient address)    │
+│       ├─ Write email to agent's sandbox inbox                  │
+│       ├─ Boot sandbox → run agent-loop.mjs                     │
+│       ├─ Read response from sandbox outbox                     │
+│       ├─ Process schedule.json → scheduled_tasks table         │
+│       └─ Send reply email (with threading headers)             │
+│                                                                │
+│  task-runner.ts (Deno.cron, every 15 min)                      │
+│       │                                                        │
+│       ├─ Query scheduled_tasks WHERE next_run_at <= now        │
+│       ├─ Atomic claim with FOR UPDATE SKIP LOCKED              │
+│       ├─ Daily spend limit check per user                      │
+│       ├─ For each due task:                                    │
+│       │    ├─ Write task to agent's sandbox inbox              │
+│       │    ├─ Boot sandbox → run agent-loop.mjs                │
+│       │    ├─ Read response, email user                        │
+│       │    └─ Reschedule if recurring                          │
+│       └─ Reset stale running tasks (>30 min)                   │
+│                                                                │
+│  sandbox-monitor.ts (Deno.cron, every 5 min)                   │
+│       │                                                        │
+│       ├─ Health-check all agents with recorded sandbox_id      │
+│       ├─ Clean up stale sandbox references (404, gone, etc.)   │
+│       ├─ Timeout stuck sandbox_executions (>30 min)            │
+│       ├─ Clean up stale email data (>7 days)                   │
+│       └─ Delete expired tokens and old unverified users        │
+│                                                                │
+│  cleanup-expired-auth (Deno.cron, every hour)                  │
+│       └─ Clean up expired magic_tokens and sessions            │
+│                                                                │
+│  main.ts (http) → routes, auth, dashboard, admin, SSH, SSE    │
+└───────────────────┬────────────────────────────────────────────┘
                     │
                     ▼
-┌───────────────────────────────────────────────────────────────┐
-│              DENO SANDBOX (per-user microVM)                   │
-│                                                               │
-│  Runs: node /opt/agent/agent-loop.mjs                         │
+┌────────────────────────────────────────────────────────────────┐
+│              DENO SANDBOX (per-agent microVM)                   │
+│                                                                │
+│  Runs: node /opt/agent/agent-loop.mjs                          │
+│  Model: Claude Sonnet (claude-sonnet-4-6)                      │
+│  Max turns: 30 per execution cycle                             │
 │  Uses: Claude Agent SDK with Bash/Read/Write/Edit/Glob/Grep/  │
-│        WebFetch/WebSearch                                     │
-│  Mounts: user's persistent volume at /home/app/               │
-│                                                               │
-│  /home/app/                                                   │
-│  ├── CLAUDE.md        ← agent instructions (Claude edits it!) │
-│  ├── TODO.md          ← persistent task list                  │
-│  ├── memories/        ← knowledge as markdown files           │
-│  ├── ideas/           ← captured ideas                        │
-│  ├── people/          ← people directory                      │
-│  ├── repos/           ← cloned git repositories               │
-│  ├── workspace/       ← scratch area                          │
-│  ├── .ssh/            ← SSH keys                              │
-│  ├── .mail/                                                   │
-│  │   ├── inbox/       ← tasks arrive here (written by deploy) │
-│  │   └── outbox/      ← responses go here (written by agent)  │
-│  └── .agent-results/  ← cycle metrics (turns, cost, timing)   │
-└───────────────────────────────────────────────────────────────┘
+│        WebFetch/WebSearch                                      │
+│  Mounts: agent's persistent volume at /home/app/               │
+│                                                                │
+│  /home/app/                                                    │
+│  ├── CLAUDE.md        ← agent instructions (Claude edits it!)  │
+│  ├── TODO.md          ← persistent task list                   │
+│  ├── memories/        ← knowledge as markdown files            │
+│  ├── ideas/           ← captured ideas                         │
+│  ├── people/          ← people directory                       │
+│  ├── repos/           ← cloned git repositories                │
+│  ├── workspace/       ← scratch area                           │
+│  ├── .ssh/            ← SSH keys                               │
+│  ├── .mail/                                                    │
+│  │   ├── inbox/       ← tasks arrive here (written by deploy)  │
+│  │   └── outbox/      ← responses go here (written by agent)   │
+│  └── .agent-results/  ← cycle metrics (turns, cost, timing)    │
+└────────────────────────────────────────────────────────────────┘
 ```
 
 ## File Structure
@@ -71,27 +82,28 @@ emaila.gent/
   CLAUDE.md                    — This file. System docs and conventions.
   README.md                    — Project overview
   main.ts                      — HTTP server: routes, auth, dashboard, cron (Deno Deploy entry)
-  email-handler.ts             — Email ingestion → verification or sandbox execution
+  email-handler.ts             — Email ingestion → filtering → verification or sandbox execution
   task-runner.ts               — Scheduled task polling → sandbox execution
-  sandbox-monitor.ts           — Sandbox health monitoring + stale cleanup
+  sandbox-monitor.ts           — Sandbox health monitoring + stale cleanup + data cleanup
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers
+    schema.ts                  — Tables, migrations, query helpers (schema version 4)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
-    pages.ts                   — HTML page templates (home, login, dashboard, admin)
-    sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, result reading
+    email-filter.ts            — Spam/automated email detection (sender blocklist + header heuristics)
+    pages.ts                   — HTML page templates (home, login, dashboard, admin, execution detail)
+    sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, result reading, SSH, live log streaming
     sandbox-agent-loop.ts      — Source code for agent-loop.mjs (runs in sandbox)
-    sandbox-claude-md.ts       — Builds CLAUDE.md for user volumes
+    sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
 ```
 
 ## Key Design Principles
 
 ### 1. The Volume IS the User's Brain
-All user state lives on their persistent sandbox volume as plain files:
+All user state lives on each agent's persistent sandbox volume as plain files:
 - **Memories** → `memories/*.md` (one file per topic, Claude organizes)
 - **Tasks** → `TODO.md` (Claude maintains it directly)
 - **Ideas** → `ideas/*.md` (one per idea)
@@ -104,13 +116,27 @@ No SQL for content storage. Claude manages files naturally because it has Bash/R
 
 ### 2. PostgreSQL = Thin Routing Layer
 PostgreSQL only stores what the orchestrator needs to operate:
-- **users**: email → user mapping + volume reference
-- **pending_emails**: emails from unverified users
-- **scheduled_tasks**: when to wake up the sandbox (task runner polls this)
-- **sandbox_executions**: execution log for debugging and cost tracking
+- **users**: email → user mapping + rate/spend limits + admin controls
+- **agents**: per-user email agents with independent volumes and sandboxes
+- **pending_emails**: emails from unverified users (capped at 5 per user)
+- **scheduled_tasks**: when to wake up a sandbox (task runner polls this, agent-aware)
+- **sandbox_executions**: execution log with live log output, cost tracking, agent association
 - **auth tables**: magic_tokens, email_verification_tokens, sessions
+- **email_dedup**: short-lived deduplication with processing status
+- **schema_version**: migration version tracking
 
-### 3. The Sandbox Agent Does Everything
+### 3. Multi-Agent Architecture
+Each user can have up to 5 agents (configurable via `max_agents` per user). Each agent:
+- Has its own `@emaila.gent` email address (e.g., `research@emaila.gent`)
+- Maintains its own persistent volume (separate memories, files, CLAUDE.md)
+- Has its own sandbox (independent execution environment)
+- Tracks its own scheduled tasks and execution history
+
+The default agent (`agent@emaila.gent`) is always exempt from the agent limit. Agents are created automatically on first email to a new address, with names derived from the local part (e.g., `my-assistant@emaila.gent` → "My Assistant").
+
+Legacy users (pre-multi-agent) are automatically migrated: their existing volume is wrapped in a default agent record in the `agents` table.
+
+### 4. The Sandbox Agent Does Everything
 The agent-loop.mjs inside the sandbox uses the **Claude Agent SDK** with:
 - `Bash` — run any command (git, npm, python, curl, etc.)
 - `Read` — read any file
@@ -124,16 +150,22 @@ The agent-loop.mjs inside the sandbox uses the **Claude Agent SDK** with:
 Claude reads CLAUDE.md on the volume, checks the inbox, decides what to do,
 does it, and writes results to the outbox. The orchestrator just reads the output.
 
-### 4. Inbox/Outbox File Convention
+### 5. Inbox/Outbox File Convention
 Communication between Deno Deploy and the sandbox is via files:
 - **Orchestrator → Sandbox**: writes task files to `.mail/inbox/`
 - **Sandbox → Orchestrator**: writes response files to `.mail/outbox/`
 - **Schedule requests**: agent writes `.mail/outbox/schedule.json`
 - **File attachments**: agent writes `.mail/outbox/response-{id}.files.json`
 
+### 6. Sandbox Warm-Keep Strategy
+Sandboxes are **not killed** after execution — they are disconnected but kept alive for 30 minutes. Subsequent requests reconnect to the existing sandbox via `Sandbox.connect({ id })`, reducing boot latency. The sandbox monitor cleans up stale references.
+
 ## Database
 
 Uses **PostgreSQL** via `postgresjs`. Connection string from `DATABASE_URL` env var.
+
+### Schema Version
+Schema migrations are tracked in the `schema_version` table (current: v4). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
 
 ### Tables
 
@@ -145,15 +177,39 @@ users (
   name TEXT,
   status TEXT DEFAULT 'pending_verification',
   is_admin BOOLEAN DEFAULT FALSE,
+  volume_slug TEXT UNIQUE,        -- legacy (now on agents table)
+  volume_id TEXT,                 -- legacy (now on agents table)
+  volume_region TEXT DEFAULT 'ord',
+  sandbox_snapshot TEXT DEFAULT 'agent-toolchain-v1',
+  sandbox_id TEXT,                -- legacy (now on agents table)
+  max_agents INTEGER,             -- per-user agent limit override (NULL = system default of 5)
+  rate_limit_per_hour INTEGER,    -- per-user rate limit override (NULL = default 50/hr)
+  daily_spend_limit_usd REAL DEFAULT 5.0, -- per-user daily spend limit (NULL = no limit)
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- status: 'pending_verification' | 'verified'
+```
+
+#### agents
+```sql
+agents (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  agent_address TEXT NOT NULL,    -- e.g. 'agent@emaila.gent', 'research@emaila.gent'
+  agent_name TEXT NOT NULL,       -- derived from address, e.g. 'Agent', 'Research'
+  is_default BOOLEAN DEFAULT FALSE,
   volume_slug TEXT UNIQUE,
   volume_id TEXT,
   volume_region TEXT DEFAULT 'ord',
   sandbox_snapshot TEXT DEFAULT 'agent-toolchain-v1',
   sandbox_id TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(user_id, agent_address)
 )
--- status: 'pending_verification' | 'verified'
+-- Each user can have up to MAX_AGENTS_PER_USER (default 5) agents.
+-- The default agent (agent@emaila.gent) is always exempt from the limit.
 ```
 
 #### pending_emails
@@ -164,9 +220,10 @@ pending_emails (
   subject TEXT,
   body TEXT NOT NULL,
   attachments_json TEXT,
+  agent_address TEXT DEFAULT 'agent@emaila.gent',
   created_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Stores emails received before the user has verified.
+-- Stores emails received before the user has verified. Capped at 5 per user.
 ```
 
 #### email_verification_tokens
@@ -179,7 +236,7 @@ email_verification_tokens (
   used_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 )
--- 24-hour expiry. Separate from web login magic_tokens.
+-- 24-hour expiry. 10-minute cooldown between tokens (atomic check via INSERT...SELECT).
 ```
 
 #### magic_tokens (web login)
@@ -217,10 +274,14 @@ scheduled_tasks (
   next_run_at TIMESTAMPTZ NOT NULL,
   schedule_description TEXT,
   is_recurring BOOLEAN DEFAULT FALSE,
-  status TEXT DEFAULT 'active',
+  status TEXT DEFAULT 'pending',
+  agent_id INTEGER REFERENCES agents(id),  -- which agent handles this task
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 )
+-- status: 'pending' | 'running' | 'completed'
+-- Atomic claiming via FOR UPDATE SKIP LOCKED prevents duplicate execution.
+-- Stale running tasks (>30 min) are automatically reset to pending.
 ```
 
 #### sandbox_executions
@@ -228,13 +289,15 @@ scheduled_tasks (
 sandbox_executions (
   id SERIAL PRIMARY KEY,
   user_id INTEGER REFERENCES users(id),
-  trigger_type TEXT NOT NULL,
+  trigger_type TEXT NOT NULL,     -- 'email' | 'scheduled_task' | 'admin'
   trigger_id TEXT,
-  status TEXT DEFAULT 'running',
+  status TEXT DEFAULT 'started',  -- 'started' | 'running' | 'success' | 'failure' | 'timeout'
   turns INTEGER,
   cost_usd REAL,
   elapsed_ms INTEGER,
   error_message TEXT,
+  log_output TEXT,                -- full agent loop stdout, truncated to 1MB
+  agent_id INTEGER REFERENCES agents(id),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   completed_at TIMESTAMPTZ
 )
@@ -244,56 +307,158 @@ sandbox_executions (
 ```sql
 email_dedup (
   fingerprint TEXT PRIMARY KEY,
-  created_at TIMESTAMPTZ DEFAULT NOW()
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  status TEXT DEFAULT 'processing'
 )
--- Short-lived deduplication for email webhook retries.
+-- Short-lived deduplication for email webhook retries. Cleaned up after 1 hour.
+-- Fingerprint: prefers emailId (Resend-stable), falls back to hash of from/subject/body.
 ```
 
-## Sandbox Lifecycle
+#### schema_version
+```sql
+schema_version (
+  version INTEGER PRIMARY KEY,
+  applied_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- Current version: 4. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+```
 
-### Email Flow
+## Email Flow (Detailed)
+
+### Inbound Email Processing
 1. Email arrives via Resend webhook → `POST /webhook/email`
-2. Get/create user from sender email
-3. **If user is `pending_verification`** (new or unverified):
-   a. Store email in `pending_emails` table
-   b. Send verification email with magic link
-   c. Stop — no sandbox execution until verified
-4. **If user is `verified`** → normal processing:
-   a. Call `executeSandboxTask()`:
-      - Get/create user's volume (provisions if first time)
+2. **Email filtering** — check sender blocklist and header heuristics (lib/email-filter.ts)
+3. **Retrieve full email** — webhook payload lacks body/attachments, so fetch via Resend API
+4. **Deduplication** — fingerprint-based check prevents webhook retries from duplicate processing
+5. Get/create user from sender email
+6. **If user is `pending_verification`** (new or unverified):
+   a. Check pending email count (cap at 5)
+   b. Store email in `pending_emails` table
+   c. Send verification email with magic link (10-min cooldown)
+   d. Stop — no sandbox execution until verified
+7. **If user is `verified`** → normal processing:
+   a. **Rate limit check** — count recent executions (default 50/hr)
+   b. **Daily spend limit check** — sum recent costs (default $5/day)
+   c. **Agent routing** — get/create agent from recipient address (e.g., `research@emaila.gent`)
+   d. Call `executeSandboxTask()`:
+      - Get/create agent's volume (provisions if first time)
+      - Per-agent acquisition lock (prevents duplicate sandbox creation)
       - Write email content to `.mail/inbox/task-{id}-{slug}.md`
-      - Boot sandbox, mount user's volume
+      - Boot or reconnect sandbox, mount agent's volume
       - Run `node /opt/agent/agent-loop.mjs`
+      - Stream execution logs to database periodically
       - Agent reads CLAUDE.md, reads inbox, processes task
       - Agent writes response to `.mail/outbox/response-{id}.md`
       - Agent optionally writes `schedule.json`, `files.json`
-      - Orchestrator reads outbox, shuts down sandbox
-   b. Process schedule requests → insert into `scheduled_tasks`
-   c. Send response email to user
+      - Orchestrator reads outbox, keeps sandbox warm (30m lifetime)
+   e. **Instant failure retry** — if elapsed <15s, 0 turns, no response: retry with fresh sandbox
+   f. Process schedule requests → insert into `scheduled_tasks`
+   g. Send response email with threading headers (In-Reply-To, References)
 
 ### Email Verification Flow
 1. New user sends first email → stored in `pending_emails`, verification email sent
 2. User clicks magic link → `GET /verify-email?token=...`
-3. Token validated → user status set to `verified`
+3. Token validated → user status set to `verified`, auto-logged in
 4. All pending emails replayed through sandbox
 5. Replies sent for each pending email
 
+### Agent Limit Rejection
+When a user emails a new address but has already reached their agent limit:
+- A rejection email is sent listing all existing agents
+- User is directed to email one of the existing agents instead
+
 ### Scheduled Task Flow
 1. `task-runner.ts` fires every 15 min via `Deno.cron`
-2. Query `scheduled_tasks` for due tasks
-3. For each: `executeSandboxTask()` (same as above)
-4. Email results to user
-5. Reschedule recurring tasks
+2. Atomically claim due tasks (FOR UPDATE SKIP LOCKED, limit 20)
+3. Daily spend limit check per user (skip if exceeded, defer task)
+4. For each: `executeSandboxTask()` (same as above, routed to correct agent)
+5. Email results to user
+6. Reschedule recurring tasks (minimum 15 min in the future)
+7. Reset stale running tasks (>30 min, no active sandbox execution)
 
 ### Volume Initialization
-First time a user needs a sandbox:
-1. Create a persistent volume (slug: `email-agent-user-{userId}`, region: `ord`, capacity: 1GB)
-2. Record volume_slug in users table
+First time an agent needs a sandbox:
+1. Create a persistent volume (slug based on agent, region: `ord`, capacity: 1GB)
+2. Record volume_slug in agents table
 3. Boot sandbox with volume mounted at `/home/app`
 4. Create directory structure: `.mail/inbox`, `.mail/outbox`, `memories/`, etc.
 5. Write initial CLAUDE.md, TODO.md
 6. Install agent-loop.mjs and dependencies
 7. All subsequent runs mount the same volume — memories, files, and agent state persist
+
+## Email Filtering
+
+Two layers of defense run before any database interaction (lib/email-filter.ts):
+
+### Layer 1: Sender Address Blocklist
+- **Blocked local parts**: `noreply`, `no-reply`, `bounce`, `mailer-daemon`, `postmaster`, `unsubscribe`, `newsletter`, `marketing`, `promo`, `notifications`, etc.
+- **Blocked patterns**: bounce prefixes (`bounce-`), VERP (`prvs=`), SRS (`SRS0=`)
+- **Blocked domains**: `amazonses.com`, `sendgrid.net`, `mailgun.org`, `mandrillapp.com`, `postmarkapp.com`, etc.
+
+### Layer 2: Header Heuristics
+Point-based scoring on RFC headers:
+- `List-Unsubscribe` → 3 points (strong marketing signal)
+- `Precedence: bulk|list|junk` → 3 points (mailing list)
+- `Auto-Submitted` (not "no") → 3 points (RFC 3834 automated response)
+- `X-Auto-Response-Suppress` → 2 points (automated infrastructure)
+- Score >= 3 blocks the email
+
+## Live Execution Monitoring
+
+Execution logs are captured and streamed via SSE (`GET /api/execution/:id/stream`):
+
+### Dual-Mode Streaming
+- **In-memory fast path**: When the execution is running in the current Deno Deploy isolate, logs are read directly from the sandbox filesystem every 2 seconds
+- **Cross-isolate DB fallback**: When the execution runs in a different isolate, the SSE endpoint polls the database for `log_output` updates every 3 seconds
+
+### Running Execution Registry
+A `runningSandboxes` Map tracks in-flight executions in the current isolate. Functions `isExecutionRunning()` and `readRunningExecutionLog()` enable the SSE fast path.
+
+## SSH Access
+
+Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
+- Boots or reconnects the agent's sandbox
+- Calls `sandbox.exposeSsh()` to get connection details
+- Returns `{ hostname, username, command }`
+- Sandbox stays warm after disconnect (not killed)
+
+## HTTP Routes
+
+### Public
+- `GET /` — Public home page
+- `GET /login` — Login form
+- `POST /auth/send-link` — Send magic link email
+- `GET /auth/verify` — Verify magic link token
+- `GET /auth/logout` — Clear session
+- `GET /verify-email` — Verify email address (first-time users)
+
+### Authenticated
+- `GET /dashboard` — User dashboard (agents, executions, scheduled tasks)
+- `GET /execution/:id` — Execution detail page with live log streaming
+- `DELETE /api/scheduled-tasks/:id` — Delete a scheduled task
+- `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
+
+### Admin
+- `GET /admin` — Admin dashboard (all users, executions, costs)
+- `GET /admin/user/:email` — Admin user detail page
+- `POST /admin/update-max-agents` — Update a user's agent limit
+- `POST /admin/user/:email/rate-limit` — Update a user's rate limit
+- `POST /admin/user/:email/daily-spend-limit` — Update a user's daily spend limit
+- `GET /admin/execution/:id` — Admin execution detail page
+
+### API & Infrastructure
+- `GET /api/execution/:id/stream` — SSE live execution log stream
+- `GET /api/stats` — JSON stats endpoint (admin only)
+- `POST /webhook/email` — Resend inbound email webhook
+- `GET /healthz` — Health check
+
+## Cron Jobs
+
+| Job | Schedule | What It Does |
+|---|---|---|
+| `run-scheduled-tasks` | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming |
+| `monitor-sandboxes` | `*/5 * * * *` | Health-checks sandboxes, cleans stale refs, times out stuck executions, cleans stale email data |
+| `cleanup-expired-auth` | `0 * * * *` | Cleans up expired magic tokens and sessions |
 
 ## Environment Variables
 
@@ -323,13 +488,29 @@ First time a user needs a sandbox:
 - Task failures still send a notification email
 - Recurring tasks get rescheduled even on failure
 - Sandbox boot failures return a user-friendly error message
+- Instant failure detection retries once with fresh sandbox (<15s, 0 turns, no response)
 
 ### Sandbox Conventions
-- User volumes are named `email-agent-user-{userId}`
+- Agent volumes are named based on the agent (user + agent address)
 - Volume region: `ord`
-- Sandbox timeout: 5 min per execution
+- Sandbox lifetime: 30 min (warm-keep after execution)
 - Agent cycle timeout: 3 min (inside the sandbox)
 - Agent max turns: 30
+- Agent model: `claude-sonnet-4-6`
+
+### Rate Limiting & Cost Controls
+- Email rate limit: default 50/hour per user (configurable per-user)
+- Daily spend limit: default $5/day per user (configurable per-user, NULL = no limit)
+- Agent limit: default 5 per user (configurable per-user)
+- Verification token cooldown: 10 minutes
+- Pending email cap: 5 per unverified user
+
+### Data Cleanup
+- Email dedup entries: 1-hour TTL
+- Pending emails: 7-day TTL
+- Expired verification tokens: cleaned by sandbox monitor
+- Unverified users with no pending emails/tokens: cleaned after 7 days
+- Expired magic tokens and sessions: cleaned hourly
 
 ## Running Locally
 
