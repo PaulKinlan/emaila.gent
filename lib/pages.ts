@@ -64,6 +64,12 @@ const SHARED_CSS = `
       white-space: pre-wrap; word-break: break-all; max-height: 600px; overflow-y: auto;
       line-height: 1.5;
     }
+    .task-input-body {
+      background: #f9fafb; color: var(--fg); padding: 16px; border-radius: 8px;
+      font-size: 0.88em; white-space: pre-wrap; word-break: break-word;
+      max-height: 400px; overflow-y: auto; line-height: 1.6; margin: 12px 16px 16px;
+      border: 1px solid var(--border);
+    }
     .live-indicator {
       display: inline-flex; align-items: center; gap: 6px;
       padding: 2px 10px; border-radius: 99px; font-size: 0.78em; font-weight: 600;
@@ -508,8 +514,9 @@ export function dashboardContent(data: DashboardData): string {
         const errorMsg = e.error_message
           ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 80))}</div>`
           : "";
+        const titleHint = e.task_title ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.task_title as string)}">${escapeHtml((e.task_title as string).slice(0, 60))}</div>` : "";
         return `<tr>
-          <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}</td>
+          <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}${titleHint}</td>
           <td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td>
           <td class="mono">${turns}</td>
           <td class="mono">${elapsed}</td>
@@ -741,9 +748,10 @@ export function adminDashboardContent(data: AdminDashboardData): string {
       const isRunning = e.status === "started" || e.status === "running";
       const liveIcon = isRunning ? ` <span class="live-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);animation:pulse 1.5s infinite;"></span>` : "";
       const errorMsg = e.error_message ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.error_message as string)}">${escapeHtml((e.error_message as string).slice(0, 60))}</div>` : "";
+      const titleHint = e.task_title ? `<div class="text-sm text-muted truncate" title="${escapeHtml(e.task_title as string)}">${escapeHtml((e.task_title as string).slice(0, 60))}</div>` : "";
       return `<tr>
         <td class="text-sm"><span class="truncate"><a href="/admin/user/${encodeURIComponent(userEmail)}" style="color: var(--primary); text-decoration: none;" title="${escapeHtml(userEmail)}" aria-label="${escapeHtml(userEmail)}">${escapeHtml(userEmail)}</a></span></td>
-        <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}</td>
+        <td>${triggerBadge(e.trigger_type as string)}${agentBadge(e.agent_name as string | null)}${titleHint}</td>
         <td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td>
         <td class="mono">${turns}</td>
         <td class="mono">${elapsed}</td>
@@ -1019,7 +1027,7 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
     ${taskTitle || taskDescription ? `<div class="card" style="margin-bottom: 16px;">
       <div class="card-header"><h2>Task Input</h2></div>
       ${taskTitle ? `<div style="padding: 12px 16px 0;"><strong>${escapeHtml(taskTitle)}</strong></div>` : ""}
-      ${taskDescription ? `<pre class="log-output">${escapeHtml(taskDescription)}</pre>` : ""}
+      ${taskDescription ? `<pre class="task-input-body">${escapeHtml(taskDescription)}</pre>` : ""}
     </div>` : ""}
 
     <div class="card">

@@ -669,10 +669,11 @@ export async function logSandboxExecution(opts: {
   taskTitle?: string;
   taskDescription?: string;
 }): Promise<number> {
+  const truncatedTaskTitle = opts.taskTitle ? opts.taskTitle.slice(0, 1_000) : null;
   const truncatedTaskDescription = opts.taskDescription ? opts.taskDescription.slice(0, 50_000) : null;
   const result = await sql`
     INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description)
-    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${opts.agentId ?? null}, ${opts.taskTitle ?? null}, ${truncatedTaskDescription})
+    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${opts.agentId ?? null}, ${truncatedTaskTitle}, ${truncatedTaskDescription})
     RETURNING id
   `;
   return result[0].id as number;
