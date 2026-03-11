@@ -160,6 +160,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
               ...email,
               html: fullEmail.html ?? email.html,
               text: fullEmail.text ?? email.text,
+              messageId: fullEmail.messageId,
               headers: fullEmail.headers,
               attachments:
                 fullEmail.attachments && fullEmail.attachments.length > 0

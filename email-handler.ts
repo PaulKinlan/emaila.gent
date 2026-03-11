@@ -520,6 +520,18 @@ ${htmlBody}
         replyTo: agent.agent_address,
       };
 
+      // Add threading headers so email clients group the conversation
+      if (email.messageId) {
+        // Sanitize to prevent header injection (strip CR/LF)
+        const sanitizedMessageId = email.messageId.replace(/[\r\n]+/g, "");
+        if (sanitizedMessageId) {
+          emailOpts.headers = {
+            "In-Reply-To": sanitizedMessageId,
+            "References": sanitizedMessageId,
+          };
+        }
+      }
+
       if (result.fileAttachments.length > 0) {
         emailOpts.attachments = result.fileAttachments.map((file: FileAttachment) => ({
           content: file.content,
