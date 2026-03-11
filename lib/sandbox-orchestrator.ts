@@ -108,10 +108,18 @@ function withSandboxAcquisitionLock<T>(
 
 // ============ TYPES ============
 
+export interface InboundAttachmentInput {
+  name: string;
+  type: string;
+  size: number;
+  content: string; // base64-encoded
+}
+
 export interface SandboxTaskInput {
   title: string;
   description: string;
   context?: string;
+  inboundAttachments?: InboundAttachmentInput[];
 }
 
 export interface FileAttachment {
@@ -360,7 +368,32 @@ export async function executeSandboxTask(
     const taskId = Date.now();
     const taskRand = Math.random().toString(36).slice(2, 8);
     const taskFilename = `task-${taskId}-${taskRand}-${slugify(task.title)}.md`;
-    const taskContent = buildTaskFile(taskId, task);
+
+    // Write inbound attachment files to the sandbox so the agent can read them
+    const attachmentPaths: string[] = [];
+    if (task.inboundAttachments && task.inboundAttachments.length > 0) {
+      const attachDir = `${USER_HOME}/.mail/inbox/attachments-${taskId}-${taskRand}`;
+      await sandbox.sh`mkdir -p ${attachDir}`;
+      for (const att of task.inboundAttachments) {
+        if (!att.content) {
+          console.log(`📎 Skipping attachment "${att.name}" (no content)`);
+          continue;
+        }
+        const filePath = `${attachDir}/${att.name}`;
+        try {
+          // Write base64 content to file, then decode it in-place
+          const tempB64 = `${filePath}.b64`;
+          await sandbox.fs.writeTextFile(tempB64, att.content);
+          await sandbox.sh`base64 -d ${tempB64} > ${filePath} && rm ${tempB64}`;
+          attachmentPaths.push(filePath);
+          console.log(`📎 Wrote attachment "${att.name}" to sandbox (${att.size} bytes)`);
+        } catch (err) {
+          console.error(`⚠️ Failed to write attachment "${att.name}":`, err);
+        }
+      }
+    }
+
+    const taskContent = buildTaskFile(taskId, task, attachmentPaths);
     try {
       await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
       console.log(`📥 Wrote task file: ${taskFilename}`);
@@ -658,10 +691,19 @@ function guessMimeType(filename: string): string {
 
 // ============ HELPERS ============
 
-function buildTaskFile(taskId: number, task: SandboxTaskInput): string {
+function buildTaskFile(taskId: number, task: SandboxTaskInput, attachmentPaths: string[] = []): string {
   const parts: string[] = [
     `# ${task.title}`, "", task.description, "",
   ];
+
+  if (attachmentPaths.length > 0) {
+    parts.push("## Attachment Files", "");
+    parts.push("The following files from the email have been saved to the sandbox:");
+    for (const p of attachmentPaths) {
+      parts.push(`- \`${p}\``);
+    }
+    parts.push("");
+  }
 
   if (task.context) {
     parts.push("## Additional Context", "", task.context, "");

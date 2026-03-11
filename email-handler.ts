@@ -34,6 +34,7 @@ import {
   executeSandboxTask,
   type ScheduleRequest,
   type FileAttachment,
+  type InboundAttachmentInput,
 } from "./lib/sandbox-orchestrator.ts";
 import { parseSchedule } from "./lib/scheduler.ts";
 
@@ -105,7 +106,7 @@ function buildTaskDescription(email: InboundEmail): string {
             : textContent;
           taskDescription += `\n### ${file.name} (${file.type})\n\`\`\`\n${truncated}\n\`\`\`\n`;
         } else {
-          taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — binary file, content not shown\n`;
+          taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — binary file attached below\n`;
         }
       } catch {
         taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — could not read content\n`;
@@ -464,11 +465,26 @@ async function processVerifiedEmail(user: UserV2, agent: AgentV2, email: Inbound
 
   const taskDescription = buildTaskDescription(email);
 
+  // Pass raw attachment data so the sandbox orchestrator can write them as files
+  const inboundAttachments: InboundAttachmentInput[] = [];
+  if (email.attachments && email.attachments.length > 0) {
+    for (const att of email.attachments) {
+      if (att.content) {
+        inboundAttachments.push({
+          name: att.name,
+          type: att.type,
+          size: att.size,
+          content: att.content,
+        });
+      }
+    }
+  }
+
   console.log(`🚀 Launching sandbox for agent ${agent.agent_name} (${agent.agent_address})...`);
   const result = await executeSandboxTask(
     user,
     agent,
-    { title: subject, description: taskDescription },
+    { title: subject, description: taskDescription, inboundAttachments },
     { type: "email" },
   );
 
