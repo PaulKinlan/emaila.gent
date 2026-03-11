@@ -326,6 +326,8 @@ export async function executeSandboxTask(
     triggerType: trigger.type,
     triggerId: trigger.id,
     agentId: agent.id,
+    taskTitle: task.title,
+    taskDescription: task.description,
   });
 
   const startTime = Date.now();
