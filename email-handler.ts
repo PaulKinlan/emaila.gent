@@ -520,6 +520,14 @@ ${htmlBody}
         replyTo: agent.agent_address,
       };
 
+      // Add threading headers so email clients group the conversation
+      if (email.messageId) {
+        emailOpts.headers = {
+          "In-Reply-To": email.messageId,
+          "References": email.messageId,
+        };
+      }
+
       if (result.fileAttachments.length > 0) {
         emailOpts.attachments = result.fileAttachments.map((file: FileAttachment) => ({
           content: file.content,

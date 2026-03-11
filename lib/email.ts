@@ -21,6 +21,7 @@ export interface SendEmailOptions {
   text?: string;
   html?: string;
   replyTo?: string;
+  headers?: Record<string, string>;
   attachments?: {
     content: string; // base64-encoded
     filename: string;
@@ -48,6 +49,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<{ id: string }>
   if (opts.text) body.text = opts.text;
   if (opts.html) body.html = opts.html;
   if (opts.replyTo) body.reply_to = opts.replyTo;
+  if (opts.headers && Object.keys(opts.headers).length > 0) body.headers = opts.headers;
 
   if (opts.attachments && opts.attachments.length > 0) {
     body.attachments = opts.attachments.map((a) => ({
@@ -85,6 +87,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<{ id: string }>
  */
 export interface InboundEmail {
   emailId: string | null;
+  messageId: string | null;
   from: string;
   to: string[];
   subject: string | null;
@@ -142,6 +145,7 @@ export function parseInboundWebhook(payload: Record<string, unknown>): InboundEm
 
   return {
     emailId: (data.email_id as string) || null,
+    messageId: null, // Populated later by retrieveReceivedEmail
     from: data.from as string,
     to: Array.isArray(data.to) ? data.to as string[] : [data.to as string],
     subject: (data.subject as string) || null,
@@ -152,17 +156,116 @@ export function parseInboundWebhook(payload: Record<string, unknown>): InboundEm
 }
 
 /**
+ * Download attachment content from the Resend Attachments API.
+ *
+ * The received email API returns attachment metadata only (id, filename, etc.)
+ * but NOT the content. This fetches the download URL and then the actual content.
+ */
+async function downloadAttachmentContent(
+  apiKey: string,
+  emailId: string,
+  attachmentId: string,
+): Promise<string> {
+  const metaResp = await fetch(
+    `${RESEND_API_URL}/emails/receiving/${emailId}/attachments/${attachmentId}`,
+    { headers: { "Authorization": `Bearer ${apiKey}` } },
+  );
+  if (!metaResp.ok) {
+    const errText = await metaResp.text();
+    throw new Error(`Attachment metadata fetch failed (${metaResp.status}): ${errText}`);
+  }
+  const meta = await metaResp.json();
+
+  if (!meta.download_url) {
+    throw new Error("No download_url in attachment metadata");
+  }
+
+  const contentResp = await fetch(meta.download_url);
+  if (!contentResp.ok) {
+    throw new Error(`Attachment download failed (${contentResp.status})`);
+  }
+  const buffer = await contentResp.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+
+  // Base64 encode
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Extract text/html body from a raw email by downloading and parsing MIME.
+ * Used as a fallback when the Resend API returns empty text/html fields.
+ */
+async function extractBodyFromRawEmail(downloadUrl: string): Promise<{
+  text: string | null;
+  html: string | null;
+}> {
+  const resp = await fetch(downloadUrl);
+  if (!resp.ok) throw new Error(`Raw email download failed (${resp.status})`);
+  const rawEmail = await resp.text();
+
+  // Find boundary for multipart parsing
+  const boundaryMatch = rawEmail.match(/boundary="?([^"\r\n;]+)"?/);
+  if (!boundaryMatch) {
+    // Not multipart — body is everything after the header block
+    const headerEnd = rawEmail.indexOf("\r\n\r\n");
+    if (headerEnd === -1) {
+      const altEnd = rawEmail.indexOf("\n\n");
+      if (altEnd === -1) return { text: null, html: null };
+      return { text: rawEmail.slice(altEnd + 2), html: null };
+    }
+    return { text: rawEmail.slice(headerEnd + 4), html: null };
+  }
+
+  const boundary = boundaryMatch[1];
+  const parts = rawEmail.split(`--${boundary}`);
+  let text: string | null = null;
+  let html: string | null = null;
+
+  for (const part of parts) {
+    // Find header/body separator
+    let headerEnd = part.indexOf("\r\n\r\n");
+    let bodyOffset = 4;
+    if (headerEnd === -1) {
+      headerEnd = part.indexOf("\n\n");
+      bodyOffset = 2;
+    }
+    if (headerEnd === -1) continue;
+
+    const headers = part.slice(0, headerEnd).toLowerCase();
+    let body = part.slice(headerEnd + bodyOffset).replace(/--\s*$/, "").trim();
+
+    if (headers.includes("content-transfer-encoding: base64")) {
+      try { body = atob(body.replace(/\s/g, "")); } catch { /* leave as-is */ }
+    } else if (headers.includes("content-transfer-encoding: quoted-printable")) {
+      body = body
+        .replace(/=\r?\n/g, "")
+        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    }
+
+    if (headers.includes("content-type: text/plain") && !text) text = body;
+    if (headers.includes("content-type: text/html") && !html) html = body;
+  }
+
+  return { text, html };
+}
+
+/**
  * Retrieve the full content of a received email via the Resend API.
  *
  * The email.received webhook does NOT include the email body (html/text) or
  * attachment content. This function calls GET /emails/receiving/{id} to fetch
- * the complete email including body and headers.
+ * the complete email including body, headers, and attachment content.
  *
  * See: https://resend.com/docs/api-reference/emails/retrieve-received-email
  */
 export async function retrieveReceivedEmail(emailId: string): Promise<{
   html: string | null;
   text: string | null;
+  messageId: string | null;
   headers: Record<string, string>[];
   attachments: InboundAttachment[];
 }> {
@@ -187,21 +290,80 @@ export async function retrieveReceivedEmail(emailId: string): Promise<{
 
   const data = await response.json();
 
+  // Diagnostic logging
+  console.log(`📨 Resend API response keys: ${Object.keys(data).join(", ")}`);
+  console.log(`📨 html length: ${data.html?.length ?? "null"}, text length: ${data.text?.length ?? "null"}`);
+  console.log(`📨 raw: ${data.raw ? JSON.stringify({ download_url: "present", expires_at: data.raw.expires_at }) : "null"}`);
+  console.log(`📨 attachments count: ${data.attachments?.length ?? 0}`);
+  if (data.attachments?.length > 0) {
+    console.log(`📨 attachment[0] keys: ${Object.keys(data.attachments[0]).join(", ")}`);
+  }
+
+  // Extract Message-ID for threading
+  let messageId: string | null = data.message_id || null;
+  if (!messageId && Array.isArray(data.headers)) {
+    for (const h of data.headers) {
+      const name = (h.name || "").toLowerCase();
+      if (name === "message-id") {
+        messageId = h.value || null;
+        break;
+      }
+    }
+  }
+  if (messageId) {
+    console.log(`📨 Message-ID: ${messageId}`);
+  }
+
+  // Download attachment content via the Attachments API
+  const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
   const attachments: InboundAttachment[] = [];
   if (Array.isArray(data.attachments)) {
     for (const att of data.attachments) {
-      attachments.push({
-        name: att.filename || att.name || "attachment",
-        type: att.content_type || att.type || "application/octet-stream",
-        size: att.size || 0,
-        content: att.content || "",
-      });
+      const size = att.size || 0;
+      const name = att.filename || att.name || "attachment";
+      const type = att.content_type || att.type || "application/octet-stream";
+
+      if (size > MAX_ATTACHMENT_SIZE) {
+        console.log(`📎 Skipping attachment "${name}" (${(size / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
+        attachments.push({ name, type, size, content: "" });
+        continue;
+      }
+
+      let content = att.content || "";
+      if (!content && att.id) {
+        try {
+          console.log(`📎 Downloading attachment "${name}" (id: ${att.id}, ${(size / 1024).toFixed(1)}KB)...`);
+          content = await downloadAttachmentContent(apiKey, emailId, att.id);
+          console.log(`📎 Downloaded attachment "${name}" successfully`);
+        } catch (err) {
+          console.error(`⚠️ Failed to download attachment "${name}" (id: ${att.id}):`, err);
+        }
+      }
+
+      attachments.push({ name, type, size, content });
+    }
+  }
+
+  // Body: use API fields, fall back to raw email download if both are empty
+  let html = data.html || null;
+  let text = data.text || null;
+
+  if (!html && !text && data.raw?.download_url) {
+    console.log(`📨 text and html both empty, falling back to raw email download`);
+    try {
+      const rawBody = await extractBodyFromRawEmail(data.raw.download_url);
+      html = rawBody.html;
+      text = rawBody.text;
+      console.log(`📨 Extracted from raw email: text=${text?.length ?? 0} chars, html=${html?.length ?? 0} chars`);
+    } catch (err) {
+      console.error(`⚠️ Failed to extract body from raw email:`, err);
     }
   }
 
   return {
-    html: data.html || null,
-    text: data.text || null,
+    html,
+    text,
+    messageId,
     headers: data.headers || [],
     attachments,
   };
