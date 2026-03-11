@@ -28,6 +28,7 @@ import {
   buildAgentPersona,
   buildSandboxClaudeMd,
 } from "./sandbox-claude-md.ts";
+import { type InboundAttachment } from "./email.ts";
 import {
   AGENT_LOOP_PACKAGE_JSON,
   AGENT_LOOP_SOURCE,
@@ -108,18 +109,11 @@ function withSandboxAcquisitionLock<T>(
 
 // ============ TYPES ============
 
-export interface InboundAttachmentInput {
-  name: string;
-  type: string;
-  size: number;
-  content: string; // base64-encoded
-}
-
 export interface SandboxTaskInput {
   title: string;
   description: string;
   context?: string;
-  inboundAttachments?: InboundAttachmentInput[];
+  inboundAttachments?: InboundAttachment[];
 }
 
 export interface FileAttachment {
@@ -396,15 +390,14 @@ export async function executeSandboxTask(
         const filePath = `${attachDir}/${safeName}`;
         const tempB64 = `${filePath}.b64`;
         try {
-          // Write base64 content to file, then decode it in-place
+          // Write base64 content to temp file, decode to final path, clean up in one shell call
           await sandbox.fs.writeTextFile(tempB64, att.content);
-          await sandbox.sh`base64 -d ${tempB64} > ${filePath}`;
+          await sandbox.sh`base64 -d ${tempB64} > ${filePath}; rm -f ${tempB64}`;
           attachmentPaths.push(filePath);
           console.log(`📎 Wrote attachment "${safeName}" to sandbox (${att.size} bytes)`);
         } catch (err) {
           console.error(`⚠️ Failed to write attachment "${safeName}":`, err);
-        } finally {
-          try { await sandbox.sh`rm -f ${tempB64}`; } catch { /* ignore cleanup errors */ }
+          try { await sandbox.sh`rm -f ${tempB64}`; } catch { /* ignore */ }
         }
       }
     }
