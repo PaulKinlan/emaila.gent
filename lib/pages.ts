@@ -935,6 +935,8 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
   const errorMessage = (e.error_message as string) || null;
   const logOutput = (e.log_output as string) || null;
   const userEmail = (e.user_email as string) || null;
+  const taskTitle = (e.task_title as string) || null;
+  const taskDescription = (e.task_description as string) || null;
 
   const liveIndicator = isLive
     ? `<span class="live-indicator"><span class="live-dot"></span> Live</span>`
@@ -1013,6 +1015,12 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
         ${errorRow}
       </table>
     </div>
+
+    ${taskTitle || taskDescription ? `<div class="card" style="margin-bottom: 16px;">
+      <div class="card-header"><h2>Task Input</h2></div>
+      ${taskTitle ? `<div style="padding: 12px 16px 0;"><strong>${escapeHtml(taskTitle)}</strong></div>` : ""}
+      ${taskDescription ? `<pre class="log-output">${escapeHtml(taskDescription)}</pre>` : ""}
+    </div>` : ""}
 
     <div class="card">
       <div class="card-header"><h2>Agent Log</h2></div>

@@ -209,6 +209,14 @@ async function migrateSchema() {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
   } catch { /* column may already exist */ }
 
+  // Store the triggering email/task content alongside execution records
+  try {
+    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
+  } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
+  } catch { /* column may already exist */ }
+
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
   if (agent_count === 0) {
@@ -658,10 +666,13 @@ export async function logSandboxExecution(opts: {
   triggerType: "email" | "scheduled_task" | "admin";
   triggerId?: string;
   agentId?: number;
+  taskTitle?: string;
+  taskDescription?: string;
 }): Promise<number> {
+  const taskDescription = opts.taskDescription ? opts.taskDescription.slice(0, 50_000) : null;
   const result = await sql`
-    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id)
-    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${opts.agentId ?? null})
+    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description)
+    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${opts.agentId ?? null}, ${opts.taskTitle ?? null}, ${taskDescription})
     RETURNING id
   `;
   return result[0].id as number;
