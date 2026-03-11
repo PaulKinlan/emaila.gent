@@ -35,6 +35,7 @@ import {
   type ScheduleRequest,
   type FileAttachment,
 } from "./lib/sandbox-orchestrator.ts";
+import { type InboundAttachment } from "./lib/email.ts";
 import { parseSchedule } from "./lib/scheduler.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
@@ -96,6 +97,11 @@ function buildTaskDescription(email: InboundEmail): string {
     taskDescription += "\n\n## Attachments\n";
 
     for (const file of email.attachments) {
+      if (!file.content) {
+        // No content available (download failed or skipped due to size limit)
+        taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — content unavailable\n`;
+        continue;
+      }
       // Resend inbound attachments come as base64, try to decode text
       try {
         const textContent = atob(file.content);
@@ -105,7 +111,7 @@ function buildTaskDescription(email: InboundEmail): string {
             : textContent;
           taskDescription += `\n### ${file.name} (${file.type})\n\`\`\`\n${truncated}\n\`\`\`\n`;
         } else {
-          taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — binary file, content not shown\n`;
+          taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — binary file, saved to sandbox\n`;
         }
       } catch {
         taskDescription += `\n### ${file.name} (${file.type}, ${file.size} bytes) — could not read content\n`;
@@ -464,11 +470,14 @@ async function processVerifiedEmail(user: UserV2, agent: AgentV2, email: Inbound
 
   const taskDescription = buildTaskDescription(email);
 
+  // Pass raw attachment data so the sandbox orchestrator can write them as files
+  const inboundAttachments = email.attachments?.filter((att) => att.content) ?? [];
+
   console.log(`🚀 Launching sandbox for agent ${agent.agent_name} (${agent.agent_address})...`);
   const result = await executeSandboxTask(
     user,
     agent,
-    { title: subject, description: taskDescription },
+    { title: subject, description: taskDescription, inboundAttachments },
     { type: "email" },
   );
 

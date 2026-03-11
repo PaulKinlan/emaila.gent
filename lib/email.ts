@@ -336,31 +336,79 @@ export async function retrieveReceivedEmail(emailId: string): Promise<{
   // Download attachment content via the Attachments API
   const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
   const attachments: InboundAttachment[] = [];
-  if (Array.isArray(data.attachments)) {
-    for (const att of data.attachments) {
-      const size = att.size || 0;
-      const name = att.filename || att.name || "attachment";
-      const type = att.content_type || att.type || "application/octet-stream";
 
-      if (size > MAX_ATTACHMENT_SIZE) {
-        console.log(`📎 Skipping attachment "${name}" (${(size / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
-        attachments.push({ name, type, size, content: "" });
-        continue;
-      }
+  // If the retrieve-email endpoint returned attachment metadata without IDs or
+  // download URLs, fall back to the list-attachments endpoint which provides them.
+  let attachmentList = Array.isArray(data.attachments) ? data.attachments : [];
+  const needsListFetch = attachmentList.length > 0 &&
+    // deno-lint-ignore no-explicit-any
+    attachmentList.some((a: any) => !a.id && !a.content && !a.download_url);
 
-      let content = att.content || "";
-      if (!content && att.id) {
-        try {
-          console.log(`📎 Downloading attachment "${name}" (id: ${att.id}, ${(size / 1024).toFixed(1)}KB)...`);
-          content = await downloadAttachmentContent(apiKey, emailId, att.id);
-          console.log(`📎 Downloaded attachment "${name}" successfully`);
-        } catch (err) {
-          console.error(`⚠️ Failed to download attachment "${name}" (id: ${att.id}):`, err);
+  if (needsListFetch) {
+    try {
+      console.log(`📎 Attachment metadata missing IDs, fetching via list-attachments API...`);
+      const listResp = await fetch(
+        `${RESEND_API_URL}/emails/receiving/${emailId}/attachments`,
+        { headers: { "Authorization": `Bearer ${apiKey}` } },
+      );
+      if (listResp.ok) {
+        const listData = await listResp.json();
+        if (Array.isArray(listData.data) && listData.data.length > 0) {
+          attachmentList = listData.data;
+          console.log(`📎 Got ${attachmentList.length} attachment(s) from list-attachments API`);
         }
+      } else {
+        console.error(`⚠️ List-attachments API failed (${listResp.status}): ${await listResp.text()}`);
       }
-
-      attachments.push({ name, type, size, content });
+    } catch (err) {
+      console.error(`⚠️ Failed to fetch attachment list:`, err);
     }
+  }
+
+  for (const att of attachmentList) {
+    const size = att.size || 0;
+    const name = att.filename || att.name || "attachment";
+    const type = att.content_type || att.type || "application/octet-stream";
+
+    if (size > MAX_ATTACHMENT_SIZE) {
+      console.log(`📎 Skipping attachment "${name}" (${(size / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
+      attachments.push({ name, type, size, content: "" });
+      continue;
+    }
+
+    let content = att.content || "";
+
+    // Try download_url first (from list-attachments API), then fall back to ID-based fetch
+    if (!content && att.download_url) {
+      try {
+        console.log(`📎 Downloading attachment "${name}" via download_url (${(size / 1024).toFixed(1)}KB)...`);
+        const contentResp = await fetch(att.download_url);
+        if (!contentResp.ok) {
+          throw new Error(`Download failed (${contentResp.status})`);
+        }
+        const buffer = await contentResp.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        if (bytes.length > MAX_ATTACHMENT_SIZE) {
+          throw new Error(`Attachment too large (${(bytes.length / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
+        }
+        content = base64Encode(bytes);
+        console.log(`📎 Downloaded attachment "${name}" successfully (${bytes.length} bytes)`);
+      } catch (err) {
+        console.error(`⚠️ Failed to download attachment "${name}" via download_url:`, err);
+      }
+    }
+
+    if (!content && att.id) {
+      try {
+        console.log(`📎 Downloading attachment "${name}" (id: ${att.id}, ${(size / 1024).toFixed(1)}KB)...`);
+        content = await downloadAttachmentContent(apiKey, emailId, att.id);
+        console.log(`📎 Downloaded attachment "${name}" successfully`);
+      } catch (err) {
+        console.error(`⚠️ Failed to download attachment "${name}" (id: ${att.id}):`, err);
+      }
+    }
+
+    attachments.push({ name, type, size, content });
   }
 
   // Body: use API fields, fall back to raw email download if both are empty

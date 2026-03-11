@@ -28,6 +28,7 @@ import {
   buildAgentPersona,
   buildSandboxClaudeMd,
 } from "./sandbox-claude-md.ts";
+import { type InboundAttachment } from "./email.ts";
 import {
   AGENT_LOOP_PACKAGE_JSON,
   AGENT_LOOP_SOURCE,
@@ -112,6 +113,7 @@ export interface SandboxTaskInput {
   title: string;
   description: string;
   context?: string;
+  inboundAttachments?: InboundAttachment[];
 }
 
 export interface FileAttachment {
@@ -360,7 +362,47 @@ export async function executeSandboxTask(
     const taskId = Date.now();
     const taskRand = Math.random().toString(36).slice(2, 8);
     const taskFilename = `task-${taskId}-${taskRand}-${slugify(task.title)}.md`;
-    const taskContent = buildTaskFile(taskId, task);
+
+    // Write inbound attachment files to the sandbox so the agent can read them
+    const attachmentPaths: string[] = [];
+    if (task.inboundAttachments && task.inboundAttachments.length > 0) {
+      // Use /tmp so attachments don't accumulate on the persistent 1GB volume
+      const attachDir = `/tmp/mail-attachments-${taskId}-${taskRand}`;
+      await sandbox.sh`mkdir -p ${attachDir}`;
+      const usedNames = new Set<string>();
+      for (const att of task.inboundAttachments) {
+        if (!att.content) {
+          console.log(`📎 Skipping attachment "${att.name}" (no content)`);
+          continue;
+        }
+        // Sanitize filename: strip path separators to prevent traversal
+        let safeName = att.name.replace(/[/\\]/g, "_").replace(/^\.+/, "_");
+        if (!safeName) safeName = "attachment";
+        // Deduplicate filenames
+        if (usedNames.has(safeName)) {
+          const ext = safeName.includes(".") ? "." + safeName.split(".").pop() : "";
+          const base = ext ? safeName.slice(0, -ext.length) : safeName;
+          let i = 2;
+          while (usedNames.has(`${base}-${i}${ext}`)) i++;
+          safeName = `${base}-${i}${ext}`;
+        }
+        usedNames.add(safeName);
+        const filePath = `${attachDir}/${safeName}`;
+        const tempB64 = `${filePath}.b64`;
+        try {
+          // Write base64 content to temp file, decode to final path, clean up in one shell call
+          await sandbox.fs.writeTextFile(tempB64, att.content);
+          await sandbox.sh`base64 -d ${tempB64} > ${filePath}; rm -f ${tempB64}`;
+          attachmentPaths.push(filePath);
+          console.log(`📎 Wrote attachment "${safeName}" to sandbox (${att.size} bytes)`);
+        } catch (err) {
+          console.error(`⚠️ Failed to write attachment "${safeName}":`, err);
+          try { await sandbox.sh`rm -f ${tempB64}`; } catch { /* ignore */ }
+        }
+      }
+    }
+
+    const taskContent = buildTaskFile(taskId, task, attachmentPaths);
     try {
       await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
       console.log(`📥 Wrote task file: ${taskFilename}`);
@@ -658,10 +700,19 @@ function guessMimeType(filename: string): string {
 
 // ============ HELPERS ============
 
-function buildTaskFile(taskId: number, task: SandboxTaskInput): string {
+function buildTaskFile(taskId: number, task: SandboxTaskInput, attachmentPaths: string[] = []): string {
   const parts: string[] = [
     `# ${task.title}`, "", task.description, "",
   ];
+
+  if (attachmentPaths.length > 0) {
+    parts.push("## Attachment Files", "");
+    parts.push("The following files from the email have been saved to the sandbox:");
+    for (const p of attachmentPaths) {
+      parts.push(`- \`${p}\``);
+    }
+    parts.push("");
+  }
 
   if (task.context) {
     parts.push("## Additional Context", "", task.context, "");
