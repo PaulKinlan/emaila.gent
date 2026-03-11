@@ -439,8 +439,8 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
   const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
   const attachments: InboundAttachment[] = [];
 
-  // If the retrieve-email endpoint returned attachment metadata without IDs or
-  // download URLs, fall back to the list-attachments endpoint which provides them.
+  // The retrieve-email endpoint returns attachment metadata (id, filename, etc.)
+  // but never includes content. Fetch via list-attachments to get download_url.
   let attachmentList = Array.isArray(data.attachments) ? data.attachments : [];
   // deno-lint-ignore no-explicit-any
   const needsListFetch = attachmentList.length > 0 &&
@@ -448,7 +448,7 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
 
   if (needsListFetch) {
     try {
-      console.log(`📎 Attachment metadata missing IDs, fetching via list-attachments API...`);
+      console.log(`📎 Fetching attachment download URLs via list-attachments API...`);
       const listResp = await fetch(
         `${RESEND_API_URL}/emails/receiving/${emailId}/attachments`,
         { headers: { "Authorization": `Bearer ${apiKey}` } },
