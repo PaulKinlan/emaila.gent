@@ -187,12 +187,13 @@ async function downloadAttachmentContent(
   const buffer = await contentResp.arrayBuffer();
   const bytes = new Uint8Array(buffer);
 
-  // Base64 encode
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+  // Enforce size limit after download (in case metadata size was missing/wrong)
+  const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
+  if (bytes.length > MAX_ATTACHMENT_SIZE) {
+    throw new Error(`Attachment too large (${(bytes.length / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
   }
-  return btoa(binary);
+
+  return base64Encode(bytes);
 }
 
 /**
@@ -236,14 +237,30 @@ async function extractBodyFromRawEmail(downloadUrl: string): Promise<{
     if (headerEnd === -1) continue;
 
     const headers = part.slice(0, headerEnd).toLowerCase();
+
+    // Skip attachment parts — only use inline/body parts for the email body
+    if (headers.includes("content-disposition: attachment")) continue;
+
     let body = part.slice(headerEnd + bodyOffset).replace(/--\s*$/, "").trim();
 
+    // Determine charset for proper decoding (default to UTF-8)
+    const charsetMatch = headers.match(/charset="?([^";\r\n\s]+)/);
+    const charset = charsetMatch ? charsetMatch[1] : "utf-8";
+
     if (headers.includes("content-transfer-encoding: base64")) {
-      try { body = atob(body.replace(/\s/g, "")); } catch { /* leave as-is */ }
+      try {
+        const raw = atob(body.replace(/\s/g, ""));
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        body = new TextDecoder(charset).decode(bytes);
+      } catch { /* leave as-is */ }
     } else if (headers.includes("content-transfer-encoding: quoted-printable")) {
-      body = body
+      const decoded = body
         .replace(/=\r?\n/g, "")
-        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+      const bytes = new Uint8Array(decoded.length);
+      for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
+      body = new TextDecoder(charset).decode(bytes);
     }
 
     if (headers.includes("content-type: text/plain") && !text) text = body;
@@ -290,13 +307,15 @@ export async function retrieveReceivedEmail(emailId: string): Promise<{
 
   const data = await response.json();
 
-  // Diagnostic logging
-  console.log(`📨 Resend API response keys: ${Object.keys(data).join(", ")}`);
-  console.log(`📨 html length: ${data.html?.length ?? "null"}, text length: ${data.text?.length ?? "null"}`);
-  console.log(`📨 raw: ${data.raw ? JSON.stringify({ download_url: "present", expires_at: data.raw.expires_at }) : "null"}`);
-  console.log(`📨 attachments count: ${data.attachments?.length ?? 0}`);
-  if (data.attachments?.length > 0) {
-    console.log(`📨 attachment[0] keys: ${Object.keys(data.attachments[0]).join(", ")}`);
+  // Diagnostic logging (enable with EMAIL_DEBUG=1 env var)
+  if (Deno.env.get("EMAIL_DEBUG")) {
+    console.log(`📨 Resend API response keys: ${Object.keys(data).join(", ")}`);
+    console.log(`📨 html length: ${data.html?.length ?? "null"}, text length: ${data.text?.length ?? "null"}`);
+    console.log(`📨 raw: ${data.raw ? JSON.stringify({ download_url: "present", expires_at: data.raw.expires_at }) : "null"}`);
+    console.log(`📨 attachments count: ${data.attachments?.length ?? 0}`);
+    if (data.attachments?.length > 0) {
+      console.log(`📨 attachment[0] keys: ${Object.keys(data.attachments[0]).join(", ")}`);
+    }
   }
 
   // Extract Message-ID for threading
