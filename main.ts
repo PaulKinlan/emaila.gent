@@ -35,6 +35,7 @@ import {
   getSandboxExecution,
   getSandboxExecutionAdmin,
   deleteScheduledTask,
+  getOrCreateAgent,
   updateUserMaxAgents,
   MAX_AGENTS_PER_USER,
   updateUserRateLimit,
@@ -71,6 +72,7 @@ import {
 import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail } from "./lib/email.ts";
 import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
 import { runScheduledTasks } from "./task-runner.ts";
+import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
 import { monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
@@ -276,6 +278,14 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       } catch (err) {
         console.error(`Failed to process pending emails for ${user.email}:`, err);
       }
+
+      // Seed default daily proactive suggestions cron for the user's default agent
+      try {
+        const { agent } = await getOrCreateAgent(user.id, "agent@emaila.gent");
+        await seedProactiveSuggestionsTask(user.id, agent.id);
+      } catch (err) {
+        console.error(`Failed to seed proactive suggestions for ${user.email}:`, err);
+      }
     }
 
     return redirect("/dashboard", {
@@ -445,6 +455,37 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     console.log(`💰 Admin ${user.email} set daily spend limit for ${targetEmail} to $${dailySpendLimit ?? "no limit"}/24h`);
 
     return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+  }
+
+  // ============ ADMIN: Backfill proactive suggestions for all verified users ============
+
+  if (url.pathname === "/admin/backfill-proactive" && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const rows = await sql`
+      SELECT u.id AS user_id, a.id AS agent_id
+      FROM users u
+      JOIN agents a ON a.user_id = u.id AND a.is_default = true
+      WHERE u.status = 'verified'
+    `;
+
+    let seeded = 0;
+    for (const row of rows) {
+      try {
+        const created = await seedProactiveSuggestionsTask(
+          row.user_id as number,
+          row.agent_id as number,
+        );
+        if (created) seeded++;
+      } catch (err) {
+        console.error(`Failed to seed proactive task for user ${row.user_id}:`, err);
+      }
+    }
+
+    console.log(`🌅 Admin ${user.email} backfilled proactive suggestions: ${seeded} new task(s) for ${rows.length} verified user(s)`);
+    return jsonResponse({ ok: true, verified_users: rows.length, tasks_seeded: seeded });
   }
 
   // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
