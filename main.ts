@@ -12,6 +12,7 @@
  *   GET  /admin               — Admin dashboard
  *   GET  /admin/user/:email   — Admin user detail
  *   POST /admin/update-max-agents — Update user agent limit
+ *   POST /admin/backfill-proactive — Seed proactive suggestions for all verified users
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream

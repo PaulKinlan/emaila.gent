@@ -49,7 +49,7 @@ export async function hasProactiveSuggestionTask(
     WHERE user_id = ${userId}
       AND agent_id = ${agentId}
       AND title = ${PROACTIVE_TASK_TITLE}
-      AND status IN ('pending', 'running')
+      AND status IN ('pending', 'running', 'completed')
     LIMIT 1
   `;
   return result.length > 0;
