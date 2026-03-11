@@ -9,7 +9,6 @@
  */
 
 import sql from "../db/client.ts";
-import { addScheduledTask } from "../db/schema.ts";
 
 export const PROACTIVE_TASK_TITLE = "Daily Review & Suggestions";
 export const PROACTIVE_TASK_SCHEDULE = "Every day at 09:00 UTC";
@@ -38,24 +37,6 @@ You are running a scheduled daily review. This is NOT a response to a user email
 `;
 
 /**
- * Check whether a proactive suggestions task already exists for this user+agent.
- */
-export async function hasProactiveSuggestionTask(
-  userId: number,
-  agentId: number,
-): Promise<boolean> {
-  const result = await sql`
-    SELECT 1 FROM scheduled_tasks
-    WHERE user_id = ${userId}
-      AND agent_id = ${agentId}
-      AND title = ${PROACTIVE_TASK_TITLE}
-      AND status IN ('pending', 'running', 'completed')
-    LIMIT 1
-  `;
-  return result.length > 0;
-}
-
-/**
  * Compute the next 09:00 UTC. If it's already past 09:00 today, use tomorrow.
  */
 function nextNineAmUtc(): string {
@@ -73,29 +54,47 @@ function nextNineAmUtc(): string {
 /**
  * Seed the default proactive suggestions recurring task for a user.
  * No-ops if the task already exists (idempotent).
+ *
+ * Uses pg_advisory_xact_lock to prevent TOCTOU races when concurrent
+ * requests (e.g., verification + admin backfill) seed for the same user.
  */
 export async function seedProactiveSuggestionsTask(
   userId: number,
   agentId: number,
 ): Promise<boolean> {
-  const exists = await hasProactiveSuggestionTask(userId, agentId);
-  if (exists) {
-    console.log(`📋 Proactive suggestions task already exists for user ${userId}, skipping`);
-    return false;
-  }
-
   const nextRunAt = nextNineAmUtc();
 
-  await addScheduledTask({
-    userId,
-    title: PROACTIVE_TASK_TITLE,
-    description: PROACTIVE_TASK_DESCRIPTION,
-    nextRunAt,
-    scheduleDescription: PROACTIVE_TASK_SCHEDULE,
-    isRecurring: true,
-    agentId,
+  const result = await sql.begin(async (tx) => {
+    // Serialize per-user to prevent duplicate inserts from concurrent calls
+    await tx`SELECT pg_advisory_xact_lock(${userId + 1_000_000})`;
+
+    const existing = await tx`
+      SELECT 1 FROM scheduled_tasks
+      WHERE user_id = ${userId}
+        AND agent_id = ${agentId}
+        AND title = ${PROACTIVE_TASK_TITLE}
+        AND status IN ('pending', 'running', 'completed')
+      LIMIT 1
+    `;
+
+    if (existing.length > 0) {
+      return false;
+    }
+
+    await tx`
+      INSERT INTO scheduled_tasks (user_id, title, description, next_run_at, schedule_description, is_recurring, agent_id)
+      VALUES (${userId}, ${PROACTIVE_TASK_TITLE}, ${PROACTIVE_TASK_DESCRIPTION}, ${nextRunAt},
+              ${PROACTIVE_TASK_SCHEDULE}, true, ${agentId})
+    `;
+
+    return true;
   });
 
-  console.log(`🌅 Seeded proactive suggestions task for user ${userId}, next run: ${nextRunAt}`);
-  return true;
+  if (result) {
+    console.log(`🌅 Seeded proactive suggestions task for user ${userId}, next run: ${nextRunAt}`);
+  } else {
+    console.log(`📋 Proactive suggestions task already exists for user ${userId}, skipping`);
+  }
+
+  return result;
 }

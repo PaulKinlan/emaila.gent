@@ -466,18 +466,16 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
     const rows = await sql`
-      SELECT u.id AS user_id, a.id AS agent_id
-      FROM users u
-      JOIN agents a ON a.user_id = u.id AND a.is_default = true
-      WHERE u.status = 'verified'
+      SELECT id AS user_id FROM users WHERE status = 'verified'
     `;
 
     let seeded = 0;
     for (const row of rows) {
       try {
+        const { agent } = await getOrCreateAgent(row.user_id as number, "agent@emaila.gent");
         const created = await seedProactiveSuggestionsTask(
           row.user_id as number,
-          row.agent_id as number,
+          agent.id,
         );
         if (created) seeded++;
       } catch (err) {
