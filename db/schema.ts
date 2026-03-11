@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -204,6 +204,11 @@ async function migrateSchema() {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_agents INTEGER`;
   } catch { /* column may already exist */ }
 
+  // Per-user daily spend limit in USD (NULL = no limit)
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
+  } catch { /* column may already exist */ }
+
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
   if (agent_count === 0) {
@@ -303,6 +308,7 @@ export interface UserV2 {
   is_admin: boolean;
   max_agents: number | null;
   rate_limit_per_hour: number | null;
+  daily_spend_limit_usd: number | null;
   volume_slug: string | null;
   volume_id: string | null;
   volume_region: string;
@@ -321,6 +327,7 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     is_admin: row.is_admin === true,
     max_agents: row.max_agents != null ? Number(row.max_agents) : null,
     rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
+    daily_spend_limit_usd: row.daily_spend_limit_usd != null ? Number(row.daily_spend_limit_usd) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -406,6 +413,16 @@ export async function updateUserSandboxId(
 ) {
   await sql`
     UPDATE users SET sandbox_id = ${sandboxId}, updated_at = NOW() WHERE id = ${userId}
+  `;
+}
+
+/**
+ * Update a user's daily spend limit in USD. Pass null to remove the limit.
+ */
+export async function updateUserDailySpendLimit(userId: number, dailySpendLimitUsd: number | null) {
+  await sql`
+    UPDATE users SET daily_spend_limit_usd = ${dailySpendLimitUsd}, updated_at = NOW()
+    WHERE id = ${userId}
   `;
 }
 
@@ -943,6 +960,32 @@ export async function checkEmailRateLimit(
   `;
   const count = row.count as number;
   return { allowed: count < limit, count, limit };
+}
+
+/** Default daily spend limit in USD if no per-user override is set. */
+const DEFAULT_DAILY_SPEND_LIMIT_USD = 5.0;
+
+/**
+ * Check if a user has exceeded their daily spend limit.
+ * Uses per-user daily_spend_limit_usd if set, otherwise defaults to $5/day.
+ * Pass null to allow unlimited spending.
+ */
+export async function checkDailySpendLimit(
+  userId: number,
+  userDailyLimit?: number | null,
+): Promise<{ allowed: boolean; spent: number; limit: number }> {
+  // undefined means "use default", null means "no limit"
+  const limit = userDailyLimit === undefined ? DEFAULT_DAILY_SPEND_LIMIT_USD : userDailyLimit;
+  const [row] = await sql`
+    SELECT COALESCE(SUM(cost_usd), 0) as spent
+    FROM sandbox_executions
+    WHERE user_id = ${userId}
+      AND created_at > NOW() - INTERVAL '24 hours'
+  `;
+  const spent = Number(row.spent);
+
+  if (limit === null) return { allowed: true, spent, limit: 0 };
+  return { allowed: spent < limit, spent, limit };
 }
 
 /**

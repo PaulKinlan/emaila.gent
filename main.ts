@@ -38,6 +38,7 @@ import {
   updateUserMaxAgents,
   MAX_AGENTS_PER_USER,
   updateUserRateLimit,
+  updateUserDailySpendLimit,
 } from "./db/schema.ts";
 import {
   sendMagicLink,
@@ -365,49 +366,6 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     });
   }
 
-  if (url.pathname.startsWith("/admin/user/")) {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
-
-    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", ""));
-
-    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
-    if (targetUserResult.length === 0) {
-      return htmlResponse("<h1>User not found</h1>", 404);
-    }
-
-    const targetUser = targetUserResult[0] as unknown as Record<string, unknown>;
-    const targetUserId = targetUser.id as number;
-
-    return streamingHtmlResponse(`User: ${targetEmail}`, user, async () => {
-      const [executions, scheduledTasks, statsResult, pendingEmailResult, agents] =
-        await Promise.all([
-          sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
-              LEFT JOIN agents a ON se.agent_id = a.id
-              WHERE se.user_id = ${targetUserId} ORDER BY se.created_at DESC LIMIT 50`,
-          sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
-              LEFT JOIN agents a ON st.agent_id = a.id
-              WHERE st.user_id = ${targetUserId}
-              ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
-          sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${targetUserId}`,
-          sql`SELECT COUNT(*) as count FROM pending_emails WHERE user_id = ${targetUserId}`,
-          getUserAgents(targetUserId),
-        ]);
-
-      return adminUserDetailContent({
-        currentUser: user,
-        targetUser,
-        agents,
-        executions: executions as unknown as Record<string, unknown>[],
-        scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
-        totalExecutions: Number(statsResult[0].count),
-        totalCost: Number(statsResult[0].total),
-        pendingEmails: Number(pendingEmailResult[0].count),
-      });
-    });
-  }
-
   // ============ ADMIN: UPDATE USER MAX AGENTS ============
 
   if (url.pathname === "/admin/update-max-agents" && req.method === "POST") {
@@ -460,6 +418,77 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     console.log(`⚙️ Admin ${user.email} set rate limit for ${targetEmail} to ${rateLimitPerHour ?? "default"}/hour`);
 
     return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+  }
+
+  // ============ ADMIN: Update user daily spend limit ============
+
+  if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/daily-spend-limit") && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", "").replace("/daily-spend-limit", ""));
+    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+    if (targetUserResult.length === 0) return htmlResponse("<h1>User not found</h1>", 404);
+
+    const targetUserId = targetUserResult[0].id as number;
+    const formData = await req.formData();
+    const rawValue = (formData.get("daily_spend_limit_usd") as string || "").trim();
+    const dailySpendLimit = rawValue === "" ? null : parseFloat(rawValue);
+
+    if (dailySpendLimit !== null && (isNaN(dailySpendLimit) || dailySpendLimit < 0 || dailySpendLimit > 10000)) {
+      return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+    }
+
+    await updateUserDailySpendLimit(targetUserId, dailySpendLimit);
+    console.log(`💰 Admin ${user.email} set daily spend limit for ${targetEmail} to $${dailySpendLimit ?? "no limit"}/24h`);
+
+    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+  }
+
+  // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
+
+  if (url.pathname.startsWith("/admin/user/")) {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", ""));
+
+    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+    if (targetUserResult.length === 0) {
+      return htmlResponse("<h1>User not found</h1>", 404);
+    }
+
+    const targetUser = targetUserResult[0] as unknown as Record<string, unknown>;
+    const targetUserId = targetUser.id as number;
+
+    return streamingHtmlResponse(`User: ${targetEmail}`, user, async () => {
+      const [executions, scheduledTasks, statsResult, pendingEmailResult, agents] =
+        await Promise.all([
+          sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
+              LEFT JOIN agents a ON se.agent_id = a.id
+              WHERE se.user_id = ${targetUserId} ORDER BY se.created_at DESC LIMIT 50`,
+          sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
+              LEFT JOIN agents a ON st.agent_id = a.id
+              WHERE st.user_id = ${targetUserId}
+              ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
+          sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${targetUserId}`,
+          sql`SELECT COUNT(*) as count FROM pending_emails WHERE user_id = ${targetUserId}`,
+          getUserAgents(targetUserId),
+        ]);
+
+      return adminUserDetailContent({
+        currentUser: user,
+        targetUser,
+        agents,
+        executions: executions as unknown as Record<string, unknown>[],
+        scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
+        totalExecutions: Number(statsResult[0].count),
+        totalCost: Number(statsResult[0].total),
+        pendingEmails: Number(pendingEmailResult[0].count),
+      });
+    });
   }
 
   // ============ EXECUTION DETAIL (user) ============

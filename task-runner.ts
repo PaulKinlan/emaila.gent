@@ -15,6 +15,7 @@ import {
   getUserV2,
   getAgentById,
   getOrCreateAgent,
+  checkDailySpendLimit,
   updateScheduledTaskStatus,
   rescheduleTask,
   resetStaleRunningTasks,
@@ -79,6 +80,31 @@ export async function runScheduledTasks() {
 
       const agentAddress = agent!.agent_address;
       const fromAddr = `${agent!.agent_name} <${agentAddress}>`;
+
+      // Check daily spend limit before execution
+      const spendCheck = await checkDailySpendLimit(user.id, user.daily_spend_limit_usd);
+      if (!spendCheck.allowed) {
+        console.log(`💰 Daily spend limit exceeded for user ${user.id} ($${spendCheck.spent.toFixed(4)} spent, limit: $${spendCheck.limit}), skipping task ${task.id}`);
+        await updateScheduledTaskStatus(task.id, "pending");
+        try {
+          await sendEmail({
+            from: fromAddr,
+            to: user.email,
+            subject: `Deferred: ${task.title}`,
+            replyTo: agentAddress,
+            text: `I couldn't run "${task.title}" because the daily spend limit of $${spendCheck.limit.toFixed(2)} has been reached (spent $${spendCheck.spent.toFixed(2)} in the last 24 hours). I'll try again at the next scheduled run.`,
+          });
+        } catch { /* silently fail */ }
+        // Still reschedule recurring tasks
+        if (task.is_recurring && task.schedule_description) {
+          try {
+            const nextRunAt = await getNextRecurrence(task.schedule_description);
+            await rescheduleTask(task.id, nextRunAt);
+            console.log(`🔄 Spend-limited recurring task ${task.id} rescheduled for ${nextRunAt}`);
+          } catch { console.error(`Failed to reschedule task ${task.id}`); }
+        }
+        continue;
+      }
 
       const result = await executeSandboxTask(
         user,

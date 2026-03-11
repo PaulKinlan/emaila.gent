@@ -885,6 +885,18 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
           </form>
           <div class="text-sm text-muted" style="margin-top:4px;">Leave empty for default (50/hour)</div>
         </td></tr>
+        <tr><td class="text-muted">Daily spend limit</td><td>
+          <form method="POST" action="/admin/user/${encodeURIComponent(email)}/daily-spend-limit" style="display:flex;align-items:center;gap:8px;margin:0;">
+            <span class="text-muted">$</span>
+            <input type="number" name="daily_spend_limit_usd" min="0" max="10000" step="0.01"
+              placeholder="5.00 (default)"
+              value="${targetUser.daily_spend_limit_usd != null ? String(targetUser.daily_spend_limit_usd) : ""}"
+              style="width:120px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font-size:0.9em;">
+            <span class="text-muted text-sm">USD / 24h</span>
+            <button type="submit" style="padding:4px 12px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Save</button>
+          </form>
+          <div class="text-sm text-muted" style="margin-top:4px;">Leave empty for no limit. Default for new users: $5/day.</div>
+        </td></tr>
       </table>
     </div>
     <div class="card"><div class="card-header"><h2>Agents (${agents.length})</h2></div>${agentsHtml}</div>
