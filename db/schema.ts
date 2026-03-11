@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -669,10 +669,10 @@ export async function logSandboxExecution(opts: {
   taskTitle?: string;
   taskDescription?: string;
 }): Promise<number> {
-  const taskDescription = opts.taskDescription ? opts.taskDescription.slice(0, 50_000) : null;
+  const truncatedTaskDescription = opts.taskDescription ? opts.taskDescription.slice(0, 50_000) : null;
   const result = await sql`
     INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description)
-    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${opts.agentId ?? null}, ${opts.taskTitle ?? null}, ${taskDescription})
+    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${opts.agentId ?? null}, ${opts.taskTitle ?? null}, ${truncatedTaskDescription})
     RETURNING id
   `;
   return result[0].id as number;
