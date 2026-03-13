@@ -652,14 +652,20 @@ async function readOutboxSchedules(sandbox: Sandbox): Promise<ScheduleRequest[]>
 }
 
 async function readOutboxScheduleManage(sandbox: Sandbox): Promise<ScheduleManageRequest[]> {
+  const filePath = `${USER_HOME}/.mail/outbox/schedule-manage.json`;
   try {
-    const filePath = `${USER_HOME}/.mail/outbox/schedule-manage.json`;
     const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
     if (!json.trim()) return [];
-    const manages = JSON.parse(json);
-    await sandbox.sh`rm -f ${filePath}`;
-    return Array.isArray(manages) ? manages : [];
-  } catch { return []; }
+    try {
+      const manages = JSON.parse(json);
+      return Array.isArray(manages) ? manages : [];
+    } catch (parseErr) {
+      console.warn(`⚠️ Failed to parse schedule-manage.json, removing malformed file:`, parseErr);
+      return [];
+    }
+  } catch { return []; } finally {
+    try { await sandbox.sh`rm -f ${filePath}`; } catch { /* ignore */ }
+  }
 }
 
 async function readLatestCycleResult(
@@ -754,7 +760,7 @@ function buildTaskFile(taskId: number, task: SandboxTaskInput, attachmentPaths: 
     "(JSON array of objects with: title, description, schedule, is_recurring)", "",
     "If you need to cancel or reschedule existing tasks, write to:",
     `\`${USER_HOME}/.mail/outbox/schedule-manage.json\``,
-    '(JSON array of objects with: action ("cancel"|"reschedule"), title, new_schedule, new_is_recurring)',
+    '(JSON array of objects with: action ("cancel"|"reschedule"), title; for "reschedule" also include new_schedule and optionally new_is_recurring)',
   );
 
   return parts.join("\n");

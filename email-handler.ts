@@ -706,7 +706,11 @@ async function processScheduleManageRequest(userId: number, agentId: number, man
   if (manage.action === "cancel") {
     const count = await cancelScheduledTaskByTitle(userId, agentId, manage.title);
     console.log(`🗑️ Cancelled ${count} scheduled task(s) matching "${manage.title}"`);
-  } else if (manage.action === "reschedule" && manage.new_schedule) {
+  } else if (manage.action === "reschedule") {
+    if (!manage.new_schedule) {
+      console.warn(`⚠️ Schedule manage "reschedule" for "${manage.title}" is missing new_schedule, skipping`);
+      return;
+    }
     const parsed = await parseSchedule(manage.new_schedule);
     const updated = await updateScheduledTaskByTitle(
       userId, agentId, manage.title,
@@ -714,6 +718,6 @@ async function processScheduleManageRequest(userId: number, agentId: number, man
     );
     console.log(`🔄 Rescheduled "${manage.title}" → ${manage.new_schedule}: ${updated ? "success" : "not found"}`);
   } else {
-    console.warn(`⚠️ Unknown schedule manage action: ${manage.action}`);
+    console.warn(`⚠️ Unknown schedule manage action: "${manage.action}" for "${manage.title}"`);
   }
 }

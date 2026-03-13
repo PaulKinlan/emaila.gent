@@ -693,8 +693,15 @@ export async function updateScheduledTaskByTitle(
 ): Promise<boolean> {
   const MIN_FUTURE_MS = 15 * 60 * 1000;
   const nextDate = new Date(nextRunAt);
+  if (isNaN(nextDate.getTime())) {
+    console.warn(`⚠️ Invalid nextRunAt timestamp for task "${title}": ${nextRunAt}, rejecting`);
+    return false;
+  }
   const minDate = new Date(Date.now() + MIN_FUTURE_MS);
   const safeNextRunAt = nextDate > minDate ? nextRunAt : minDate.toISOString();
+  if (safeNextRunAt !== nextRunAt) {
+    console.log(`⚠️ Adjusted next_run_at for task "${title}": ${nextRunAt} → ${safeNextRunAt} (was in the past or too soon)`);
+  }
 
   const result = await sql`
     UPDATE scheduled_tasks
