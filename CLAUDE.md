@@ -485,6 +485,9 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - Always use parameterized SQL queries
 - Emoji prefixes in console.log for traceability
 
+### Schema Documentation
+- **IMPORTANT**: When changing `db/schema.ts` (adding columns, tables, or bumping `SCHEMA_VERSION`), you MUST update the corresponding documentation in this file (`CLAUDE.md`). Keep the schema version number, table definitions, and file structure comment in sync with the actual code.
+
 ### Error Handling
 - Every sandbox execution is wrapped in try/catch
 - Task failures still send a notification email
