@@ -1049,6 +1049,7 @@ export async function deleteAgent(
 
   await sql.begin(async (tx) => {
     await tx`DELETE FROM scheduled_tasks WHERE agent_id = ${agentId}`;
+    await tx`UPDATE sandbox_executions SET agent_id = NULL WHERE agent_id = ${agentId}`;
     await tx`DELETE FROM agents WHERE id = ${agentId} AND user_id = ${userId}`;
   });
 

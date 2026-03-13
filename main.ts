@@ -361,7 +361,10 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       return jsonResponse({ error: "Invalid JSON" }, 400);
     }
 
-    const newName = body.name?.trim();
+    if (typeof body.name !== "string") {
+      return jsonResponse({ error: "Name must be a string" }, 400);
+    }
+    const newName = body.name.trim();
     if (!newName || newName.length === 0) {
       return jsonResponse({ error: "Name cannot be empty" }, 400);
     }

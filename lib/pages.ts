@@ -662,6 +662,7 @@ export function dashboardContent(data: DashboardData): string {
         if (!res.ok) { var d = await res.json(); throw new Error(d.error || 'Failed'); }
         var nameSpan = document.getElementById('agent-name-' + agentId);
         nameSpan.querySelector('strong').textContent = newName;
+        input.value = newName;
         cancelRename(agentId);
       } catch (err) {
         alert(err.message || 'Failed to rename agent');
@@ -675,7 +676,7 @@ export function dashboardContent(data: DashboardData): string {
       try {
         var res = await fetch('/api/agents/' + agentId, { method: 'DELETE' });
         if (!res.ok) { var d = await res.json(); throw new Error(d.error || 'Failed'); }
-        btn.closest('tr').remove();
+        window.location.reload();
       } catch (err) {
         alert(err.message || 'Failed to delete agent');
         btn.textContent = 'Delete';
