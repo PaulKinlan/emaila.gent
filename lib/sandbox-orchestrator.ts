@@ -743,12 +743,15 @@ export async function downloadAgentVolume(
       );
     }
 
-    // Read archive in chunks to avoid holding multiple full copies in memory
+    // Read archive in chunks to avoid holding multiple full copies in memory.
+    // Use tail+head for byte-range extraction instead of dd bs=1 (which does
+    // one syscall per byte and is orders of magnitude slower).
     const data = new Uint8Array(size);
     let offset = 0;
     while (offset < size) {
       const count = Math.min(CHUNK_SIZE, size - offset);
-      const chunkB64 = await sandbox.sh`dd if=${trimmedPath} bs=1 skip=${offset} count=${count} 2>/dev/null | base64 -w 0`.text();
+      const tailStart = offset + 1; // tail -c + is 1-indexed
+      const chunkB64 = await sandbox.sh`tail -c +${tailStart} ${trimmedPath} | head -c ${count} | base64 -w 0`.text();
       const binaryStr = atob(chunkB64.trim());
       for (let i = 0; i < binaryStr.length; i++) {
         data[offset + i] = binaryStr.charCodeAt(i);
