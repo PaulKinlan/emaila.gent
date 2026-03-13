@@ -75,11 +75,19 @@ An email-based personal AI agent built on Deno Deploy with PostgreSQL. Users int
 └────────────────────────────────────────────────────────────────┘
 ```
 
+## Project Plan
+
+See **PLAN.md** for the project vision, roadmap, and feature backlog. When implementing features:
+- Check items off the roadmap in PLAN.md as they are completed
+- After implementing a feature, consider whether it suggests new roadmap items or feature ideas — add them to PLAN.md if so
+- Keep the "Current Status" section in PLAN.md accurate as the project evolves
+
 ## File Structure
 
 ```
 emaila.gent/
   CLAUDE.md                    — This file. System docs and conventions.
+  PLAN.md                      — Project vision, roadmap, and feature backlog.
   README.md                    — Project overview
   main.ts                      — HTTP server: routes, auth, dashboard, cron (Deno Deploy entry)
   email-handler.ts             — Email ingestion → filtering → verification or sandbox execution
