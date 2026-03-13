@@ -41,6 +41,14 @@ import {
   MAX_AGENTS_PER_USER,
   updateUserRateLimit,
   updateUserDailySpendLimit,
+  getTenantByDomain,
+  getDefaultTenant,
+  getTenantById,
+  getAllTenants,
+  createTenant,
+  updateTenant,
+  tenantDefaultAgentAddress,
+  type Tenant,
 } from "./db/schema.ts";
 import {
   sendMagicLink,
@@ -60,6 +68,8 @@ import {
   adminDashboardContent,
   adminUserDetailContent,
   executionDetailPage,
+  adminTenantsPage,
+  adminTenantFormPage,
   jsonResponse,
   htmlResponse,
   redirect,
@@ -76,7 +86,15 @@ import { runScheduledTasks } from "./task-runner.ts";
 import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
 import { monitorSandboxes } from "./sandbox-monitor.ts";
 
-const AGENT_EMAIL = "agent@emaila.gent";
+/** Resolve the tenant from the request's Host header, falling back to default. */
+async function resolveTenantFromRequest(req: Request): Promise<Tenant> {
+  try {
+    const host = new URL(req.url).hostname;
+    const tenant = await getTenantByDomain(host);
+    if (tenant) return tenant;
+  } catch { /* fallback */ }
+  return await getDefaultTenant();
+}
 
 // ============ CRON: Scheduled task runner ============
 
@@ -194,16 +212,19 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
   // ============ PUBLIC ROUTES ============
 
+  // Resolve tenant from Host header (cached, fast)
+  const tenant = await resolveTenantFromRequest(req);
+
   if (url.pathname === "/") {
     const user = await getSessionUser(req);
     const cacheHeaders = user
       ? { "Cache-Control": "private, no-store" }
       : { "Cache-Control": "public, max-age=300", "Vary": "Cookie" };
-    return htmlResponse(homePage(user), 200, cacheHeaders);
+    return htmlResponse(homePage(user, tenant), 200, cacheHeaders);
   }
 
   if (url.pathname === "/login") {
-    return htmlResponse(loginPage(), 200, { "Cache-Control": "public, max-age=300" });
+    return htmlResponse(loginPage(undefined, undefined, tenant), 200, { "Cache-Control": "public, max-age=300" });
   }
 
   if (url.pathname === "/auth/send-link" && req.method === "POST") {
@@ -211,27 +232,27 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     const email = (formData.get("email") as string || "").trim().toLowerCase();
 
     if (!email || !email.includes("@")) {
-      return htmlResponse(loginPage(undefined, "Please enter a valid email address."));
+      return htmlResponse(loginPage(undefined, "Please enter a valid email address.", tenant));
     }
 
-    const result = await sendMagicLink(email, baseUrl);
+    const result = await sendMagicLink(email, baseUrl, tenant);
     if (!result.success) {
-      return htmlResponse(loginPage(undefined, result.error || "Something went wrong."));
+      return htmlResponse(loginPage(undefined, result.error || "Something went wrong.", tenant));
     }
 
-    return htmlResponse(magicLinkSentPage(email));
+    return htmlResponse(magicLinkSentPage(email, tenant));
   }
 
   if (url.pathname === "/auth/verify") {
     const token = url.searchParams.get("token") || "";
     if (!token) {
-      return htmlResponse(authErrorPage("No token provided."), 400);
+      return htmlResponse(authErrorPage("No token provided.", tenant), 400);
     }
 
     const result = await verifyMagicToken(token);
     if (!result) {
       return htmlResponse(
-        authErrorPage("This link has expired or has already been used. Please request a new one."),
+        authErrorPage("This link has expired or has already been used. Please request a new one.", tenant),
         401,
       );
     }
@@ -252,13 +273,14 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
   if (url.pathname === "/verify-email") {
     const token = url.searchParams.get("token") || "";
     if (!token) {
-      return htmlResponse(authErrorPage("No verification token provided."), 400);
+      return htmlResponse(authErrorPage("No verification token provided.", tenant), 400);
     }
 
     const userId = await verifyEmailToken(token);
     if (userId === null) {
+      const agentEmail = tenantDefaultAgentAddress(tenant);
       return htmlResponse(
-        authErrorPage(`This verification link has expired or has already been used. Send another email to ${AGENT_EMAIL} and you'll receive a new link.`),
+        authErrorPage(`This verification link has expired or has already been used. Send another email to ${agentEmail} and you'll receive a new link.`, tenant),
         401,
       );
     }
@@ -282,7 +304,9 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
       // Seed default daily proactive suggestions cron for the user's default agent
       try {
-        const { agent } = await getOrCreateAgent(user.id, "agent@emaila.gent");
+        const userTenant = user.tenant_id ? (await getTenantById(user.tenant_id)) ?? tenant : tenant;
+        const defaultAgentAddr = tenantDefaultAgentAddress(userTenant);
+        const { agent } = await getOrCreateAgent(user.id, defaultAgentAddr, userTenant.id, userTenant.default_agent_local);
         await seedProactiveSuggestionsTask(user.id, agent.id);
       } catch (err) {
         console.error(`Failed to seed proactive suggestions for ${user.email}:`, err);
@@ -321,8 +345,9 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
         totalExecutions: Number(statsResult[0].count),
         totalCost: Number(statsResult[0].total),
+        tenant,
       });
-    });
+    }, tenant);
   }
 
   // ============ DELETE SCHEDULED TASK ============
@@ -466,13 +491,16 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
     const rows = await sql`
-      SELECT id AS user_id FROM users WHERE status = 'verified'
+      SELECT id AS user_id, tenant_id FROM users WHERE status = 'verified'
     `;
 
     let seeded = 0;
     for (const row of rows) {
       try {
-        const { agent } = await getOrCreateAgent(row.user_id as number, "agent@emaila.gent");
+        const userTenantId = row.tenant_id as number | null;
+        const userTenant = userTenantId ? (await getTenantById(userTenantId)) ?? tenant : tenant;
+        const defaultAgentAddr = tenantDefaultAgentAddress(userTenant);
+        const { agent } = await getOrCreateAgent(row.user_id as number, defaultAgentAddr, userTenant.id, userTenant.default_agent_local);
         const created = await seedProactiveSuggestionsTask(
           row.user_id as number,
           agent.id,
@@ -485,6 +513,96 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     console.log(`🌅 Admin ${user.email} backfilled proactive suggestions: ${seeded} new task(s) for ${rows.length} verified user(s)`);
     return jsonResponse({ ok: true, verified_users: rows.length, tasks_seeded: seeded });
+  }
+
+  // ============ ADMIN: Tenant management ============
+
+  if (url.pathname === "/admin/tenants" && req.method === "GET") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const tenants = await getAllTenants();
+    return htmlResponse(adminTenantsPage(tenants, user));
+  }
+
+  if (url.pathname === "/admin/tenants/new" && req.method === "GET") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    return htmlResponse(adminTenantFormPage(user));
+  }
+
+  if (url.pathname === "/admin/tenants" && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const formData = await req.formData();
+    const domain = (formData.get("domain") as string || "").trim().toLowerCase();
+    const displayName = (formData.get("display_name") as string || "").trim();
+    const baseUrlVal = (formData.get("base_url") as string || "").trim();
+    const fromName = (formData.get("from_name") as string || "").trim();
+    const defaultAgentLocal = (formData.get("default_agent_local") as string || "agent").trim();
+    const brandColor = (formData.get("brand_color") as string || "#2563eb").trim();
+
+    if (!domain || !displayName || !baseUrlVal || !fromName) {
+      return htmlResponse("<h1>400 — All fields are required</h1>", 400);
+    }
+
+    try {
+      await createTenant({ domain, displayName, baseUrl: baseUrlVal, fromName, defaultAgentLocal, brandColor });
+      console.log(`🏢 Admin ${user.email} created tenant: ${domain}`);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes("duplicate") || errMsg.includes("23505")) {
+        return htmlResponse(`<h1>400 — Tenant with domain "${domain}" already exists</h1>`, 400);
+      }
+      throw err;
+    }
+
+    return redirect("/admin/tenants");
+  }
+
+  const tenantEditMatch = url.pathname.match(/^\/admin\/tenants\/(\d+)$/);
+  if (tenantEditMatch && req.method === "GET") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const tenantId = parseInt(tenantEditMatch[1], 10);
+    const editTenant = await getTenantById(tenantId);
+    if (!editTenant) return htmlResponse("<h1>404 — Tenant not found</h1>", 404);
+
+    return htmlResponse(adminTenantFormPage(user, editTenant));
+  }
+
+  if (tenantEditMatch && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const tenantId = parseInt(tenantEditMatch[1], 10);
+    const formData = await req.formData();
+    const displayName = (formData.get("display_name") as string || "").trim();
+    const baseUrlVal = (formData.get("base_url") as string || "").trim();
+    const fromName = (formData.get("from_name") as string || "").trim();
+    const defaultAgentLocal = (formData.get("default_agent_local") as string || "").trim();
+    const brandColor = (formData.get("brand_color") as string || "").trim();
+    const isActive = formData.has("is_active");
+
+    await updateTenant(tenantId, {
+      displayName: displayName || undefined,
+      baseUrl: baseUrlVal || undefined,
+      fromName: fromName || undefined,
+      defaultAgentLocal: defaultAgentLocal || undefined,
+      brandColor: brandColor || undefined,
+      isActive,
+    });
+    console.log(`🏢 Admin ${user.email} updated tenant ${tenantId}`);
+
+    return redirect("/admin/tenants");
   }
 
   // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
@@ -736,7 +854,8 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     }
 
     return jsonResponse({
-      name: "emaila.gent",
+      name: tenant.display_name,
+      domain: tenant.domain,
       version: "v2 (Deno Deploy + PostgreSQL)",
       status: "running",
       stats: {
@@ -744,7 +863,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         total_executions: Number(executions[0].count),
         scheduled_tasks_by_status: tasksByStatus,
       },
-      email: AGENT_EMAIL,
+      email: tenantDefaultAgentAddress(tenant),
     });
   }
 

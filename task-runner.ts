@@ -20,13 +20,16 @@ import {
   rescheduleTask,
   resetStaleRunningTasks,
   addScheduledTask,
+  getTenantById,
+  getDefaultTenant,
+  tenantDefaultAgentAddress,
+  tenantFromAddress,
   type AgentV2,
+  type Tenant,
 } from "./db/schema.ts";
 import { sendEmail } from "./lib/email.ts";
 import { executeSandboxTask, type ScheduleRequest, type FileAttachment } from "./lib/sandbox-orchestrator.ts";
 import { getNextRecurrence, parseSchedule } from "./lib/scheduler.ts";
-
-const AGENT_EMAIL = "agent@emaila.gent";
 
 export async function runScheduledTasks() {
   console.log(`⏰ Task runner started at ${new Date().toISOString()}`);
@@ -58,23 +61,29 @@ export async function runScheduledTasks() {
       continue;
     }
 
-    // Resolve the agent for this task (outside try so it's available in catch for failure emails)
+    // Resolve the agent and tenant for this task
     let agent: AgentV2 | null = null;
+    let tenant: Tenant | null = null;
 
     try {
+      // Resolve tenant from user
+      tenant = user.tenant_id ? (await getTenantById(user.tenant_id)) : null;
+      if (!tenant) tenant = await getDefaultTenant();
+      const defaultAgentAddr = tenantDefaultAgentAddress(tenant);
+
       // Status is already 'running' from the atomic claim in getScheduledTasksDue
       if (task.agent_id) {
         const a = await getAgentById(task.agent_id);
         if (!a) {
           console.error(`❌ Agent ${task.agent_id} not found for task ${task.id}, falling back to default`);
-          const { agent: defaultAgent } = await getOrCreateAgent(user.id, "agent@emaila.gent");
+          const { agent: defaultAgent } = await getOrCreateAgent(user.id, defaultAgentAddr, tenant.id, tenant.default_agent_local);
           agent = defaultAgent;
         } else {
           agent = a;
         }
       } else {
         // Legacy task without agent_id — use default agent
-        const { agent: defaultAgent } = await getOrCreateAgent(user.id, "agent@emaila.gent");
+        const { agent: defaultAgent } = await getOrCreateAgent(user.id, defaultAgentAddr, tenant.id, tenant.default_agent_local);
         agent = defaultAgent;
       }
 
@@ -199,8 +208,9 @@ ${htmlBody}
       console.error(`❌ Task ${task.id} failed:`, errMsg);
 
       // Notify user of failure — use resolved agent for consistent from/replyTo
-      const failAddress = agent?.agent_address || AGENT_EMAIL;
-      const failFrom = agent ? `${agent.agent_name} <${failAddress}>` : undefined;
+      const failTenant = tenant ?? await getDefaultTenant();
+      const failAddress = agent?.agent_address || tenantDefaultAgentAddress(failTenant);
+      const failFrom = agent ? `${agent.agent_name} <${failAddress}>` : tenantFromAddress(failTenant);
       try {
         await sendEmail({
           from: failFrom,

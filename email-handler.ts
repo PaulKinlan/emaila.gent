@@ -25,8 +25,14 @@ import {
   checkDailySpendLimit,
   countPendingEmails,
   extractEmail,
+  getAllActiveTenants,
+  getDefaultTenant,
+  getTenantById,
+  tenantDefaultAgentAddress,
+  tenantFromAddress,
   type UserV2,
   type AgentV2,
+  type Tenant,
 } from "./db/schema.ts";
 import { sendEmail, type InboundEmail } from "./lib/email.ts";
 import { isBlockedSender, isAutomatedEmail } from "./lib/email-filter.ts";
@@ -38,20 +44,36 @@ import {
 import { type InboundAttachment } from "./lib/email.ts";
 import { parseSchedule } from "./lib/scheduler.ts";
 
-const AGENT_EMAIL = "agent@emaila.gent";
-const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
+/**
+ * Resolve which agent address and tenant were targeted from the To: addresses.
+ * Checks all active tenant domains dynamically.
+ */
+async function resolveAgentAndTenant(toAddresses: string[]): Promise<{ agentAddress: string; tenant: Tenant }> {
+  const tenants = await getAllActiveTenants();
+  const tenantDomains = new Map(tenants.map((t) => [t.domain, t]));
+
+  if (toAddresses && toAddresses.length > 0) {
+    for (const addr of toAddresses) {
+      const bare = extractEmail(addr);
+      const domain = bare.split("@")[1];
+      if (domain && tenantDomains.has(domain)) {
+        return { agentAddress: bare, tenant: tenantDomains.get(domain)! };
+      }
+    }
+  }
+
+  // Fallback to default tenant
+  const defaultTenant = await getDefaultTenant();
+  return { agentAddress: tenantDefaultAgentAddress(defaultTenant), tenant: defaultTenant };
+}
 
 /**
- * Resolve which @emaila.gent agent address was targeted.
- * Picks the first @emaila.gent address from the To: header.
+ * Check if an email is from one of our own tenant domains (self-send loop prevention).
  */
-function resolveAgentAddress(toAddresses: string[]): string {
-  if (!toAddresses || toAddresses.length === 0) return AGENT_EMAIL;
-  for (const addr of toAddresses) {
-    const bare = extractEmail(addr);
-    if (bare.endsWith("@emaila.gent")) return bare;
-  }
-  return AGENT_EMAIL;
+async function isFromOurDomain(fromAddress: string): Promise<boolean> {
+  const tenants = await getAllActiveTenants();
+  const senderDomain = extractEmail(fromAddress).split("@")[1];
+  return tenants.some((t) => t.domain === senderDomain);
 }
 
 /**
@@ -156,15 +178,18 @@ function serializeAttachments(email: InboundEmail): string | undefined {
 
 // ============ VERIFICATION EMAIL ============
 
-async function sendVerificationEmail(user: UserV2, token: string, isFirstEmail: boolean) {
-  const verifyUrl = `${BASE_URL}/verify-email?token=${token}`;
+async function sendVerificationEmail(user: UserV2, token: string, isFirstEmail: boolean, tenant: Tenant) {
+  const verifyUrl = `${tenant.base_url}/verify-email?token=${token}`;
+  const agentEmail = tenantDefaultAgentAddress(tenant);
+  const fromAddr = tenantFromAddress(tenant);
 
   if (isFirstEmail) {
     await sendEmail({
+      from: fromAddr,
       to: user.email,
-      subject: "Welcome to emaila.gent — please verify your email",
-      replyTo: AGENT_EMAIL,
-      text: `Welcome to emaila.gent!
+      subject: tenant.welcome_subject || `Welcome to ${tenant.display_name} — please verify your email`,
+      replyTo: agentEmail,
+      text: `Welcome to ${tenant.display_name}!
 
 Before I can process your emails, I need to verify that this is really you.
 
@@ -173,7 +198,7 @@ ${verifyUrl}
 
 This link expires in 24 hours.
 
-Once verified, you'll have your own personal AI agent — just email ${AGENT_EMAIL}. Here's what you can do:
+Once verified, you'll have your own personal AI agent — just email ${agentEmail}. Here's what you can do:
 
 REMEMBER ANYTHING
   "I work at Acme Corp" / "My dentist is Dr. Lee at 555-1234"
@@ -208,18 +233,18 @@ PERSONALIZE
 
 Your first email has been saved and will be processed as soon as you verify.
 
-— Email Agent`,
+— ${tenant.from_name}`,
       html: `<!DOCTYPE html>
 <html><head><meta charset="utf-8"></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 560px; margin: 0 auto; padding: 24px;">
-  <h2 style="margin-top: 0;">Welcome to emaila.gent!</h2>
+  <h2 style="margin-top: 0;">Welcome to ${tenant.display_name}!</h2>
   <p>Before I can process your emails, I need to verify that this is really you.</p>
   <div style="text-align: center; margin: 24px 0;">
-    <a href="${verifyUrl}" style="display: inline-block; background: #2563eb; color: white; padding: 14px 32px; border-radius: 8px; text-decoration: none; font-weight: 600;">Verify My Email Address</a>
+    <a href="${verifyUrl}" style="display: inline-block; background: ${tenant.brand_color}; color: white; padding: 14px 32px; border-radius: 8px; text-decoration: none; font-weight: 600;">Verify My Email Address</a>
   </div>
   <p style="color: #666; font-size: 0.9em;">This link expires in 24 hours.</p>
   <hr style="border: none; border-top: 1px solid #e5e5e5; margin: 24px 0;">
-  <p>Once verified, you'll have your own personal AI agent. Just email <strong>${AGENT_EMAIL}</strong> — here's what you can do:</p>
+  <p>Once verified, you'll have your own personal AI agent. Just email <strong>${agentEmail}</strong> — here's what you can do:</p>
   <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
     <tr>
       <td style="padding: 10px 0; vertical-align: top; width: 30px;">🧠</td>
@@ -278,30 +303,31 @@ Your first email has been saved and will be processed as soon as you verify.
       </td>
     </tr>
   </table>
-  <p style="background: #f0f9ff; padding: 12px 16px; border-radius: 8px; border-left: 3px solid #2563eb;">
+  <p style="background: #f0f9ff; padding: 12px 16px; border-radius: 8px; border-left: 3px solid ${tenant.brand_color};">
     <strong>Your first email has been saved</strong> and will be processed as soon as you verify.
   </p>
 </body></html>`,
     });
   } else {
     await sendEmail({
+      from: fromAddr,
       to: user.email,
-      subject: "emaila.gent — please verify to process your emails",
-      replyTo: AGENT_EMAIL,
+      subject: `${tenant.display_name} — please verify to process your emails`,
+      replyTo: agentEmail,
       text: `Hi! I've saved your email, but I still need you to verify your email address before I can process anything.
 
 Click here to verify: ${verifyUrl}
 
 This link expires in 24 hours. Once you verify, all your saved emails will be processed.
 
-— Email Agent`,
+— ${tenant.from_name}`,
       html: `<!DOCTYPE html>
 <html><head><meta charset="utf-8"></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
-  <h2 style="margin-top: 0;">emaila.gent</h2>
+  <h2 style="margin-top: 0;">${tenant.display_name}</h2>
   <p>I've saved your email, but I still need you to verify your email address.</p>
   <div style="text-align: center; margin: 24px 0;">
-    <a href="${verifyUrl}" style="display: inline-block; background: #2563eb; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">Verify My Email</a>
+    <a href="${verifyUrl}" style="display: inline-block; background: ${tenant.brand_color}; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">Verify My Email</a>
   </div>
   <p style="color: #666; font-size: 0.9em;">This link expires in 24 hours. Once you verify, all your saved emails will be processed.</p>
 </body></html>`,
@@ -314,9 +340,9 @@ This link expires in 24 hours. Once you verify, all your saved emails will be pr
 export async function handleInboundEmail(email: InboundEmail) {
   console.log(`📧 Email received from: ${email.from}, to: ${email.to?.join(", ")}, subject: ${email.subject}`);
 
-  // Guard against self-send loops
-  if (email.from.includes("@emaila.gent")) {
-    console.log("🚫 Ignoring email from @emaila.gent (self-send loop prevention)");
+  // Guard against self-send loops (check all tenant domains)
+  if (await isFromOurDomain(email.from)) {
+    console.log(`🚫 Ignoring email from ${email.from} (self-send loop prevention)`);
     return;
   }
 
@@ -345,12 +371,13 @@ export async function handleInboundEmail(email: InboundEmail) {
 
   await initDatabase();
 
-  // Resolve which agent was targeted from the To: address
-  const agentAddress = resolveAgentAddress(email.to);
-  console.log(`🤖 Target agent address: ${agentAddress}`);
+  // Resolve which agent and tenant were targeted from the To: address
+  const { agentAddress, tenant } = await resolveAgentAndTenant(email.to);
+  const agentEmail = tenantDefaultAgentAddress(tenant);
+  console.log(`🤖 Target agent address: ${agentAddress} (tenant: ${tenant.domain})`);
 
-  // 1. Get or create user
-  const { user, isNew } = await getOrCreateUserV2(email.from);
+  // 1. Get or create user (scoped to tenant)
+  const { user, isNew } = await getOrCreateUserV2(email.from, undefined, tenant.id);
   console.log(`👤 User: ${user.email} (id: ${user.id}, status: ${user.status}, isNew: ${isNew})`);
 
   // 2. Check if user needs verification
@@ -369,6 +396,7 @@ export async function handleInboundEmail(email: InboundEmail) {
         body,
         attachmentsJson,
         agentAddress,
+        tenantId: tenant.id,
       });
     } else {
       console.log(`🚫 Pending email cap reached for ${user.email} (${pendingCount} stored), not storing`);
@@ -383,8 +411,8 @@ export async function handleInboundEmail(email: InboundEmail) {
     }
 
     try {
-      await sendVerificationEmail(user, token, isNew);
-      console.log(`📤 Verification email sent to ${user.email}`);
+      await sendVerificationEmail(user, token, isNew, tenant);
+      console.log(`📤 Verification email sent to ${user.email} (tenant: ${tenant.domain})`);
     } catch (err) {
       console.error("Failed to send verification email:", err);
     }
@@ -395,7 +423,7 @@ export async function handleInboundEmail(email: InboundEmail) {
   // 3. User is verified — resolve/create agent and process
   let agent: AgentV2;
   try {
-    ({ agent } = await getOrCreateAgent(user.id, agentAddress));
+    ({ agent } = await getOrCreateAgent(user.id, agentAddress, tenant.id, tenant.default_agent_local));
   } catch (err) {
     if (err instanceof AgentLimitError) {
       console.log(`🚫 Agent limit reached for user ${user.email}, sending rejection email`);
@@ -403,10 +431,11 @@ export async function handleInboundEmail(email: InboundEmail) {
         const existingAgents = await getUserAgents(user.id);
         const agentList = existingAgents.map((a) => `  • ${a.agent_name} (${a.agent_address})`).join("\n");
         await sendEmail({
+          from: tenantFromAddress(tenant),
           to: user.email,
           subject: `Re: ${email.subject || "Your message"}`,
           text: `Hi! You've reached the maximum of ${err.limit} email agents.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead. Each agent has its own memory, tasks, and personality — so they're ready to help!\n\nIf you need to free up a slot, visit your dashboard to manage your agents.`,
-          replyTo: AGENT_EMAIL,
+          replyTo: agentEmail,
         });
       } catch (notifyErr) {
         console.error("Failed to send agent limit rejection email:", notifyErr);
@@ -571,16 +600,19 @@ export async function processPendingEmailsForUser(user: UserV2) {
     return;
   }
 
-  console.log(`📬 Processing ${pendingEmails.length} pending email(s) for ${user.email}`);
+  // Resolve tenant for this user
+  const tenant = user.tenant_id ? (await getTenantById(user.tenant_id)) ?? (await getDefaultTenant()) : await getDefaultTenant();
+
+  console.log(`📬 Processing ${pendingEmails.length} pending email(s) for ${user.email} (tenant: ${tenant.domain})`);
 
   for (const pending of pendingEmails) {
     const subject = pending.subject || "Your message";
-    const agentAddress = pending.agent_address || AGENT_EMAIL;
+    const agentAddress = pending.agent_address || tenantDefaultAgentAddress(tenant);
 
     // Resolve/create the agent for this pending email
     let agent: AgentV2;
     try {
-      ({ agent } = await getOrCreateAgent(user.id, agentAddress));
+      ({ agent } = await getOrCreateAgent(user.id, agentAddress, tenant.id, tenant.default_agent_local));
     } catch (err) {
       if (err instanceof AgentLimitError) {
         console.log(`🚫 Agent limit reached while replaying pending email to ${agentAddress} for user ${user.email}, skipping`);
@@ -588,10 +620,11 @@ export async function processPendingEmailsForUser(user: UserV2) {
           const existingAgents = await getUserAgents(user.id);
           const agentList = existingAgents.map((a) => `  • ${a.agent_name} (${a.agent_address})`).join("\n");
           await sendEmail({
+            from: tenantFromAddress(tenant),
             to: user.email,
             subject: `Re: ${subject}`,
             text: `Hi! You've reached the maximum of ${err.limit} email agents, so I couldn't create an agent at ${agentAddress}.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead.`,
-            replyTo: AGENT_EMAIL,
+            replyTo: tenantDefaultAgentAddress(tenant),
           });
         } catch (notifyErr) {
           console.error("Failed to send agent limit notification email:", notifyErr);

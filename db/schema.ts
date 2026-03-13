@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -163,7 +163,31 @@ async function migrateSchema() {
     )
   `;
 
-  // Agents table — each user can have multiple agents, one per @emaila.gent address
+  // Tenants table — each tenant is a domain that can receive/send email
+  await sql`
+    CREATE TABLE IF NOT EXISTS tenants (
+      id SERIAL PRIMARY KEY,
+      domain TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      default_agent_local TEXT DEFAULT 'agent',
+      from_name TEXT NOT NULL,
+      brand_color TEXT DEFAULT '#2563eb',
+      welcome_subject TEXT,
+      is_active BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+
+  // Seed the default tenant
+  await sql`
+    INSERT INTO tenants (domain, display_name, base_url, from_name)
+    VALUES ('emaila.gent', 'Email Agent', 'https://emaila.gent', 'Email Agent')
+    ON CONFLICT (domain) DO NOTHING
+  `;
+
+  // Agents table — each user can have multiple agents, one per tenant domain address
   await sql`
     CREATE TABLE IF NOT EXISTS agents (
       id SERIAL PRIMARY KEY,
@@ -209,6 +233,17 @@ async function migrateSchema() {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
   } catch { /* column may already exist */ }
 
+  // Multi-tenant: add tenant_id to users, agents, pending_emails
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS tenant_id INTEGER REFERENCES tenants(id)`;
+  } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE agents ADD COLUMN IF NOT EXISTS tenant_id INTEGER REFERENCES tenants(id)`;
+  } catch { /* column may already exist */ }
+  try {
+    await sql`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS tenant_id INTEGER REFERENCES tenants(id)`;
+  } catch { /* column may already exist */ }
+
   // Store the triggering email/task content alongside execution records
   try {
     await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
@@ -223,6 +258,20 @@ async function migrateSchema() {
     await migrateUsersToAgents();
   }
 
+  // Backfill tenant_id for existing rows (set to default tenant)
+  await sql`
+    UPDATE users SET tenant_id = (SELECT id FROM tenants WHERE domain = 'emaila.gent')
+    WHERE tenant_id IS NULL
+  `;
+  await sql`
+    UPDATE agents SET tenant_id = (SELECT id FROM tenants WHERE domain = 'emaila.gent')
+    WHERE tenant_id IS NULL
+  `;
+  await sql`
+    UPDATE pending_emails SET tenant_id = (SELECT id FROM tenants WHERE domain = 'emaila.gent')
+    WHERE tenant_id IS NULL
+  `;
+
   // Create indexes
   const indexes = [
     `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
@@ -235,6 +284,9 @@ async function migrateSchema() {
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_user ON sandbox_executions(user_id, created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_address ON agents(agent_address)`,
+    `CREATE INDEX IF NOT EXISTS idx_tenants_domain ON tenants(domain)`,
+    `CREATE INDEX IF NOT EXISTS idx_users_tenant ON users(tenant_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_agents_tenant ON agents(tenant_id)`,
   ];
 
   for (const idx of indexes) {
@@ -314,6 +366,7 @@ export interface UserV2 {
   name: string | null;
   status: "pending_verification" | "verified";
   is_admin: boolean;
+  tenant_id: number | null;
   max_agents: number | null;
   rate_limit_per_hour: number | null;
   daily_spend_limit_usd: number | null;
@@ -333,6 +386,7 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     name: (row.name as string) || null,
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
+    tenant_id: row.tenant_id != null ? Number(row.tenant_id) : null,
     max_agents: row.max_agents != null ? Number(row.max_agents) : null,
     rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
     daily_spend_limit_usd: row.daily_spend_limit_usd != null ? Number(row.daily_spend_limit_usd) : null,
@@ -348,10 +402,12 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
 
 /**
  * Get or create a user. New users start as 'pending_verification'.
+ * tenantId scopes the user to a specific tenant.
  */
 export async function getOrCreateUserV2(
   rawEmail: string,
   name?: string,
+  tenantId?: number,
 ): Promise<{ user: UserV2; isNew: boolean }> {
   const bareEmail = extractEmail(rawEmail);
   const derivedName = name || extractName(rawEmail);
@@ -363,12 +419,17 @@ export async function getOrCreateUserV2(
     if (derivedName && row.name !== derivedName) {
       await sql`UPDATE users SET name = ${derivedName}, updated_at = NOW() WHERE id = ${row.id}`;
     }
+    // Backfill tenant_id if not set and we have one
+    if (tenantId && row.tenant_id == null) {
+      await sql`UPDATE users SET tenant_id = ${tenantId}, updated_at = NOW() WHERE id = ${row.id}`;
+      row.tenant_id = tenantId;
+    }
     return { user: rowToUser(row), isNew: false };
   }
 
   const result = await sql`
-    INSERT INTO users (email, name, status)
-    VALUES (${bareEmail}, ${derivedName || null}, 'pending_verification')
+    INSERT INTO users (email, name, status, tenant_id)
+    VALUES (${bareEmail}, ${derivedName || null}, 'pending_verification', ${tenantId ?? null})
     RETURNING *
   `;
 
@@ -460,6 +521,7 @@ export interface PendingEmail {
   body: string;
   attachments_json: string | null;
   agent_address: string;
+  tenant_id: number | null;
   created_at: string;
 }
 
@@ -469,10 +531,11 @@ export async function storePendingEmail(opts: {
   body: string;
   attachmentsJson?: string;
   agentAddress?: string;
+  tenantId?: number;
 }): Promise<number> {
   const result = await sql`
-    INSERT INTO pending_emails (user_id, subject, body, attachments_json, agent_address)
-    VALUES (${opts.userId}, ${opts.subject}, ${opts.body}, ${opts.attachmentsJson || null}, ${opts.agentAddress || 'agent@emaila.gent'})
+    INSERT INTO pending_emails (user_id, subject, body, attachments_json, agent_address, tenant_id)
+    VALUES (${opts.userId}, ${opts.subject}, ${opts.body}, ${opts.attachmentsJson || null}, ${opts.agentAddress || 'agent@emaila.gent'}, ${opts.tenantId ?? null})
     RETURNING id
   `;
   return result[0].id as number;
@@ -489,6 +552,7 @@ export async function getPendingEmails(userId: number): Promise<PendingEmail[]> 
     body: row.body as string,
     attachments_json: (row.attachments_json as string) || null,
     agent_address: (row.agent_address as string) || "agent@emaila.gent",
+    tenant_id: row.tenant_id != null ? Number(row.tenant_id) : null,
     created_at: String(row.created_at),
   }));
 }
@@ -786,6 +850,7 @@ export interface AgentV2 {
   agent_address: string;
   agent_name: string;
   is_default: boolean;
+  tenant_id: number | null;
   volume_slug: string | null;
   volume_id: string | null;
   volume_region: string;
@@ -802,6 +867,7 @@ function rowToAgent(row: Record<string, unknown>): AgentV2 {
     agent_address: row.agent_address as string,
     agent_name: row.agent_name as string,
     is_default: row.is_default === true,
+    tenant_id: row.tenant_id != null ? Number(row.tenant_id) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -839,14 +905,17 @@ export class AgentLimitError extends Error {
 }
 
 /**
- * Get or create an agent for a user. Creates on first contact with a new @emaila.gent address.
+ * Get or create an agent for a user. Creates on first contact with a new address.
  * Throws AgentLimitError if the user already has too many agents and the
  * requested address doesn't match an existing one.
- * The default agent (agent@emaila.gent) is always exempt from the limit.
+ * The default agent (e.g. agent@emaila.gent) is always exempt from the limit.
+ * defaultAgentLocal is the local part of the tenant's default agent (e.g. "agent").
  */
 export async function getOrCreateAgent(
   userId: number,
   agentAddress: string,
+  tenantId?: number,
+  defaultAgentLocal?: string,
 ): Promise<{ agent: AgentV2; isNew: boolean }> {
   const addr = agentAddress.toLowerCase();
 
@@ -859,7 +928,8 @@ export async function getOrCreateAgent(
   }
 
   const agentName = deriveAgentName(addr);
-  const isDefault = addr === "agent@emaila.gent";
+  const local = addr.split("@")[0];
+  const isDefault = local === (defaultAgentLocal || "agent");
 
   // Use advisory lock to serialize agent creation per user, preventing
   // concurrent requests from both passing the count check and exceeding the limit.
@@ -888,8 +958,8 @@ export async function getOrCreateAgent(
     }
 
     const insertResult = await tx`
-      INSERT INTO agents (user_id, agent_address, agent_name, is_default)
-      VALUES (${userId}, ${addr}, ${agentName}, ${isDefault})
+      INSERT INTO agents (user_id, agent_address, agent_name, is_default, tenant_id)
+      VALUES (${userId}, ${addr}, ${agentName}, ${isDefault}, ${tenantId ?? null})
       ON CONFLICT (user_id, agent_address) DO NOTHING
       RETURNING *
     `;
@@ -1097,4 +1167,142 @@ export async function updateAgentSandboxId(
   await sql`
     UPDATE agents SET sandbox_id = ${sandboxId}, updated_at = NOW() WHERE id = ${agentId}
   `;
+}
+
+// ============ TENANT TYPES & QUERIES ============
+
+export interface Tenant {
+  id: number;
+  domain: string;
+  display_name: string;
+  base_url: string;
+  default_agent_local: string;
+  from_name: string;
+  brand_color: string;
+  welcome_subject: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+function rowToTenant(row: Record<string, unknown>): Tenant {
+  return {
+    id: row.id as number,
+    domain: row.domain as string,
+    display_name: row.display_name as string,
+    base_url: row.base_url as string,
+    default_agent_local: (row.default_agent_local as string) || "agent",
+    from_name: row.from_name as string,
+    brand_color: (row.brand_color as string) || "#2563eb",
+    welcome_subject: (row.welcome_subject as string) || null,
+    is_active: row.is_active !== false,
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+  };
+}
+
+// In-memory tenant cache with 5-minute TTL
+let tenantCache: { tenants: Tenant[]; fetchedAt: number } | null = null;
+const TENANT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export function invalidateTenantCache() {
+  tenantCache = null;
+}
+
+export async function getAllActiveTenants(): Promise<Tenant[]> {
+  if (tenantCache && Date.now() - tenantCache.fetchedAt < TENANT_CACHE_TTL_MS) {
+    return tenantCache.tenants;
+  }
+  const rows = await sql`SELECT * FROM tenants WHERE is_active = true ORDER BY id ASC`;
+  const tenants = rows.map(rowToTenant);
+  tenantCache = { tenants, fetchedAt: Date.now() };
+  return tenants;
+}
+
+export async function getTenantByDomain(domain: string): Promise<Tenant | null> {
+  const tenants = await getAllActiveTenants();
+  return tenants.find((t) => t.domain === domain) ?? null;
+}
+
+export async function getDefaultTenant(): Promise<Tenant> {
+  const tenants = await getAllActiveTenants();
+  const def = tenants.find((t) => t.domain === "emaila.gent");
+  if (def) return def;
+  // Fallback: fetch directly from DB
+  const rows = await sql`SELECT * FROM tenants WHERE domain = 'emaila.gent'`;
+  if (rows.length > 0) return rowToTenant(rows[0]);
+  // Ultimate fallback
+  return {
+    id: 0, domain: "emaila.gent", display_name: "Email Agent",
+    base_url: "https://emaila.gent", default_agent_local: "agent",
+    from_name: "Email Agent", brand_color: "#2563eb",
+    welcome_subject: null, is_active: true, created_at: "", updated_at: "",
+  };
+}
+
+export async function getTenantById(id: number): Promise<Tenant | null> {
+  const rows = await sql`SELECT * FROM tenants WHERE id = ${id}`;
+  if (rows.length === 0) return null;
+  return rowToTenant(rows[0]);
+}
+
+export async function getAllTenants(): Promise<Tenant[]> {
+  const rows = await sql`SELECT * FROM tenants ORDER BY id ASC`;
+  return rows.map(rowToTenant);
+}
+
+export async function createTenant(data: {
+  domain: string;
+  displayName: string;
+  baseUrl: string;
+  fromName: string;
+  defaultAgentLocal?: string;
+  brandColor?: string;
+  welcomeSubject?: string;
+}): Promise<Tenant> {
+  const rows = await sql`
+    INSERT INTO tenants (domain, display_name, base_url, from_name, default_agent_local, brand_color, welcome_subject)
+    VALUES (${data.domain}, ${data.displayName}, ${data.baseUrl}, ${data.fromName},
+            ${data.defaultAgentLocal || "agent"}, ${data.brandColor || "#2563eb"}, ${data.welcomeSubject || null})
+    RETURNING *
+  `;
+  invalidateTenantCache();
+  return rowToTenant(rows[0]);
+}
+
+export async function updateTenant(id: number, data: {
+  displayName?: string;
+  baseUrl?: string;
+  fromName?: string;
+  defaultAgentLocal?: string;
+  brandColor?: string;
+  welcomeSubject?: string;
+  isActive?: boolean;
+}): Promise<Tenant | null> {
+  const rows = await sql`
+    UPDATE tenants SET
+      display_name = COALESCE(${data.displayName ?? null}, display_name),
+      base_url = COALESCE(${data.baseUrl ?? null}, base_url),
+      from_name = COALESCE(${data.fromName ?? null}, from_name),
+      default_agent_local = COALESCE(${data.defaultAgentLocal ?? null}, default_agent_local),
+      brand_color = COALESCE(${data.brandColor ?? null}, brand_color),
+      welcome_subject = COALESCE(${data.welcomeSubject ?? null}, welcome_subject),
+      is_active = COALESCE(${data.isActive ?? null}, is_active),
+      updated_at = NOW()
+    WHERE id = ${id}
+    RETURNING *
+  `;
+  invalidateTenantCache();
+  if (rows.length === 0) return null;
+  return rowToTenant(rows[0]);
+}
+
+/** Build the default agent email address for a tenant. */
+export function tenantDefaultAgentAddress(t: Tenant): string {
+  return `${t.default_agent_local}@${t.domain}`;
+}
+
+/** Build the From: header value for a tenant's default agent. */
+export function tenantFromAddress(t: Tenant): string {
+  return `${t.from_name} <${t.default_agent_local}@${t.domain}>`;
 }

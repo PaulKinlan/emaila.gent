@@ -13,7 +13,7 @@
 
 import sql from "../db/client.ts";
 import { sendEmail } from "./email.ts";
-import { type UserV2, getUserByEmailV2, extractEmail } from "../db/schema.ts";
+import { type UserV2, type Tenant, getUserByEmailV2, extractEmail, tenantFromAddress, tenantDefaultAgentAddress } from "../db/schema.ts";
 
 /** Generate a random hex token */
 function generateToken(bytes = 32): string {
@@ -26,9 +26,10 @@ function generateToken(bytes = 32): string {
 export async function sendMagicLink(
   userEmail: string,
   baseUrl: string,
+  tenant: Tenant,
 ): Promise<{ success: boolean; error?: string }> {
-  const emailFrom = Deno.env.get("EMAIL_FROM") || "agent@emaila.gent";
-  const replyTo = Deno.env.get("EMAIL_REPLY_TO") || emailFrom;
+  const emailFrom = tenantFromAddress(tenant);
+  const replyTo = tenantDefaultAgentAddress(tenant);
 
   let user = await getUserByEmailV2(userEmail);
   if (!user) {
@@ -44,6 +45,10 @@ export async function sendMagicLink(
         name: (row.name as string) || null,
         status: (row.status as "pending_verification" | "verified") || "verified",
         is_admin: row.is_admin === true,
+        tenant_id: row.tenant_id != null ? Number(row.tenant_id) : null,
+        max_agents: row.max_agents != null ? Number(row.max_agents) : null,
+        rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
+        daily_spend_limit_usd: row.daily_spend_limit_usd != null ? Number(row.daily_spend_limit_usd) : null,
         volume_slug: (row.volume_slug as string) || null,
         volume_id: (row.volume_id as string) || null,
         volume_region: (row.volume_region as string) || "ord",
@@ -73,17 +78,18 @@ export async function sendMagicLink(
 
   try {
     await sendEmail({
+      from: emailFrom,
       to: bareEmail,
-      subject: "Sign in to Email Agent",
+      subject: `Sign in to ${tenant.display_name}`,
       replyTo,
-      text: `Click here to sign in to your Email Agent dashboard:\n\n${magicUrl}\n\nThis link expires in 15 minutes.\n\nIf you didn't request this, just ignore this email.`,
+      text: `Click here to sign in to your ${tenant.display_name} dashboard:\n\n${magicUrl}\n\nThis link expires in 15 minutes.\n\nIf you didn't request this, just ignore this email.`,
       html: `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
-  <h2 style="margin-top: 0;">Email Agent</h2>
+  <h2 style="margin-top: 0;">${tenant.display_name}</h2>
   <p>Click the button below to sign in to your dashboard:</p>
-  <a href="${magicUrl}" style="display: inline-block; background: #2563eb; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; margin: 16px 0;">Sign In</a>
+  <a href="${magicUrl}" style="display: inline-block; background: ${tenant.brand_color}; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; margin: 16px 0;">Sign In</a>
   <p style="color: #666; font-size: 0.9em;">This link expires in 15 minutes.<br>If you didn't request this, just ignore this email.</p>
 </body>
 </html>`,
@@ -128,6 +134,10 @@ export async function verifyMagicToken(
     name: (row.name as string) || null,
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
+    tenant_id: row.tenant_id != null ? Number(row.tenant_id) : null,
+    max_agents: row.max_agents != null ? Number(row.max_agents) : null,
+    rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
+    daily_spend_limit_usd: row.daily_spend_limit_usd != null ? Number(row.daily_spend_limit_usd) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -213,6 +223,10 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
     name: (row.name as string) || null,
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
+    tenant_id: row.tenant_id != null ? Number(row.tenant_id) : null,
+    max_agents: row.max_agents != null ? Number(row.max_agents) : null,
+    rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
+    daily_spend_limit_usd: row.daily_spend_limit_usd != null ? Number(row.daily_spend_limit_usd) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",

@@ -1,13 +1,18 @@
 /**
  * HTML page templates for the web interface.
  *
- * Domain: emaila.gent
- * Email: agent@emaila.gent
+ * Multi-tenant: branding driven by Tenant config.
  */
 
-import { MAX_AGENTS_PER_USER, type UserV2, type AgentV2 } from "../db/schema.ts";
+import { MAX_AGENTS_PER_USER, type UserV2, type AgentV2, type Tenant } from "../db/schema.ts";
 
-const AGENT_EMAIL = "agent@emaila.gent";
+/** Fallback tenant branding when no tenant is resolved. */
+const DEFAULT_TENANT_BRANDING: Tenant = {
+  id: 0, domain: "emaila.gent", display_name: "Email Agent",
+  base_url: "https://emaila.gent", default_agent_local: "agent",
+  from_name: "Email Agent", brand_color: "#2563eb",
+  welcome_subject: null, is_active: true, created_at: "", updated_at: "",
+};
 
 // Shared CSS — extracted to avoid duplication between baseLayout and streaming.
 const SHARED_CSS = `
@@ -159,11 +164,12 @@ const SHARED_CSS = `
       td, th { padding: 6px 8px; }
     }`;
 
-function buildNav(user?: UserV2 | null): string {
+function buildNav(user?: UserV2 | null, tenant?: Tenant): string {
+  const t = tenant ?? DEFAULT_TENANT_BRANDING;
   const adminLink = user?.is_admin ? `<a href="/admin">Admin</a>` : "";
   return user
     ? `<nav>
-        <a href="/" class="logo">Email Agent</a>
+        <a href="/" class="logo">${escapeHtml(t.display_name)}</a>
         <div class="nav-right">
           <span class="nav-user">${escapeHtml(user.email)}</span>
           <a href="/dashboard">Dashboard</a>
@@ -172,7 +178,7 @@ function buildNav(user?: UserV2 | null): string {
         </div>
       </nav>`
     : `<nav>
-        <a href="/" class="logo">Email Agent</a>
+        <a href="/" class="logo">${escapeHtml(t.display_name)}</a>
         <div class="nav-right">
           <a href="/login">Sign in</a>
         </div>
@@ -180,18 +186,22 @@ function buildNav(user?: UserV2 | null): string {
 }
 
 /** Returns everything from <!DOCTYPE> through opening <main> — flushed immediately for streaming. */
-export function baseLayoutHead(title: string, user?: UserV2 | null): string {
+export function baseLayoutHead(title: string, user?: UserV2 | null, tenant?: Tenant): string {
+  const t = tenant ?? DEFAULT_TENANT_BRANDING;
+  const brandOverride = t.brand_color !== "#2563eb"
+    ? `\n    :root { --primary: ${t.brand_color}; }`
+    : "";
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(title)} — emaila.gent</title>
-  <style>${SHARED_CSS}
+  <title>${escapeHtml(title)} — ${escapeHtml(t.display_name)}</title>
+  <style>${SHARED_CSS}${brandOverride}
   </style>
 </head>
 <body>
-  ${buildNav(user)}
+  ${buildNav(user, t)}
   <main>`;
 }
 
@@ -203,8 +213,8 @@ export function baseLayoutFoot(): string {
 }
 
 /** Original buffered layout — used for simple/static pages that don't benefit from streaming. */
-function baseLayout(title: string, content: string, user?: UserV2 | null): string {
-  return `${baseLayoutHead(title, user)}${content}${baseLayoutFoot()}`;
+function baseLayout(title: string, content: string, user?: UserV2 | null, tenant?: Tenant): string {
+  return `${baseLayoutHead(title, user, tenant)}${content}${baseLayoutFoot()}`;
 }
 
 /**
@@ -216,12 +226,13 @@ export function streamingHtmlResponse(
   title: string,
   user: UserV2 | null,
   contentFn: () => Promise<string>,
+  tenant?: Tenant,
 ): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
       // Phase 1: flush the shell immediately (head, CSS, nav, <main>)
-      controller.enqueue(encoder.encode(baseLayoutHead(title, user)));
+      controller.enqueue(encoder.encode(baseLayoutHead(title, user, tenant)));
       try {
         // Phase 2: await data and flush content
         const content = await contentFn();
@@ -295,10 +306,12 @@ function timeAgo(dateStr: string): string {
 
 // ============ PUBLIC PAGES ============
 
-export function homePage(user: UserV2 | null): string {
+export function homePage(user: UserV2 | null, tenant?: Tenant): string {
+  const t = tenant ?? DEFAULT_TENANT_BRANDING;
+  const agentEmail = `${t.default_agent_local}@${t.domain}`;
   const mailtoSubject = encodeURIComponent("Hello!");
-  const mailtoBody = encodeURIComponent("Hi Email Agent! I'd like to get started.");
-  const mailtoLink = `mailto:${AGENT_EMAIL}?subject=${mailtoSubject}&body=${mailtoBody}`;
+  const mailtoBody = encodeURIComponent(`Hi ${t.display_name}! I'd like to get started.`);
+  const mailtoLink = `mailto:${agentEmail}?subject=${mailtoSubject}&body=${mailtoBody}`;
 
   const ctaButton = user
     ? `<a href="/dashboard" class="btn btn-primary">Go to Dashboard</a>`
@@ -312,9 +325,9 @@ export function homePage(user: UserV2 | null): string {
     "Home",
     `
     <div class="hero">
-      <h1>emaila.gent</h1>
+      <h1>${escapeHtml(t.display_name)}</h1>
       <p class="subtitle">Your personal AI assistant that lives in your inbox. Send an email, get things done.</p>
-      <a href="${mailtoLink}" class="email-box" style="text-decoration: none;">${AGENT_EMAIL}</a>
+      <a href="${mailtoLink}" class="email-box" style="text-decoration: none;">${escapeHtml(agentEmail)}</a>
       <br>
       ${ctaButton}
       ${secondaryAction}
@@ -376,12 +389,15 @@ export function homePage(user: UserV2 | null): string {
     </div>
   `,
     user,
+    t,
   );
 }
 
 // ============ AUTH PAGES ============
 
-export function loginPage(message?: string, error?: string): string {
+export function loginPage(message?: string, error?: string, tenant?: Tenant): string {
+  const t = tenant ?? DEFAULT_TENANT_BRANDING;
+  const agentEmail = `${t.default_agent_local}@${t.domain}`;
   const alert = message
     ? `<div class="alert alert-success">${escapeHtml(message)}</div>`
     : error
@@ -392,8 +408,8 @@ export function loginPage(message?: string, error?: string): string {
     "Sign In",
     `
     <div class="form-card card">
-      <h2>Sign in to emaila.gent</h2>
-      <p class="text-muted text-sm">Enter the email address you use with <strong>${AGENT_EMAIL}</strong> and we'll send you a magic link.</p>
+      <h2>Sign in to ${escapeHtml(t.display_name)}</h2>
+      <p class="text-muted text-sm">Enter the email address you use with <strong>${escapeHtml(agentEmail)}</strong> and we'll send you a magic link.</p>
       ${alert}
       <form method="POST" action="/auth/send-link">
         <input type="email" name="email" placeholder="you@example.com" required autofocus>
@@ -401,10 +417,13 @@ export function loginPage(message?: string, error?: string): string {
       </form>
     </div>
   `,
+    undefined,
+    t,
   );
 }
 
-export function magicLinkSentPage(email: string): string {
+export function magicLinkSentPage(email: string, tenant?: Tenant): string {
+  const t = tenant ?? DEFAULT_TENANT_BRANDING;
   return baseLayout(
     "Check Your Email",
     `
@@ -417,10 +436,13 @@ export function magicLinkSentPage(email: string): string {
       <a href="/login" class="text-sm" style="color: var(--primary);">Try a different email</a>
     </div>
   `,
+    undefined,
+    t,
   );
 }
 
-export function emailVerifiedPage(email: string): string {
+export function emailVerifiedPage(email: string, tenant?: Tenant): string {
+  const t = tenant ?? DEFAULT_TENANT_BRANDING;
   return baseLayout(
     "Email Verified",
     `
@@ -433,10 +455,13 @@ export function emailVerifiedPage(email: string): string {
       <p class="text-sm">You can now <a href="/login" style="color: var(--primary);">sign in to your dashboard</a> to see your executions and scheduled tasks.</p>
     </div>
   `,
+    undefined,
+    t,
   );
 }
 
-export function authErrorPage(message: string): string {
+export function authErrorPage(message: string, tenant?: Tenant): string {
+  const t = tenant ?? DEFAULT_TENANT_BRANDING;
   return baseLayout(
     "Auth Error",
     `
@@ -448,6 +473,8 @@ export function authErrorPage(message: string): string {
       <a href="/login" class="btn btn-primary">Try Again</a>
     </div>
   `,
+    undefined,
+    t,
   );
 }
 
@@ -460,11 +487,14 @@ interface DashboardData {
   scheduledTasks: Record<string, unknown>[];
   totalExecutions: number;
   totalCost: number;
+  tenant?: Tenant;
 }
 
 /** Dashboard content only — for use with streamingHtmlResponse. */
 export function dashboardContent(data: DashboardData): string {
   const { user, agents, executions, scheduledTasks, totalExecutions, totalCost } = data;
+  const t = data.tenant ?? DEFAULT_TENANT_BRANDING;
+  const agentEmail = `${t.default_agent_local}@${t.domain}`;
 
   const pendingTasks = scheduledTasks.filter((t) => t.status === "pending").length;
   const successRate =
@@ -500,7 +530,7 @@ export function dashboardContent(data: DashboardData): string {
   if (executions.length === 0) {
     executionsHtml = `<div class="empty-state">
       <p>No executions yet.</p>
-      <p class="text-sm">Send an email to <strong>${AGENT_EMAIL}</strong> to get started!</p>
+      <p class="text-sm">Send an email to <strong>${escapeHtml(agentEmail)}</strong> to get started!</p>
     </div>`;
   } else {
     const rows = executions
@@ -567,7 +597,7 @@ export function dashboardContent(data: DashboardData): string {
   if (agents.length === 0) {
     agentsHtml = `<div class="empty-state">
       <p>No agents yet.</p>
-      <p class="text-sm">Send an email to <strong>${AGENT_EMAIL}</strong> to create your first agent, or email any address <strong>@emaila.gent</strong> to create a new one!</p>
+      <p class="text-sm">Send an email to <strong>${escapeHtml(agentEmail)}</strong> to create your first agent, or email any address <strong>@${escapeHtml(t.domain)}</strong> to create a new one!</p>
     </div>`;
   } else {
     const agentRows = agents.map((a) => {
@@ -670,7 +700,7 @@ export function dashboardContent(data: DashboardData): string {
 }
 
 export function dashboardPage(data: DashboardData): string {
-  return baseLayout("Dashboard", dashboardContent(data), data.user);
+  return baseLayout("Dashboard", dashboardContent(data), data.user, data.tenant);
 }
 
 // ============ ADMIN DASHBOARD ============
@@ -798,6 +828,12 @@ export function adminDashboardContent(data: AdminDashboardData): string {
           btn.textContent = 'Backfill Proactive Suggestions';
         });
       </script>
+    </div>
+    <div class="card">
+      <div class="card-header"><h2>Tenant Management</h2></div>
+      <div style="padding: 0 1.5rem 1.5rem;">
+        <a href="/admin/tenants" class="btn btn-primary" style="font-size: 0.9em; padding: 8px 16px;">Manage Tenants</a>
+      </div>
     </div>
     <div class="card"><div class="card-header"><h2>Cost Per User</h2></div>${costPerUserHtml}</div>
     <div class="card"><div class="card-header"><h2>All Users</h2></div>
@@ -1092,4 +1128,101 @@ export function redirect(url: string, headers?: Record<string, string>): Respons
     status: 302,
     headers: { Location: url, ...headers },
   });
+}
+
+// ============ ADMIN TENANT PAGES ============
+
+export function adminTenantsPage(tenants: Tenant[], user: UserV2): string {
+  const rows = tenants.map((t) => {
+    const activeBadge = t.is_active
+      ? `<span class="badge badge-success">active</span>`
+      : `<span class="badge badge-error">inactive</span>`;
+    const colorSwatch = `<span style="display:inline-block;width:16px;height:16px;border-radius:4px;background:${escapeHtml(t.brand_color)};vertical-align:middle;margin-right:6px;border:1px solid var(--border);"></span>`;
+    return `<tr>
+      <td class="mono">${escapeHtml(t.domain)}</td>
+      <td>${escapeHtml(t.display_name)}</td>
+      <td>${colorSwatch}${escapeHtml(t.brand_color)}</td>
+      <td>${activeBadge}</td>
+      <td class="text-muted text-sm">${timeAgo(t.created_at)}</td>
+      <td><a href="/admin/tenants/${t.id}" class="exec-link">Edit</a></td>
+    </tr>`;
+  }).join("");
+
+  return baseLayout("Admin — Tenants", `
+    <p><a href="/admin" style="color: var(--primary); text-decoration: none;">&larr; Back to Admin</a></p>
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;">
+      <h1>Tenants</h1>
+      <a href="/admin/tenants/new" class="btn btn-primary" style="font-size: 0.9em; padding: 8px 16px;">Add Tenant</a>
+    </div>
+    <div class="card">
+      <div style="overflow-x: auto;">
+        <table>
+          <thead><tr><th>Domain</th><th>Display Name</th><th>Brand Color</th><th>Status</th><th>Created</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `, user);
+}
+
+export function adminTenantFormPage(user: UserV2, tenant?: Tenant): string {
+  const isEdit = !!tenant;
+  const title = isEdit ? `Edit Tenant: ${tenant!.domain}` : "Add Tenant";
+  const action = isEdit ? `/admin/tenants/${tenant!.id}` : "/admin/tenants";
+
+  return baseLayout(`Admin — ${title}`, `
+    <p><a href="/admin/tenants" style="color: var(--primary); text-decoration: none;">&larr; Back to Tenants</a></p>
+    <h1>${escapeHtml(title)}</h1>
+    <div class="card" style="max-width: 560px;">
+      <form method="POST" action="${action}">
+        <div style="margin-bottom: 16px;">
+          <label style="display:block;font-weight:600;margin-bottom:4px;">Domain</label>
+          <input type="text" name="domain" value="${escapeHtml(tenant?.domain || "")}" placeholder="example.com" required ${isEdit ? "readonly" : ""}
+            style="width:100%;padding:10px 14px;border:1px solid var(--border);border-radius:8px;font-size:1em;${isEdit ? "background:#f5f5f5;" : ""}">
+        </div>
+        <div style="margin-bottom: 16px;">
+          <label style="display:block;font-weight:600;margin-bottom:4px;">Display Name</label>
+          <input type="text" name="display_name" value="${escapeHtml(tenant?.display_name || "")}" placeholder="My Email Agent" required
+            style="width:100%;padding:10px 14px;border:1px solid var(--border);border-radius:8px;font-size:1em;">
+        </div>
+        <div style="margin-bottom: 16px;">
+          <label style="display:block;font-weight:600;margin-bottom:4px;">Base URL</label>
+          <input type="url" name="base_url" value="${escapeHtml(tenant?.base_url || "")}" placeholder="https://example.com" required
+            style="width:100%;padding:10px 14px;border:1px solid var(--border);border-radius:8px;font-size:1em;">
+        </div>
+        <div style="margin-bottom: 16px;">
+          <label style="display:block;font-weight:600;margin-bottom:4px;">From Name</label>
+          <input type="text" name="from_name" value="${escapeHtml(tenant?.from_name || "")}" placeholder="Email Agent" required
+            style="width:100%;padding:10px 14px;border:1px solid var(--border);border-radius:8px;font-size:1em;">
+        </div>
+        <div style="margin-bottom: 16px;">
+          <label style="display:block;font-weight:600;margin-bottom:4px;">Default Agent Local Part</label>
+          <input type="text" name="default_agent_local" value="${escapeHtml(tenant?.default_agent_local || "agent")}" placeholder="agent"
+            style="width:100%;padding:10px 14px;border:1px solid var(--border);border-radius:8px;font-size:1em;">
+        </div>
+        <div style="margin-bottom: 16px;">
+          <label style="display:block;font-weight:600;margin-bottom:4px;">Brand Color</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="color" name="brand_color" value="${escapeHtml(tenant?.brand_color || "#2563eb")}"
+              style="width:48px;height:36px;border:1px solid var(--border);border-radius:6px;cursor:pointer;">
+            <input type="text" id="brand_color_text" value="${escapeHtml(tenant?.brand_color || "#2563eb")}" readonly
+              style="padding:10px 14px;border:1px solid var(--border);border-radius:8px;font-size:1em;font-family:monospace;width:120px;">
+          </div>
+          <script>
+            document.querySelector('input[name="brand_color"]').addEventListener('input', function(e) {
+              document.getElementById('brand_color_text').value = e.target.value;
+            });
+          </script>
+        </div>
+        ${isEdit ? `
+        <div style="margin-bottom: 16px;">
+          <label style="display:flex;align-items:center;gap:8px;font-weight:600;">
+            <input type="checkbox" name="is_active" ${tenant!.is_active ? "checked" : ""}>
+            Active
+          </label>
+        </div>` : ""}
+        <button type="submit" class="btn btn-primary" style="width:100%">${isEdit ? "Update Tenant" : "Create Tenant"}</button>
+      </form>
+    </div>
+  `, user);
 }
