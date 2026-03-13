@@ -578,17 +578,20 @@ export function dashboardContent(data: DashboardData): string {
       const sshBtn = a.volume_slug
         ? `<button class="btn-ssh" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
         : "";
+      const downloadBtn = a.volume_slug
+        ? `<button class="btn-ssh" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
+        : "";
       return `<tr>
         <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
         <td class="mono text-sm">${escapeHtml(a.agent_address)}</td>
         <td>${volumeInfo}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
-        <td>${sshBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
+        <td>${sshBtn} ${downloadBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
       <table>
-        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th><th>SSH</th></tr></thead>
+        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th><th>Actions</th></tr></thead>
         <tbody>${agentRows}</tbody>
       </table>
     </div>`;
@@ -662,6 +665,35 @@ export function dashboardContent(data: DashboardData): string {
         span.textContent = err.message || 'Failed';
         resultEl.replaceChildren(span);
         btn.textContent = 'SSH';
+        btn.disabled = false;
+      }
+    }
+    async function downloadVolume(btn) {
+      const agentId = btn.dataset.agentId;
+      btn.disabled = true;
+      btn.textContent = 'Archiving\u2026';
+      try {
+        const res = await fetch('/api/download/' + agentId, { method: 'POST' });
+        if (!res.ok) {
+          const data = await res.json();
+          throw new Error(data.error || 'Download failed');
+        }
+        const disposition = res.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="([^"]+)"/);
+        const filename = match ? match[1] : 'volume.tar.gz';
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        alert(err.message || 'Download failed');
+      } finally {
+        btn.textContent = 'Download';
         btn.disabled = false;
       }
     }

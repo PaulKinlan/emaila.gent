@@ -607,6 +607,59 @@ export async function exposeSandboxSsh(
   }
 }
 
+/**
+ * Download an agent's entire volume as a .tar.gz archive.
+ * Boots or reconnects the sandbox, creates the archive, reads it back.
+ * Returns the raw bytes and a suggested filename.
+ */
+export async function downloadAgentVolume(
+  user: UserV2,
+  agent: AgentV2,
+): Promise<{ data: Uint8Array; filename: string }> {
+  const MAX_ARCHIVE_SIZE = 100 * 1024 * 1024; // 100MB
+  const ARCHIVE_PATH = "/tmp/volume-archive.tar.gz";
+
+  const client = new Client();
+  const volumeSlug = await ensureAgentVolume(client, user, agent);
+  const { sandbox } = await getOrCreateSandbox(user, agent, volumeSlug);
+
+  try {
+    await ensureDirectories(sandbox);
+
+    // Create tar.gz of the entire volume
+    console.log(`📦 Creating volume archive for agent ${agent.id} (${agent.agent_name})`);
+    await sandbox.sh`tar czf ${ARCHIVE_PATH} -C ${USER_HOME} .`;
+
+    // Check archive size
+    const sizeStr = await sandbox.sh`stat -c '%s' ${ARCHIVE_PATH}`.text();
+    const size = parseInt(sizeStr.trim(), 10);
+    if (size > MAX_ARCHIVE_SIZE) {
+      await sandbox.sh`rm -f ${ARCHIVE_PATH}`;
+      const sizeMb = Math.round(size / 1024 / 1024);
+      throw new Error(
+        `Volume archive is ${sizeMb}MB, exceeding the 100MB limit. Use SSH to download specific files.`
+      );
+    }
+
+    // Read archive as base64 and decode to bytes
+    const base64 = await sandbox.sh`base64 -w 0 ${ARCHIVE_PATH}`.text();
+    const binaryStr = atob(base64.trim());
+    const data = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      data[i] = binaryStr.charCodeAt(i);
+    }
+
+    const safeName = agent.agent_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-+$/, "");
+    const filename = `${safeName}-volume.tar.gz`;
+
+    console.log(`📦 Volume archive ready for agent ${agent.id}: ${filename} (${Math.round(size / 1024)}KB)`);
+    return { data, filename };
+  } finally {
+    try { await sandbox.sh`rm -f ${ARCHIVE_PATH}`; } catch { /* ignore */ }
+    try { await sandbox.close(); } catch { /* ignore */ }
+  }
+}
+
 // ============ READING RESULTS ============
 
 async function readOutboxResponse(sandbox: Sandbox, taskId: number): Promise<string | null> {
