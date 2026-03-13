@@ -676,8 +676,18 @@ export function dashboardContent(data: DashboardData): string {
       try {
         const res = await fetch('/api/download/' + agentId, { method: 'POST' });
         if (!res.ok) {
-          const data = await res.json();
-          throw new Error(data.error || 'Download failed');
+          let errorMsg = 'Download failed';
+          const contentType = res.headers.get('Content-Type') || '';
+          if (contentType.includes('application/json')) {
+            try {
+              const data = await res.json();
+              errorMsg = data.error || errorMsg;
+            } catch { /* ignore JSON parse errors */ }
+          } else {
+            const text = await res.text().catch(() => '');
+            if (text) errorMsg = text.slice(0, 200);
+          }
+          throw new Error(errorMsg);
         }
         const disposition = res.headers.get('Content-Disposition') || '';
         const match = disposition.match(/filename="([^"]+)"/);
