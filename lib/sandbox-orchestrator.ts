@@ -130,6 +130,7 @@ export interface SandboxTaskResult {
   filesCreated: string[];
   fileAttachments: FileAttachment[];
   schedules: ScheduleRequest[];
+  scheduleManages: ScheduleManageRequest[];
   exitCode: number;
   turns: number;
   costUsd: number | null;
@@ -142,6 +143,13 @@ export interface ScheduleRequest {
   description: string;
   schedule: string;
   is_recurring: boolean;
+}
+
+export interface ScheduleManageRequest {
+  action: "cancel" | "reschedule";
+  title: string;
+  new_schedule?: string;       // required for "reschedule"
+  new_is_recurring?: boolean;  // optional for "reschedule", defaults to current value
 }
 
 // ============ VOLUME MANAGEMENT ============
@@ -459,6 +467,7 @@ export async function executeSandboxTask(
     const response = await readOutboxResponse(sandbox, taskId);
     const filesCreated = await readOutboxFiles(sandbox, taskId);
     const schedules = await readOutboxSchedules(sandbox);
+    const scheduleManages = await readOutboxScheduleManage(sandbox);
     const cycleResult = await readLatestCycleResult(sandbox);
 
     let fileAttachments: FileAttachment[] = [];
@@ -523,6 +532,7 @@ export async function executeSandboxTask(
       filesCreated,
       fileAttachments,
       schedules,
+      scheduleManages,
       exitCode,
       turns,
       costUsd,
@@ -549,6 +559,7 @@ export async function executeSandboxTask(
       filesCreated: [],
       fileAttachments: [],
       schedules: [],
+      scheduleManages: [],
       exitCode: 1,
       turns: 0,
       costUsd: null,
@@ -637,6 +648,17 @@ async function readOutboxSchedules(sandbox: Sandbox): Promise<ScheduleRequest[]>
     const schedules = JSON.parse(json);
     await sandbox.sh`rm -f ${filePath}`;
     return Array.isArray(schedules) ? schedules : [];
+  } catch { return []; }
+}
+
+async function readOutboxScheduleManage(sandbox: Sandbox): Promise<ScheduleManageRequest[]> {
+  try {
+    const filePath = `${USER_HOME}/.mail/outbox/schedule-manage.json`;
+    const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
+    if (!json.trim()) return [];
+    const manages = JSON.parse(json);
+    await sandbox.sh`rm -f ${filePath}`;
+    return Array.isArray(manages) ? manages : [];
   } catch { return []; }
 }
 
@@ -729,7 +751,10 @@ function buildTaskFile(taskId: number, task: SandboxTaskInput, attachmentPaths: 
     "(JSON array of absolute paths)", "",
     "If you need to schedule future work, write to:",
     `\`${USER_HOME}/.mail/outbox/schedule.json\``,
-    "(JSON array of objects with: title, description, schedule, is_recurring)",
+    "(JSON array of objects with: title, description, schedule, is_recurring)", "",
+    "If you need to cancel or reschedule existing tasks, write to:",
+    `\`${USER_HOME}/.mail/outbox/schedule-manage.json\``,
+    '(JSON array of objects with: action ("cancel"|"reschedule"), title, new_schedule, new_is_recurring)',
   );
 
   return parts.join("\n");

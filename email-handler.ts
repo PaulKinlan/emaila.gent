@@ -16,6 +16,8 @@ import {
   AgentLimitError,
   getUserAgents,
   addScheduledTask,
+  cancelScheduledTaskByTitle,
+  updateScheduledTaskByTitle,
   storePendingEmail,
   tryCreateVerificationToken,
   getPendingEmails,
@@ -33,6 +35,7 @@ import { isBlockedSender, isAutomatedEmail } from "./lib/email-filter.ts";
 import {
   executeSandboxTask,
   type ScheduleRequest,
+  type ScheduleManageRequest,
   type FileAttachment,
 } from "./lib/sandbox-orchestrator.ts";
 import { type InboundAttachment } from "./lib/email.ts";
@@ -496,6 +499,18 @@ async function processVerifiedEmail(user: UserV2, agent: AgentV2, email: Inbound
     }
   }
 
+  // Process schedule management requests (cancel/reschedule)
+  if (result.scheduleManages.length > 0) {
+    console.log(`🔧 Agent requested ${result.scheduleManages.length} schedule management action(s)`);
+    for (const manage of result.scheduleManages) {
+      try {
+        await processScheduleManageRequest(user.id, agent.id, manage);
+      } catch (err) {
+        console.error(`Failed to process schedule management "${manage.title}":`, err);
+      }
+    }
+  }
+
   // Send reply email — FROM the specific agent address
   const fromAddr = agentFromAddress(agent.agent_name, agent.agent_address);
 
@@ -637,6 +652,12 @@ export async function processPendingEmailsForUser(user: UserV2) {
       }
     }
 
+    if (result.scheduleManages.length > 0) {
+      for (const manage of result.scheduleManages) {
+        try { await processScheduleManageRequest(user.id, agent.id, manage); } catch (err) { console.error(`Failed to process schedule management "${manage.title}":`, err); }
+      }
+    }
+
     const fromAddr = agentFromAddress(agent.agent_name, agent.agent_address);
 
     if (result.response) {
@@ -679,4 +700,20 @@ async function processScheduleRequest(userId: number, agentId: number, schedule:
     isRecurring: schedule.is_recurring,
     agentId,
   });
+}
+
+async function processScheduleManageRequest(userId: number, agentId: number, manage: ScheduleManageRequest) {
+  if (manage.action === "cancel") {
+    const count = await cancelScheduledTaskByTitle(userId, agentId, manage.title);
+    console.log(`🗑️ Cancelled ${count} scheduled task(s) matching "${manage.title}"`);
+  } else if (manage.action === "reschedule" && manage.new_schedule) {
+    const parsed = await parseSchedule(manage.new_schedule);
+    const updated = await updateScheduledTaskByTitle(
+      userId, agentId, manage.title,
+      parsed.nextRunAt, manage.new_schedule, manage.new_is_recurring,
+    );
+    console.log(`🔄 Rescheduled "${manage.title}" → ${manage.new_schedule}: ${updated ? "success" : "not found"}`);
+  } else {
+    console.warn(`⚠️ Unknown schedule manage action: ${manage.action}`);
+  }
 }

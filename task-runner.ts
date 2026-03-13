@@ -20,10 +20,12 @@ import {
   rescheduleTask,
   resetStaleRunningTasks,
   addScheduledTask,
+  cancelScheduledTaskByTitle,
+  updateScheduledTaskByTitle,
   type AgentV2,
 } from "./db/schema.ts";
 import { sendEmail } from "./lib/email.ts";
-import { executeSandboxTask, type ScheduleRequest, type FileAttachment } from "./lib/sandbox-orchestrator.ts";
+import { executeSandboxTask, type ScheduleRequest, type ScheduleManageRequest, type FileAttachment } from "./lib/sandbox-orchestrator.ts";
 import { getNextRecurrence, parseSchedule } from "./lib/scheduler.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
@@ -134,6 +136,28 @@ export async function runScheduledTasks() {
             console.log(`⏰ New schedule from agent: "${schedule.title}" → ${schedule.schedule}`);
           } catch (err) {
             console.error(`Failed to schedule "${schedule.title}":`, err);
+          }
+        }
+      }
+
+      // Process schedule management requests (cancel/reschedule)
+      if (result.scheduleManages.length > 0) {
+        console.log(`🔧 Agent requested ${result.scheduleManages.length} schedule management action(s)`);
+        for (const manage of result.scheduleManages) {
+          try {
+            if (manage.action === "cancel") {
+              const count = await cancelScheduledTaskByTitle(user.id, agent!.id, manage.title);
+              console.log(`🗑️ Cancelled ${count} scheduled task(s) matching "${manage.title}"`);
+            } else if (manage.action === "reschedule" && manage.new_schedule) {
+              const parsed = await parseSchedule(manage.new_schedule);
+              const updated = await updateScheduledTaskByTitle(
+                user.id, agent!.id, manage.title,
+                parsed.nextRunAt, manage.new_schedule, manage.new_is_recurring,
+              );
+              console.log(`🔄 Rescheduled "${manage.title}" → ${manage.new_schedule}: ${updated ? "success" : "not found"}`);
+            }
+          } catch (err) {
+            console.error(`Failed to process schedule management "${manage.title}":`, err);
           }
         }
       }
