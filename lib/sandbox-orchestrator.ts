@@ -607,6 +607,74 @@ export async function exposeSandboxSsh(
   }
 }
 
+/**
+ * Download an agent's entire volume as a .tar.gz archive.
+ * Boots or reconnects the sandbox, creates the archive, reads it back.
+ * Returns the raw bytes and a suggested filename.
+ */
+export async function downloadAgentVolume(
+  user: UserV2,
+  agent: AgentV2,
+): Promise<{ data: Uint8Array; filename: string }> {
+  const MAX_ARCHIVE_SIZE = 100 * 1024 * 1024; // 100MB
+  const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB chunks for base64 reading
+
+  // Acquire sandbox under per-agent lock (same pattern as executeSandboxTask)
+  const { sandbox } = await withSandboxAcquisitionLock(
+    agent.id,
+    async () => {
+      const freshAgent = await getAgentById(agent.id) ?? agent;
+      const client = new Client();
+      const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
+      return getOrCreateSandbox(user, freshAgent, volumeSlug);
+    },
+  );
+
+  // Use a unique temp path to avoid collisions from concurrent downloads
+  const archivePath = await sandbox.sh`mktemp /tmp/volume-archive-XXXXXX.tar.gz`.text();
+  const trimmedPath = archivePath.trim();
+
+  try {
+    await ensureDirectories(sandbox);
+
+    // Create tar.gz of the entire volume
+    console.log(`📦 Creating volume archive for agent ${agent.id} (${agent.agent_name})`);
+    await sandbox.sh`tar czf ${trimmedPath} -C ${USER_HOME} .`;
+
+    // Check archive size
+    const sizeStr = await sandbox.sh`stat -c '%s' ${trimmedPath}`.text();
+    const size = parseInt(sizeStr.trim(), 10);
+    if (size > MAX_ARCHIVE_SIZE) {
+      const sizeMb = Math.round(size / 1024 / 1024);
+      throw new Error(
+        `Volume archive is ${sizeMb}MB, exceeding the 100MB limit. Use SSH to download specific files.`
+      );
+    }
+
+    // Read archive in chunks to avoid holding multiple full copies in memory
+    const data = new Uint8Array(size);
+    let offset = 0;
+    while (offset < size) {
+      const count = Math.min(CHUNK_SIZE, size - offset);
+      const chunkB64 = await sandbox.sh`dd if=${trimmedPath} bs=1 skip=${offset} count=${count} 2>/dev/null | base64 -w 0`.text();
+      const binaryStr = atob(chunkB64.trim());
+      for (let i = 0; i < binaryStr.length; i++) {
+        data[offset + i] = binaryStr.charCodeAt(i);
+      }
+      offset += binaryStr.length;
+    }
+
+    const safeName = agent.agent_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const filename = `${safeName || `agent-${agent.id}`}-volume.tar.gz`;
+
+    console.log(`📦 Volume archive ready for agent ${agent.id}: ${filename} (${Math.round(size / 1024)}KB)`);
+    return { data, filename };
+  } finally {
+    try { await sandbox.sh`rm -f ${trimmedPath}`; } catch { /* ignore */ }
+    try { await sandbox.close(); } catch { /* ignore */ }
+  }
+}
+
 // ============ READING RESULTS ============
 
 async function readOutboxResponse(sandbox: Sandbox, taskId: number): Promise<string | null> {

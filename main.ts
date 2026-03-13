@@ -69,6 +69,7 @@ import {
   isExecutionRunning,
   readRunningExecutionLog,
   exposeSandboxSsh,
+  downloadAgentVolume,
 } from "./lib/sandbox-orchestrator.ts";
 import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail } from "./lib/email.ts";
 import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
@@ -714,6 +715,39 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       const errMsg = err instanceof Error ? err.message : String(err);
       console.error(`❌ SSH expose error for agent ${agentId}:`, errMsg);
       return jsonResponse({ error: "Failed to expose SSH", code: "SSH_EXPOSE_FAILED" }, 500);
+    }
+  }
+
+  // ============ VOLUME DOWNLOAD API ============
+
+  const downloadPathMatch = url.pathname.match(/^\/api\/download\/(\d+)$/);
+  if (downloadPathMatch && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const agentId = parseInt(downloadPathMatch[1], 10);
+
+    const agent = await getAgentById(agentId);
+    if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+    if (agent.user_id !== user.id) return jsonResponse({ error: "Forbidden" }, 403);
+
+    try {
+      const result = await downloadAgentVolume(user, agent);
+      return new Response(result.data, {
+        headers: {
+          "Content-Type": "application/gzip",
+          "Content-Disposition": `attachment; filename="${result.filename}"`,
+          "Content-Length": String(result.data.byteLength),
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error(`❌ Volume download error for agent ${agentId}:`, errMsg);
+      if (errMsg.includes("100MB limit")) {
+        return jsonResponse({ error: errMsg }, 413);
+      }
+      return jsonResponse({ error: "Failed to create volume archive", code: "DOWNLOAD_FAILED" }, 500);
     }
   }
 

@@ -127,13 +127,14 @@ const SHARED_CSS = `
     .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
     .step { text-align: center; padding: 20px; }
     .step-num { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: white; font-weight: 700; font-size: 0.9em; margin-bottom: 8px; }
-    .btn-ssh {
+    .btn-action {
       padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
       background: var(--card-bg); cursor: pointer; font-size: 0.82em; font-weight: 600;
       color: var(--primary); transition: background 0.15s, border-color 0.15s;
+      margin-right: 4px;
     }
-    .btn-ssh:hover { background: #eff6ff; border-color: var(--primary); }
-    .btn-ssh:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-action:hover { background: #eff6ff; border-color: var(--primary); }
+    .btn-action:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-delete-task {
       padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
       background: var(--card-bg); cursor: pointer; font-size: 0.82em; font-weight: 600;
@@ -576,19 +577,22 @@ export function dashboardContent(data: DashboardData): string {
         : `<span class="badge badge-pending">Not provisioned</span>`;
       const defaultBadge = a.is_default ? ` <span class="badge badge-running">default</span>` : "";
       const sshBtn = a.volume_slug
-        ? `<button class="btn-ssh" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
+        ? `<button class="btn-action" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
+        : "";
+      const downloadBtn = a.volume_slug
+        ? `<button class="btn-action" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
         : "";
       return `<tr>
         <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
         <td class="mono text-sm">${escapeHtml(a.agent_address)}</td>
         <td>${volumeInfo}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
-        <td>${sshBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
+        <td>${sshBtn} ${downloadBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
       <table>
-        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th><th>SSH</th></tr></thead>
+        <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th><th>Actions</th></tr></thead>
         <tbody>${agentRows}</tbody>
       </table>
     </div>`;
@@ -662,6 +666,35 @@ export function dashboardContent(data: DashboardData): string {
         span.textContent = err.message || 'Failed';
         resultEl.replaceChildren(span);
         btn.textContent = 'SSH';
+        btn.disabled = false;
+      }
+    }
+    async function downloadVolume(btn) {
+      const agentId = btn.dataset.agentId;
+      btn.disabled = true;
+      btn.textContent = 'Archiving\u2026';
+      try {
+        const res = await fetch('/api/download/' + agentId, { method: 'POST' });
+        if (!res.ok) {
+          const data = await res.json();
+          throw new Error(data.error || 'Download failed');
+        }
+        const disposition = res.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="([^"]+)"/);
+        const filename = match ? match[1] : 'volume.tar.gz';
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        alert(err.message || 'Download failed');
+      } finally {
+        btn.textContent = 'Download';
         btn.disabled = false;
       }
     }
