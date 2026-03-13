@@ -13,6 +13,7 @@
  */
 
 const RESEND_API_URL = "https://api.resend.com";
+const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
 
 export interface SendEmailOptions {
   from?: string;
@@ -180,15 +181,27 @@ async function downloadAttachmentContent(
     throw new Error("No download_url in attachment metadata");
   }
 
+  // Pre-download size check using metadata size when available
+  if (meta.size && meta.size > MAX_ATTACHMENT_SIZE) {
+    throw new Error(`Attachment too large (${(meta.size / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
+  }
+
   const contentResp = await fetch(meta.download_url);
   if (!contentResp.ok) {
     throw new Error(`Attachment download failed (${contentResp.status})`);
   }
+
+  // Pre-download size check using Content-Length header when available
+  const contentLength = contentResp.headers.get("content-length");
+  if (contentLength && parseInt(contentLength, 10) > MAX_ATTACHMENT_SIZE) {
+    await contentResp.body?.cancel();
+    throw new Error(`Attachment too large (${(parseInt(contentLength, 10) / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
+  }
+
   const buffer = await contentResp.arrayBuffer();
   const bytes = new Uint8Array(buffer);
 
-  // Enforce size limit after download (in case metadata size was missing/wrong)
-  const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
+  // Final size check after download (in case metadata/headers were missing or inaccurate)
   if (bytes.length > MAX_ATTACHMENT_SIZE) {
     throw new Error(`Attachment too large (${(bytes.length / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
   }
@@ -284,8 +297,6 @@ async function extractAttachmentsFromRawEmail(downloadUrl: string): Promise<Inbo
 
 function extractAttachmentsFromMimeParts(mimeContent: string, depth: number): InboundAttachment[] {
   if (depth > 3) return []; // Prevent infinite recursion
-
-  const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
   const attachments: InboundAttachment[] = [];
 
   const boundaryMatch = mimeContent.match(/boundary="?([^"\r\n;]+)"?/);
@@ -436,7 +447,6 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
   }
 
   // Download attachment content via the Attachments API
-  const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
   const attachments: InboundAttachment[] = [];
 
   // The retrieve-email endpoint returns attachment metadata (id, filename, etc.)
@@ -487,6 +497,12 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
         const contentResp = await fetch(att.download_url);
         if (!contentResp.ok) {
           throw new Error(`Download failed (${contentResp.status})`);
+        }
+        // Pre-download size check using Content-Length header
+        const contentLength = contentResp.headers.get("content-length");
+        if (contentLength && parseInt(contentLength, 10) > MAX_ATTACHMENT_SIZE) {
+          await contentResp.body?.cancel();
+          throw new Error(`Attachment too large (${(parseInt(contentLength, 10) / 1024 / 1024).toFixed(1)}MB exceeds 10MB limit)`);
         }
         const buffer = await contentResp.arrayBuffer();
         const bytes = new Uint8Array(buffer);
