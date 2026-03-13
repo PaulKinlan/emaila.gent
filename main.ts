@@ -18,6 +18,8 @@
  *   GET  /api/execution/:id/stream — SSE live log stream
  *   GET  /api/stats           — JSON stats
  *   DELETE /api/scheduled-tasks/:id — Delete a scheduled task
+ *   PATCH  /api/agents/:id    — Rename an agent
+ *   DELETE /api/agents/:id    — Delete an agent
  *   POST /webhook/email       — Resend inbound email webhook
  *   GET  /healthz             — Health check
  *
@@ -36,6 +38,8 @@ import {
   getSandboxExecution,
   getSandboxExecutionAdmin,
   deleteScheduledTask,
+  updateAgentName,
+  deleteAgent,
   getOrCreateAgent,
   updateUserMaxAgents,
   MAX_AGENTS_PER_USER,
@@ -338,6 +342,52 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     if (!deleted) return jsonResponse({ error: "Task not found" }, 404);
 
     console.log(`🗑️ User ${user.email} deleted scheduled task ${taskId}`);
+    return jsonResponse({ ok: true });
+  }
+
+  // ============ AGENT MANAGEMENT API ============
+
+  const agentApiMatch = url.pathname.match(/^\/api\/agents\/(\d+)$/);
+
+  if (agentApiMatch && req.method === "PATCH") {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const agentId = parseInt(agentApiMatch[1], 10);
+    let body: { name?: string };
+    try {
+      body = await req.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON" }, 400);
+    }
+
+    const newName = body.name?.trim();
+    if (!newName || newName.length === 0) {
+      return jsonResponse({ error: "Name cannot be empty" }, 400);
+    }
+    if (newName.length > 50) {
+      return jsonResponse({ error: "Name too long (max 50 characters)" }, 400);
+    }
+
+    const updated = await updateAgentName(agentId, user.id, newName);
+    if (!updated) return jsonResponse({ error: "Agent not found" }, 404);
+
+    console.log(`✏️ User ${user.email} renamed agent ${agentId} to "${newName}"`);
+    return jsonResponse({ ok: true, name: newName });
+  }
+
+  if (agentApiMatch && req.method === "DELETE") {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const agentId = parseInt(agentApiMatch[1], 10);
+    const result = await deleteAgent(agentId, user.id);
+
+    if (!result.deleted) {
+      const status = result.error === "Cannot delete the default agent" ? 400 : 404;
+      return jsonResponse({ error: result.error }, status);
+    }
+
     return jsonResponse({ ok: true });
   }
 

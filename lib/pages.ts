@@ -135,6 +135,12 @@ const SHARED_CSS = `
     }
     .btn-action:hover { background: #eff6ff; border-color: var(--primary); }
     .btn-action:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-danger { color: var(--red); }
+    .btn-danger:hover { background: #fef2f2; border-color: var(--red); }
+    .input-inline {
+      padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px;
+      font-size: 0.9rem; background: var(--bg); color: var(--text);
+    }
     .btn-delete-task {
       padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
       background: var(--card-bg); cursor: pointer; font-size: 0.82em; font-weight: 600;
@@ -582,12 +588,23 @@ export function dashboardContent(data: DashboardData): string {
       const downloadBtn = a.volume_slug
         ? `<button class="btn-action" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
         : "";
+      const renameBtn = `<button class="btn-action" onclick="startRename(${a.id})">Rename</button>`;
+      const deleteBtn = !a.is_default
+        ? `<button class="btn-action btn-danger" data-agent-id="${a.id}" onclick="deleteAgent(this)">Delete</button>`
+        : "";
       return `<tr>
-        <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
+        <td>
+          <span class="agent-name" id="agent-name-${a.id}"><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</span>
+          <span class="agent-name-edit" id="agent-name-edit-${a.id}" style="display:none">
+            <input type="text" value="${escapeHtml(a.agent_name)}" maxlength="50" id="agent-name-input-${a.id}" class="input-inline">
+            <button class="btn-action" onclick="saveAgentName(${a.id})">Save</button>
+            <button class="btn-action" onclick="cancelRename(${a.id})">Cancel</button>
+          </span>
+        </td>
         <td class="mono text-sm">${escapeHtml(a.agent_address)}</td>
         <td>${volumeInfo}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
-        <td>${sshBtn} ${downloadBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
+        <td>${sshBtn} ${downloadBtn} ${renameBtn} ${deleteBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
@@ -623,6 +640,48 @@ export function dashboardContent(data: DashboardData): string {
       </table>
     </div>
     <script>
+    function startRename(agentId) {
+      document.getElementById('agent-name-' + agentId).style.display = 'none';
+      document.getElementById('agent-name-edit-' + agentId).style.display = '';
+      document.getElementById('agent-name-input-' + agentId).focus();
+    }
+    function cancelRename(agentId) {
+      document.getElementById('agent-name-' + agentId).style.display = '';
+      document.getElementById('agent-name-edit-' + agentId).style.display = 'none';
+    }
+    async function saveAgentName(agentId) {
+      var input = document.getElementById('agent-name-input-' + agentId);
+      var newName = input.value.trim();
+      if (!newName) { alert('Name cannot be empty'); return; }
+      try {
+        var res = await fetch('/api/agents/' + agentId, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: newName })
+        });
+        if (!res.ok) { var d = await res.json(); throw new Error(d.error || 'Failed'); }
+        var nameSpan = document.getElementById('agent-name-' + agentId);
+        nameSpan.querySelector('strong').textContent = newName;
+        cancelRename(agentId);
+      } catch (err) {
+        alert(err.message || 'Failed to rename agent');
+      }
+    }
+    async function deleteAgent(btn) {
+      var agentId = btn.dataset.agentId;
+      if (!confirm('Delete this agent? This will also delete all its scheduled tasks. This cannot be undone.')) return;
+      btn.disabled = true;
+      btn.textContent = 'Deleting\u2026';
+      try {
+        var res = await fetch('/api/agents/' + agentId, { method: 'DELETE' });
+        if (!res.ok) { var d = await res.json(); throw new Error(d.error || 'Failed'); }
+        btn.closest('tr').remove();
+      } catch (err) {
+        alert(err.message || 'Failed to delete agent');
+        btn.textContent = 'Delete';
+        btn.disabled = false;
+      }
+    }
     async function deleteTask(btn) {
       if (!confirm('Delete this scheduled task?')) return;
       const taskId = btn.dataset.taskId;

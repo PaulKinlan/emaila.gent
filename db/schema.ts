@@ -1022,6 +1022,40 @@ export async function updateAgentVolume(
   `;
 }
 
+export async function updateAgentName(
+  agentId: number,
+  userId: number,
+  newName: string,
+): Promise<boolean> {
+  const result = await sql`
+    UPDATE agents
+    SET agent_name = ${newName}, updated_at = NOW()
+    WHERE id = ${agentId} AND user_id = ${userId}
+    RETURNING id
+  `;
+  return result.length > 0;
+}
+
+export async function deleteAgent(
+  agentId: number,
+  userId: number,
+): Promise<{ deleted: boolean; error?: string }> {
+  const [agent] = await sql`
+    SELECT id, is_default, agent_name FROM agents
+    WHERE id = ${agentId} AND user_id = ${userId}
+  `;
+  if (!agent) return { deleted: false, error: "Agent not found" };
+  if (agent.is_default) return { deleted: false, error: "Cannot delete the default agent" };
+
+  await sql.begin(async (tx) => {
+    await tx`DELETE FROM scheduled_tasks WHERE agent_id = ${agentId}`;
+    await tx`DELETE FROM agents WHERE id = ${agentId} AND user_id = ${userId}`;
+  });
+
+  console.log(`🗑️ Deleted agent "${agent.agent_name}" (id=${agentId}) for user ${userId}`);
+  return { deleted: true };
+}
+
 // ============ RATE LIMITING & CLEANUP ============
 
 /** Default email rate limit per hour if no per-user override is set. */

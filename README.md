@@ -320,6 +320,8 @@ PostgreSQL is a thin routing layer — it does **not** store user content (that 
 - `GET /dashboard` — User dashboard (agents, executions, scheduled tasks)
 - `GET /execution/:id` — Execution detail page with live log streaming
 - `DELETE /api/scheduled-tasks/:id` — Delete a scheduled task
+- `PATCH /api/agents/:id` — Rename an agent
+- `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
 
 ### Admin
@@ -369,7 +371,6 @@ deno task start
 - **Concurrency** — Deno Sandbox has a concurrent execution limit during pre-release; may need queuing with multiple simultaneous users
 - **No cost alerting** — Daily spend limit enforces cutoff but there are no email notifications when approaching the limit
 - **Snapshot rollout** — No automated process for updating the sandbox toolchain across existing users
-- **Agent creation UI** — Agents are created automatically via email; no dashboard UI for managing agent names or deleting agents yet
 
 ## License
 
