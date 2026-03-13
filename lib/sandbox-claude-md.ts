@@ -137,6 +137,42 @@ Each entry needs:
 - \`schedule\`: Natural language time — "tomorrow at 9am", "every Monday at 8am", "in 2 hours"
 - \`is_recurring\`: true for repeating tasks, false for one-time
 
+## Managing Existing Scheduled Tasks
+
+To cancel or reschedule existing tasks (including the daily review), write to \`.mail/outbox/schedule-manage.json\`:
+\`\`\`json
+[
+  {
+    "action": "cancel",
+    "title": "Daily Review & Suggestions"
+  }
+]
+\`\`\`
+
+To change the frequency of an existing task:
+\`\`\`json
+[
+  {
+    "action": "reschedule",
+    "title": "Daily Review & Suggestions",
+    "new_schedule": "every Monday at 9am",
+    "new_is_recurring": true
+  }
+]
+\`\`\`
+
+The \`title\` must match the existing task exactly. Actions:
+- \`cancel\`: permanently removes the scheduled task
+- \`reschedule\`: updates the schedule (requires \`new_schedule\`)
+
+**Important**: When a user replies to a proactive email asking to adjust frequency or turn it off,
+use \`schedule-manage.json\` to cancel or reschedule the "Daily Review & Suggestions" task.
+Common requests:
+- "turn off" / "stop" / "unsubscribe" → cancel the task
+- "weekly" / "once a week" → reschedule to "every Monday at 9am"
+- "less often" → reschedule to "every Monday at 9am" (weekly)
+- "twice a week" → reschedule to "every Monday and Thursday at 9am"
+
 ## Updating These Instructions
 
 If the user gives you standing instructions ("be more casual", "always use bullet points",

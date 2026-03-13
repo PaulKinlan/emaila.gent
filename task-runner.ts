@@ -20,10 +20,12 @@ import {
   rescheduleTask,
   resetStaleRunningTasks,
   addScheduledTask,
+  cancelScheduledTaskByTitle,
+  updateScheduledTaskByTitle,
   type AgentV2,
 } from "./db/schema.ts";
 import { sendEmail } from "./lib/email.ts";
-import { executeSandboxTask, type ScheduleRequest, type FileAttachment } from "./lib/sandbox-orchestrator.ts";
+import { executeSandboxTask, type ScheduleRequest, type ScheduleManageRequest, type FileAttachment } from "./lib/sandbox-orchestrator.ts";
 import { getNextRecurrence, parseSchedule } from "./lib/scheduler.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
@@ -138,6 +140,39 @@ export async function runScheduledTasks() {
         }
       }
 
+      // Process schedule management requests (cancel/reschedule)
+      // Track whether the current task was cancelled or rescheduled by the agent
+      // to avoid clobbering with the default recurring reschedule below.
+      let currentTaskManaged = false;
+      if (result.scheduleManages.length > 0) {
+        console.log(`🔧 Agent requested ${result.scheduleManages.length} schedule management action(s)`);
+        for (const manage of result.scheduleManages) {
+          try {
+            if (manage.action === "cancel") {
+              const count = await cancelScheduledTaskByTitle(user.id, agent!.id, manage.title);
+              console.log(`🗑️ Cancelled ${count} scheduled task(s) matching "${manage.title}"`);
+              if (manage.title === task.title) currentTaskManaged = true;
+            } else if (manage.action === "reschedule") {
+              if (!manage.new_schedule) {
+                console.warn(`⚠️ Schedule manage "reschedule" for "${manage.title}" is missing new_schedule, skipping`);
+                continue;
+              }
+              const parsed = await parseSchedule(manage.new_schedule);
+              const updated = await updateScheduledTaskByTitle(
+                user.id, agent!.id, manage.title,
+                parsed.nextRunAt, manage.new_schedule, manage.new_is_recurring,
+              );
+              console.log(`🔄 Rescheduled "${manage.title}" → ${manage.new_schedule}: ${updated ? "success" : "not found"}`);
+              if (manage.title === task.title) currentTaskManaged = true;
+            } else {
+              console.warn(`⚠️ Unknown schedule manage action: "${manage.action}" for "${manage.title}"`);
+            }
+          } catch (err) {
+            console.error(`Failed to process schedule management "${manage.title}":`, err);
+          }
+        }
+      }
+
       // Email the user with results — FROM the specific agent
       if (result.response) {
         try {
@@ -185,11 +220,13 @@ ${htmlBody}
         }
       }
 
-      // Reschedule recurring tasks
-      if (task.is_recurring && task.schedule_description) {
+      // Reschedule recurring tasks — skip if the agent already cancelled or rescheduled this task
+      if (task.is_recurring && task.schedule_description && !currentTaskManaged) {
         const nextRunAt = await getNextRecurrence(task.schedule_description);
         await rescheduleTask(task.id, nextRunAt);
         console.log(`🔄 Recurring task ${task.id} rescheduled for ${nextRunAt}`);
+      } else if (currentTaskManaged) {
+        console.log(`⏭️ Skipping default recurring reschedule for task ${task.id} — agent already managed it`);
       }
 
       console.log(`✅ Task ${task.id} completed`);

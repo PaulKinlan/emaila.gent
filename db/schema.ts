@@ -659,6 +659,66 @@ export async function rescheduleTask(taskId: number, nextRunAt: string) {
   `;
 }
 
+/**
+ * Cancel a scheduled task by title for a specific agent.
+ * Deletes all matching pending/completed tasks (not currently running ones).
+ */
+export async function cancelScheduledTaskByTitle(
+  userId: number,
+  agentId: number,
+  title: string,
+): Promise<number> {
+  const result = await sql`
+    DELETE FROM scheduled_tasks
+    WHERE user_id = ${userId}
+      AND agent_id = ${agentId}
+      AND title = ${title}
+      AND status IN ('pending', 'completed')
+    RETURNING id
+  `;
+  return result.length;
+}
+
+/**
+ * Update the schedule of an existing task by title for a specific agent.
+ * Updates the next_run_at, schedule_description, and optionally is_recurring.
+ */
+export async function updateScheduledTaskByTitle(
+  userId: number,
+  agentId: number,
+  title: string,
+  nextRunAt: string,
+  scheduleDescription: string,
+  isRecurring?: boolean,
+): Promise<boolean> {
+  const MIN_FUTURE_MS = 15 * 60 * 1000;
+  const nextDate = new Date(nextRunAt);
+  if (isNaN(nextDate.getTime())) {
+    console.warn(`⚠️ Invalid nextRunAt timestamp for task "${title}": ${nextRunAt}, rejecting`);
+    return false;
+  }
+  const minDate = new Date(Date.now() + MIN_FUTURE_MS);
+  const safeNextRunAt = nextDate > minDate ? nextRunAt : minDate.toISOString();
+  if (safeNextRunAt !== nextRunAt) {
+    console.log(`⚠️ Adjusted next_run_at for task "${title}": ${nextRunAt} → ${safeNextRunAt} (was in the past or too soon)`);
+  }
+
+  const result = await sql`
+    UPDATE scheduled_tasks
+    SET next_run_at = ${safeNextRunAt},
+        schedule_description = ${scheduleDescription},
+        is_recurring = COALESCE(${isRecurring ?? null}, is_recurring),
+        status = 'pending',
+        updated_at = NOW()
+    WHERE user_id = ${userId}
+      AND agent_id = ${agentId}
+      AND title = ${title}
+      AND status IN ('pending', 'completed')
+    RETURNING id
+  `;
+  return result.length > 0;
+}
+
 // ============ SANDBOX EXECUTION LOG ============
 
 export async function logSandboxExecution(opts: {
