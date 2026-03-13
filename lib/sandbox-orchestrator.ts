@@ -91,34 +91,28 @@ function releaseSandboxRef(agentId: number, sandboxId: string): boolean {
 }
 
 /**
- * Two-layer check: should this execution close/kill the sandbox?
+ * Cross-isolate check: should this execution kill the sandbox?
  *
- * Layer 1 (fast, intra-isolate): in-memory refcount — if other tasks in this
- * isolate are still using the sandbox, return false immediately (no DB call).
+ * Only used for destructive operations (kill + clearing sandbox_id).
+ * close() is a local disconnect and is gated by the in-memory refcount only.
  *
- * Layer 2 (cross-isolate): if this isolate thinks it's the last one, check the
- * DB for active executions on the same agent from other isolates.
+ * Checks the DB for other active executions on the same agent. The caller
+ * should complete its own execution in the DB BEFORE calling this, so that
+ * concurrent callers don't both see each other as active and both skip cleanup.
  */
-async function shouldCloseSandbox(
+async function shouldKillSandbox(
   agentId: number,
-  sandboxId: string,
   executionId: number,
 ): Promise<boolean> {
-  const lastInIsolate = releaseSandboxRef(agentId, sandboxId);
-  if (!lastInIsolate) {
-    // Other tasks in this isolate still using the sandbox — don't close
-    return false;
-  }
-  // Last task in this isolate — check DB for active executions in other isolates
   try {
     const othersActive = await hasActiveExecutionsForAgent(agentId, executionId);
     if (othersActive) {
-      console.log(`🔓 Sandbox ${sandboxId} kept alive: other isolates have active executions for agent ${agentId}`);
+      console.log(`🔓 Sandbox kept alive: other executions active for agent ${agentId}`);
       return false;
     }
   } catch (err) {
-    // If DB check fails, err on the side of NOT closing (sandbox has a 30m lifetime anyway)
-    console.log(`⚠️ DB check for active executions failed, keeping sandbox alive: ${err}`);
+    // If DB check fails, err on the side of NOT killing (sandbox has a 30m lifetime anyway)
+    console.log(`⚠️ DB check for active executions failed, not killing sandbox: ${err}`);
     return false;
   }
   return true;
@@ -548,20 +542,14 @@ export async function executeSandboxTask(
     const isInstantExit = elapsedMs < MINIMUM_EXPECTED_MS && turns === 0 && !response;
 
     if (isInstantExit && retryCount === 0) {
-      console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Retrying with fresh sandbox...`);
+      console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Retrying...`);
       console.log(`📋 Failed agent log:\n${agentLog}`);
 
       runningSandboxes.delete(executionId);
-      if (await shouldCloseSandbox(agent.id, sandbox.id, executionId)) {
-        // No other tasks on this sandbox — safe to kill and force fresh sandbox on retry
-        await updateAgentSandboxId(agent.id, null);
-        try { await sandbox.kill(); } catch { /* ignore */ }
-      } else {
-        // Other tasks still running on this sandbox — don't kill it
-        console.log(`⚠️ Instant failure retry: other tasks still using sandbox ${sandbox.id}, not killing`);
-      }
-      sandbox = null;
+      const lastInIsolate = releaseSandboxRef(agent.id, sandbox.id);
 
+      // Complete execution in DB BEFORE the kill check so concurrent
+      // callers don't both see each other as active and both skip cleanup.
       await completeSandboxExecution(executionId, {
         status: "failure",
         turns: 0,
@@ -570,7 +558,18 @@ export async function executeSandboxTask(
         logOutput: agentLog || undefined,
       });
 
-      // Retry once with a fresh sandbox
+      if (lastInIsolate && await shouldKillSandbox(agent.id, executionId)) {
+        // No other tasks on this sandbox — safe to kill and force fresh sandbox on retry
+        await updateAgentSandboxId(agent.id, null);
+        try { await sandbox.kill(); } catch { /* ignore */ }
+      } else if (lastInIsolate) {
+        // Other tasks still running — don't kill, just disconnect locally
+        console.log(`⚠️ Instant failure: other tasks still using sandbox ${sandbox.id}, not killing (retry may reuse existing sandbox)`);
+        try { await sandbox.close(); } catch { /* ignore */ }
+      }
+      sandbox = null;
+
+      // Retry — will get a fresh sandbox if killed, or reconnect to existing one if kept alive
       return executeSandboxTask(user, agent, task, trigger, retryCount + 1);
     }
 
@@ -580,8 +579,8 @@ export async function executeSandboxTask(
 
     runningSandboxes.delete(executionId);
     // Disconnect without killing — sandbox stays warm for next request.
-    // Only close if this is the last concurrent execution using this sandbox.
-    if (await shouldCloseSandbox(agent.id, sandbox.id, executionId)) {
+    // close() is a local disconnect; only skip if other tasks in this isolate share the connection.
+    if (releaseSandboxRef(agent.id, sandbox.id)) {
       await sandbox.close();
     }
     sandbox = null;
@@ -614,7 +613,7 @@ export async function executeSandboxTask(
 
     runningSandboxes.delete(executionId);
     if (sandbox) {
-      if (await shouldCloseSandbox(agent.id, sandbox.id, executionId)) {
+      if (releaseSandboxRef(agent.id, sandbox.id)) {
         try { await sandbox.close(); } catch { /* ignore */ }
       }
     }
