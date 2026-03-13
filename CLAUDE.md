@@ -446,6 +446,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `GET /dashboard` — User dashboard (agents, executions, scheduled tasks)
 - `GET /execution/:id` — Execution detail page with live log streaming
 - `DELETE /api/scheduled-tasks/:id` — Delete a scheduled task
+- `PATCH /api/agents/:id` — Rename an agent
+- `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
 
 ### Admin
