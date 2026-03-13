@@ -88,7 +88,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 4)
+    schema.ts                  — Tables, migrations, query helpers (schema version 5)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -165,7 +165,7 @@ Sandboxes are **not killed** after execution — they are disconnected but kept 
 Uses **PostgreSQL** via `postgresjs`. Connection string from `DATABASE_URL` env var.
 
 ### Schema Version
-Schema migrations are tracked in the `schema_version` table (current: v4). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
+Schema migrations are tracked in the `schema_version` table (current: v5). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
 
 ### Tables
 
@@ -297,6 +297,8 @@ sandbox_executions (
   elapsed_ms INTEGER,
   error_message TEXT,
   log_output TEXT,                -- full agent loop stdout, truncated to 1MB
+  task_title TEXT,                -- triggering email subject or task title (max 1000 chars)
+  task_description TEXT,          -- triggering email body or task description (max 50000 chars)
   agent_id INTEGER REFERENCES agents(id),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   completed_at TIMESTAMPTZ
@@ -320,7 +322,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 4. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 5. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)
