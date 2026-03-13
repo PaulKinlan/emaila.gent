@@ -54,6 +54,41 @@ export async function readRunningExecutionLog(executionId: number): Promise<stri
   }
 }
 
+// ============ PER-AGENT SANDBOX REFCOUNT ============
+// Tracks how many concurrent executions are using each agent's sandbox.
+// Only the last execution to finish should call sandbox.close()/kill().
+
+const agentSandboxRefCount = new Map<number, { count: number; sandboxId: string }>();
+
+function acquireSandboxRef(agentId: number, sandboxId: string): void {
+  const entry = agentSandboxRefCount.get(agentId);
+  if (entry && entry.sandboxId === sandboxId) {
+    entry.count++;
+  } else {
+    agentSandboxRefCount.set(agentId, { count: 1, sandboxId });
+  }
+  console.log(`🔒 Sandbox ref acquired for agent ${agentId} (sandbox ${sandboxId}), count: ${agentSandboxRefCount.get(agentId)!.count}`);
+}
+
+/**
+ * Decrements the refcount for this agent's sandbox.
+ * Returns true if the caller should close/kill the sandbox (last reference or stale sandbox).
+ */
+function releaseSandboxRef(agentId: number, sandboxId: string): boolean {
+  const entry = agentSandboxRefCount.get(agentId);
+  if (!entry || entry.sandboxId !== sandboxId) {
+    // Sandbox was replaced — caller holds a stale reference, should close it
+    return true;
+  }
+  entry.count--;
+  console.log(`🔓 Sandbox ref released for agent ${agentId} (sandbox ${sandboxId}), count: ${entry.count}`);
+  if (entry.count <= 0) {
+    agentSandboxRefCount.delete(agentId);
+    return true;
+  }
+  return false;
+}
+
 // ============ CONFIGURATION ============
 
 const USER_HOME = "/home/app";
@@ -346,6 +381,7 @@ export async function executeSandboxTask(
       },
     );
     sandbox = sb;
+    acquireSandboxRef(agent.id, sandbox.id);
 
     // Check if workspace needs initialization
     let needsInit = false;
@@ -481,8 +517,14 @@ export async function executeSandboxTask(
       console.log(`📋 Failed agent log:\n${agentLog}`);
 
       runningSandboxes.delete(executionId);
-      await updateAgentSandboxId(agent.id, null);
-      try { await sandbox.kill(); } catch { /* ignore */ }
+      if (releaseSandboxRef(agent.id, sandbox.id)) {
+        // No other tasks on this sandbox — safe to kill and force fresh sandbox on retry
+        await updateAgentSandboxId(agent.id, null);
+        try { await sandbox.kill(); } catch { /* ignore */ }
+      } else {
+        // Other tasks still running on this sandbox — don't kill it
+        console.log(`⚠️ Instant failure retry: other tasks still using sandbox ${sandbox.id}, not killing`);
+      }
       sandbox = null;
 
       await completeSandboxExecution(executionId, {
@@ -502,8 +544,11 @@ export async function executeSandboxTask(
     }
 
     runningSandboxes.delete(executionId);
-    // Disconnect without killing — sandbox stays warm for next request
-    await sandbox.close();
+    // Disconnect without killing — sandbox stays warm for next request.
+    // Only close if this is the last concurrent execution using this sandbox.
+    if (releaseSandboxRef(agent.id, sandbox.id)) {
+      await sandbox.close();
+    }
     sandbox = null;
 
     await completeSandboxExecution(executionId, {
@@ -534,7 +579,9 @@ export async function executeSandboxTask(
 
     runningSandboxes.delete(executionId);
     if (sandbox) {
-      try { await sandbox.close(); } catch { /* ignore */ }
+      if (releaseSandboxRef(agent.id, sandbox.id)) {
+        try { await sandbox.close(); } catch { /* ignore */ }
+      }
     }
 
     await completeSandboxExecution(executionId, {
