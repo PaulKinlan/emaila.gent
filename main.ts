@@ -738,6 +738,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           "Content-Type": "application/gzip",
           "Content-Disposition": `attachment; filename="${result.filename}"`,
           "Content-Length": String(result.data.byteLength),
+          "Cache-Control": "no-store",
         },
       });
     } catch (err) {

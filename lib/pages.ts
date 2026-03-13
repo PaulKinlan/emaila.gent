@@ -127,13 +127,14 @@ const SHARED_CSS = `
     .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
     .step { text-align: center; padding: 20px; }
     .step-num { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: white; font-weight: 700; font-size: 0.9em; margin-bottom: 8px; }
-    .btn-ssh {
+    .btn-action {
       padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
       background: var(--card-bg); cursor: pointer; font-size: 0.82em; font-weight: 600;
       color: var(--primary); transition: background 0.15s, border-color 0.15s;
+      margin-right: 4px;
     }
-    .btn-ssh:hover { background: #eff6ff; border-color: var(--primary); }
-    .btn-ssh:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-action:hover { background: #eff6ff; border-color: var(--primary); }
+    .btn-action:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-delete-task {
       padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border);
       background: var(--card-bg); cursor: pointer; font-size: 0.82em; font-weight: 600;
@@ -576,10 +577,10 @@ export function dashboardContent(data: DashboardData): string {
         : `<span class="badge badge-pending">Not provisioned</span>`;
       const defaultBadge = a.is_default ? ` <span class="badge badge-running">default</span>` : "";
       const sshBtn = a.volume_slug
-        ? `<button class="btn-ssh" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
+        ? `<button class="btn-action" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
         : "";
       const downloadBtn = a.volume_slug
-        ? `<button class="btn-ssh" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
+        ? `<button class="btn-action" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
         : "";
       return `<tr>
         <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
