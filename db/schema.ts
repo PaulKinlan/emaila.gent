@@ -726,6 +726,24 @@ export async function updateExecutionLog(
   }
 }
 
+/**
+ * Check if there are other active executions for an agent (cross-isolate safe).
+ * Used to prevent closing a sandbox while another isolate is still using it.
+ */
+export async function hasActiveExecutionsForAgent(
+  agentId: number,
+  excludeExecutionId: number,
+): Promise<boolean> {
+  const rows = await sql`
+    SELECT COUNT(*)::int AS active_count
+    FROM sandbox_executions
+    WHERE agent_id = ${agentId}
+      AND id != ${excludeExecutionId}
+      AND status IN ('started', 'running')
+  `;
+  return (rows[0]?.active_count ?? 0) > 0;
+}
+
 export async function getSandboxExecution(
   executionId: number,
   userId: number,

@@ -17,6 +17,7 @@ import { Client, Sandbox } from "jsr:@deno/sandbox";
 import {
   completeSandboxExecution,
   getAgentById,
+  hasActiveExecutionsForAgent,
   logSandboxExecution,
   updateAgentSandboxId,
   updateAgentVolume,
@@ -71,8 +72,8 @@ function acquireSandboxRef(agentId: number, sandboxId: string): void {
 }
 
 /**
- * Decrements the refcount for this agent's sandbox.
- * Returns true if the caller should close/kill the sandbox (last reference or stale sandbox).
+ * Decrements the in-memory refcount for this agent's sandbox.
+ * Returns true if this is the last reference in this isolate (or stale sandbox).
  */
 function releaseSandboxRef(agentId: number, sandboxId: string): boolean {
   const entry = agentSandboxRefCount.get(agentId);
@@ -87,6 +88,40 @@ function releaseSandboxRef(agentId: number, sandboxId: string): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * Two-layer check: should this execution close/kill the sandbox?
+ *
+ * Layer 1 (fast, intra-isolate): in-memory refcount — if other tasks in this
+ * isolate are still using the sandbox, return false immediately (no DB call).
+ *
+ * Layer 2 (cross-isolate): if this isolate thinks it's the last one, check the
+ * DB for active executions on the same agent from other isolates.
+ */
+async function shouldCloseSandbox(
+  agentId: number,
+  sandboxId: string,
+  executionId: number,
+): Promise<boolean> {
+  const lastInIsolate = releaseSandboxRef(agentId, sandboxId);
+  if (!lastInIsolate) {
+    // Other tasks in this isolate still using the sandbox — don't close
+    return false;
+  }
+  // Last task in this isolate — check DB for active executions in other isolates
+  try {
+    const othersActive = await hasActiveExecutionsForAgent(agentId, executionId);
+    if (othersActive) {
+      console.log(`🔓 Sandbox ${sandboxId} kept alive: other isolates have active executions for agent ${agentId}`);
+      return false;
+    }
+  } catch (err) {
+    // If DB check fails, err on the side of NOT closing (sandbox has a 30m lifetime anyway)
+    console.log(`⚠️ DB check for active executions failed, keeping sandbox alive: ${err}`);
+    return false;
+  }
+  return true;
 }
 
 // ============ CONFIGURATION ============
@@ -517,7 +552,7 @@ export async function executeSandboxTask(
       console.log(`📋 Failed agent log:\n${agentLog}`);
 
       runningSandboxes.delete(executionId);
-      if (releaseSandboxRef(agent.id, sandbox.id)) {
+      if (await shouldCloseSandbox(agent.id, sandbox.id, executionId)) {
         // No other tasks on this sandbox — safe to kill and force fresh sandbox on retry
         await updateAgentSandboxId(agent.id, null);
         try { await sandbox.kill(); } catch { /* ignore */ }
@@ -546,7 +581,7 @@ export async function executeSandboxTask(
     runningSandboxes.delete(executionId);
     // Disconnect without killing — sandbox stays warm for next request.
     // Only close if this is the last concurrent execution using this sandbox.
-    if (releaseSandboxRef(agent.id, sandbox.id)) {
+    if (await shouldCloseSandbox(agent.id, sandbox.id, executionId)) {
       await sandbox.close();
     }
     sandbox = null;
@@ -579,7 +614,7 @@ export async function executeSandboxTask(
 
     runningSandboxes.delete(executionId);
     if (sandbox) {
-      if (releaseSandboxRef(agent.id, sandbox.id)) {
+      if (await shouldCloseSandbox(agent.id, sandbox.id, executionId)) {
         try { await sandbox.close(); } catch { /* ignore */ }
       }
     }
