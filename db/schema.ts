@@ -220,12 +220,12 @@ async function migrateSchema(tx: typeof sql) {
 
   // Per-user execution timeout in seconds (NULL = system default of 300s/5min)
   try {
-    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS execution_timeout_seconds INTEGER`;
+    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS execution_timeout_seconds INTEGER`;
   } catch { /* column may already exist */ }
 
   // Per-user max turns per agent execution (NULL = system default of 45)
   try {
-    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_turns_per_execution INTEGER`;
+    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_turns_per_execution INTEGER`;
   } catch { /* column may already exist */ }
 
   // Store the triggering email/task content alongside execution records

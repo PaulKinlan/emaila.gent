@@ -10,7 +10,6 @@
 
 import { marked } from "marked";
 import {
-  initDatabase,
   getOrCreateUserV2,
   getOrCreateAgent,
   AgentLimitError,
@@ -345,8 +344,6 @@ export async function handleInboundEmail(email: InboundEmail) {
     return;
   }
   console.log(`🆔 Email fingerprint: ${fingerprint} (first seen, processing)`);
-
-  await initDatabase();
 
   // Resolve which agent was targeted from the To: address
   const agentAddress = resolveAgentAddress(email.to);

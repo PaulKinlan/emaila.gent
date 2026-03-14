@@ -10,7 +10,6 @@
 
 import { marked } from "marked";
 import {
-  initDatabase,
   getScheduledTasksDue,
   getUserV2,
   getAgentById,
@@ -32,8 +31,6 @@ const AGENT_EMAIL = "agent@emaila.gent";
 
 export async function runScheduledTasks() {
   console.log(`⏰ Task runner started at ${new Date().toISOString()}`);
-
-  await initDatabase();
 
   // Reset any tasks stuck in 'running' for more than 30 minutes (crashed executions)
   const resetCount = await resetStaleRunningTasks();

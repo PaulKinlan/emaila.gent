@@ -87,6 +87,11 @@ import { monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 
+// ============ DATABASE INITIALIZATION ============
+// Run once at isolate startup (top-level await) so that all request
+// handlers and cron callbacks can assume the schema is ready.
+await initDatabase();
+
 // ============ CRON: Scheduled task runner ============
 
 Deno.cron("run-scheduled-tasks", "*/15 * * * *", async () => {
@@ -120,8 +125,6 @@ Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
 // ============ HTTP SERVER ============
 
 Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
-  await initDatabase();
-
   const url = new URL(req.url);
   const baseUrl = `${url.protocol}//${url.host}`;
 
