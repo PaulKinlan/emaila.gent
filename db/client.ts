@@ -14,6 +14,14 @@ const DATABASE_URL = Deno.env.get("DATABASE_URL");
 
 if (!DATABASE_URL) {
   console.warn("⚠️ DATABASE_URL not set — database operations will fail");
+} else {
+  // Log connection target without credentials
+  try {
+    const dbUrl = new URL(DATABASE_URL);
+    console.log(`🔌 Database: connecting to ${dbUrl.hostname}:${dbUrl.port || 5432}/${dbUrl.pathname.slice(1)} (pool max=5, connect_timeout=10s)`);
+  } catch {
+    console.log("🔌 Database: connecting (URL parse failed, but DATABASE_URL is set)");
+  }
 }
 
 /**

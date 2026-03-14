@@ -90,9 +90,18 @@ const AGENT_EMAIL = "agent@emaila.gent";
 // ============ DATABASE INITIALIZATION ============
 // Run once at isolate startup (top-level await) so that all request
 // handlers and cron callbacks can assume the schema is ready.
-await initDatabase();
+console.log("🚀 Isolate starting — initializing database...");
+const dbInitStart = Date.now();
+try {
+  await initDatabase();
+  console.log(`✅ Database initialized in ${Date.now() - dbInitStart}ms`);
+} catch (err) {
+  console.error(`💥 Database initialization FAILED after ${Date.now() - dbInitStart}ms:`, err);
+  throw err; // Re-throw so Deno Deploy sees the boot failure
+}
 
 // ============ CRON: Scheduled task runner ============
+console.log("⏰ Registering cron: run-scheduled-tasks (*/15 * * * *)");
 
 Deno.cron("run-scheduled-tasks", "*/15 * * * *", async () => {
   try {
@@ -103,6 +112,7 @@ Deno.cron("run-scheduled-tasks", "*/15 * * * *", async () => {
 });
 
 // ============ CRON: Sandbox health monitor ============
+console.log("⏰ Registering cron: monitor-sandboxes (*/5 * * * *)");
 
 Deno.cron("monitor-sandboxes", "*/5 * * * *", async () => {
   try {
@@ -113,6 +123,7 @@ Deno.cron("monitor-sandboxes", "*/5 * * * *", async () => {
 });
 
 // ============ CRON: Cleanup expired auth tokens ============
+console.log("⏰ Registering cron: cleanup-expired-auth (0 * * * *)");
 
 Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
   try {
@@ -124,15 +135,27 @@ Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
 
 // ============ HTTP SERVER ============
 
+console.log("🌐 HTTP server starting on port 8000");
+
 Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
+  const requestStart = Date.now();
   const url = new URL(req.url);
   const baseUrl = `${url.protocol}//${url.host}`;
+  const method = req.method;
+  const path = url.pathname;
+
+  // Skip logging for health checks to avoid noise
+  if (path !== "/healthz") {
+    console.log(`📥 ${method} ${path}`);
+  }
+
+  try {
 
   // Auth cleanup moved to hourly cron — see cleanup-expired-auth cron registration above.
 
   // ============ HEALTH CHECK ============
 
-  if (url.pathname === "/healthz") {
+  if (path === "/healthz") {
     return new Response("ok", { status: 200 });
   }
 
@@ -911,10 +934,24 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
   }
 
   // 404
+  console.log(`🔍 404 — no route matched: ${method} ${path}`);
   return htmlResponse(
     `<div style="text-align:center; padding: 60px; font-family: sans-serif;">
       <h1>404</h1><p>Page not found.</p><a href="/">← Home</a>
     </div>`,
     404,
   );
+
+  } catch (err) {
+    const elapsed = Date.now() - requestStart;
+    console.error(`💥 Unhandled error in ${method} ${path} (${elapsed}ms):`, err);
+    return new Response("Internal Server Error", { status: 500 });
+  } finally {
+    if (path !== "/healthz") {
+      const elapsed = Date.now() - requestStart;
+      if (elapsed > 1000) {
+        console.log(`⏱️ ${method} ${path} completed in ${elapsed}ms (SLOW)`);
+      }
+    }
+  }
 });
