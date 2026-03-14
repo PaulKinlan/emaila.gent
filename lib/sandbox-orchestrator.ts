@@ -379,7 +379,9 @@ export async function executeSandboxTask(
 
   // Serialize full execution per agent to prevent concurrent agent-loops
   // from competing for inbox tasks and exhausting turn budgets.
-  return withSandboxAcquisitionLock(agent.id, async () => {
+  // The lock callback returns a result or a { needsRetry } sentinel so
+  // the retry can happen OUTSIDE the lock (avoiding deadlock).
+  const lockResult = await withSandboxAcquisitionLock(agent.id, async () => {
     let sandbox: Sandbox | null = null;
 
     try {
@@ -480,12 +482,16 @@ export async function executeSandboxTask(
       }, 5000);
 
       let didTimeout = false;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
       try {
         await Promise.race([
           sandbox.sh`bash ${scriptFile}`,
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error(`Agent execution timed out after ${effectiveTimeoutMs / 1000} seconds`)), effectiveTimeoutMs)
-          ),
+          new Promise((_, reject) => {
+            timeoutTimer = setTimeout(
+              () => reject(new Error(`Agent execution timed out after ${effectiveTimeoutMs / 1000} seconds`)),
+              effectiveTimeoutMs,
+            );
+          }),
         ]);
       } catch (execErr) {
         const msg = execErr instanceof Error ? execErr.message : String(execErr);
@@ -496,6 +502,7 @@ export async function executeSandboxTask(
           throw execErr;
         }
       } finally {
+        if (timeoutTimer !== null) clearTimeout(timeoutTimer);
         clearInterval(flushInterval);
       }
 
@@ -537,7 +544,7 @@ export async function executeSandboxTask(
       const isInstantExit = !didTimeout && elapsedMs < MINIMUM_EXPECTED_MS && turns === 0 && !response;
 
       if (isInstantExit && retryCount === 0) {
-        console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Retrying...`);
+        console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Will retry after lock release.`);
         console.log(`📋 Failed agent log:\n${agentLog}`);
 
         runningSandboxes.delete(executionId);
@@ -560,8 +567,8 @@ export async function executeSandboxTask(
         }
         sandbox = null;
 
-        // Retry — will get a fresh sandbox if killed, or reconnect to existing one if kept alive
-        return executeSandboxTask(user, agent, task, trigger, retryCount + 1);
+        // Signal retry needed — actual retry happens outside the lock to avoid deadlock
+        return { needsRetry: true as const };
       }
 
       if (isInstantExit) {
@@ -634,6 +641,13 @@ export async function executeSandboxTask(
       };
     }
   });
+
+  // Retry outside the lock to avoid deadlock (recursive executeSandboxTask
+  // would try to acquire the same per-agent lock that is already held).
+  if ("needsRetry" in lockResult) {
+    return executeSandboxTask(user, agent, task, trigger, retryCount + 1);
+  }
+  return lockResult;
 }
 
 // ============ SSH ACCESS ============
