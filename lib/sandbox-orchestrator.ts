@@ -522,6 +522,16 @@ export async function executeSandboxTask(
         console.log(`⚠️ Could not read agent log: ${logErrMsg}`);
       }
 
+      // Read heartbeat to detect sandbox state
+      let heartbeat: { status?: string; turn?: number; totalToolCalls?: number; error?: string } | null = null;
+      try {
+        const hbJson = await sandbox.sh`cat ${USER_HOME}/.agent-heartbeat 2>/dev/null || true`.text();
+        if (hbJson.trim()) heartbeat = JSON.parse(hbJson);
+      } catch { /* ignore */ }
+      if (heartbeat) {
+        console.log(`💓 Heartbeat: status=${heartbeat.status}, turn=${heartbeat.turn ?? "?"}, toolCalls=${heartbeat.totalToolCalls ?? "?"}`);
+      }
+
       // Read results (even on timeout — agent may have written some responses)
       const response = await readOutboxResponse(sandbox, taskId);
       const filesCreated = await readOutboxFiles(sandbox, taskId);
@@ -539,6 +549,19 @@ export async function executeSandboxTask(
       const elapsedMs = Date.now() - startTime;
       const turns = cycleResult?.turns || 0;
       const costUsd = cycleResult?.cost_usd ?? null;
+
+      // Log structured cycle result for system debugging
+      if (cycleResult) {
+        console.log(`📊 Cycle result: status=${cycleResult.status}, turns=${turns}, cost=$${costUsd?.toFixed(4) ?? "?"}, stop_reason=${cycleResult.stop_reason || "unknown"}, total_tool_calls=${cycleResult.total_tool_calls ?? "?"}`);
+        if (cycleResult.last_tool_call) {
+          console.log(`📊 Last tool call: ${cycleResult.last_tool_call.name}${cycleResult.last_tool_call.error ? " (ERROR: " + cycleResult.last_tool_call.error.slice(0, 200) + ")" : ""}`);
+        }
+        if (cycleResult.error) {
+          console.log(`📊 Cycle error: ${cycleResult.error.slice(0, 500)}`);
+        }
+      } else {
+        console.log(`⚠️ No cycle result found — agent may have crashed before writing results`);
+      }
 
       // Detect suspiciously fast exits with no work done
       const MINIMUM_EXPECTED_MS = 15_000;
@@ -581,28 +604,67 @@ export async function executeSandboxTask(
       try { await sandbox.close(); } catch { /* ignore */ }
       sandbox = null;
 
+      // Build a meaningful error message from all available data
+      const cycleError = cycleResult?.error;
+      const cycleStopReason = cycleResult?.stop_reason;
+      const isAgentError = cycleResult?.is_error_result || cycleResult?.status === "error";
+      const lastTool = cycleResult?.last_tool_call;
+
+      let errorMsg: string | undefined;
+      if (didTimeout) {
+        errorMsg = `Agent execution timed out after ${effectiveTimeoutMs / 1000}s (completed ${turns} turns, ${cycleResult?.total_tool_calls ?? 0} tool calls)`;
+        if (lastTool) {
+          errorMsg += `. Last action: ${lastTool.name}`;
+        }
+      } else if (isInstantExit) {
+        errorMsg = `Agent exited instantly (${elapsedMs}ms, 0 turns)`;
+      } else if (isAgentError && cycleError) {
+        errorMsg = cycleError.slice(0, 1000);
+        if (lastTool) {
+          errorMsg += ` | Last tool: ${lastTool.name}`;
+          if (lastTool.error) errorMsg += ` (error: ${lastTool.error.slice(0, 200)})`;
+        }
+      } else if (exitCode !== 0) {
+        // Agent process exited with non-zero — build message from log + cycle result
+        const parts: string[] = [];
+        if (cycleError) parts.push(cycleError.slice(0, 500));
+        if (cycleStopReason) parts.push(`stop_reason: ${cycleStopReason}`);
+        if (lastTool) {
+          parts.push(`last_tool: ${lastTool.name}${lastTool.error ? " (error: " + lastTool.error.slice(0, 200) + ")" : ""}`);
+        }
+        if (parts.length > 0) {
+          errorMsg = parts.join(" | ");
+        } else {
+          // Fall back to log tail if no structured data available
+          const logTail = agentLog.slice(-1000).trim();
+          errorMsg = logTail || `Agent exited with code ${exitCode}`;
+        }
+      }
+
+      const finalStatus = didTimeout
+        ? "timeout"
+        : (exitCode === 0 && !isInstantExit && !isAgentError)
+          ? "success"
+          : "failure";
+
       await completeSandboxExecution(executionId, {
-        status: didTimeout ? "timeout" : exitCode === 0 && !isInstantExit ? "success" : "failure",
+        status: finalStatus,
         turns,
         costUsd: costUsd ?? undefined,
         elapsedMs,
-        errorMessage: didTimeout
-          ? `Agent execution timed out after ${effectiveTimeoutMs / 1000}s`
-          : exitCode !== 0
-            ? agentLog.slice(0, 1000)
-            : isInstantExit
-              ? `Agent exited instantly (${elapsedMs}ms, 0 turns)`
-              : undefined,
+        errorMessage: errorMsg,
         logOutput: agentLog || undefined,
       });
 
       return {
-        success: !didTimeout && exitCode === 0 && !isInstantExit,
+        success: finalStatus === "success",
         response: didTimeout
-          ? (response || `I ran out of time processing your request (${effectiveTimeoutMs / 1000}s timeout). I may have partially completed the work — please check and resend if needed.`)
+          ? (response || `I ran out of time processing your request (${effectiveTimeoutMs / 1000}s timeout, ${turns} turns completed). I may have partially completed the work — please check and resend if needed.`)
           : isInstantExit
             ? `I had trouble processing your request — the agent exited unexpectedly. Please try resending your email.`
-            : response || `Task "${task.title}" was processed.`,
+            : isAgentError && !response
+              ? `I encountered an error while processing your request: ${cycleError || "unknown error"}. Please try resending your email.`
+              : response || `Task "${task.title}" was processed.`,
         filesCreated,
         fileAttachments,
         schedules,
@@ -615,21 +677,43 @@ export async function executeSandboxTask(
     } catch (error) {
       const elapsedMs = Date.now() - startTime;
       const errMsg = error instanceof Error ? error.message : String(error);
+      const errStack = error instanceof Error ? error.stack : undefined;
+
+      console.error(`❌ Sandbox execution failed for agent ${agent.id} (${agent.agent_name}): ${errMsg}`);
+      if (errStack) {
+        console.error(`❌ Stack trace: ${errStack}`);
+      }
 
       runningSandboxes.delete(executionId);
       if (sandbox) {
         try { await sandbox.close(); } catch { /* ignore */ }
       }
 
+      // Classify the error for better user-facing messages
+      const isTimeout = errMsg.includes("timed out");
+      const isSandboxError = errMsg.includes("sandbox") || errMsg.includes("Sandbox");
+      const isNetworkError = errMsg.includes("fetch") || errMsg.includes("network") || errMsg.includes("ECONNREFUSED");
+
+      let userMessage: string;
+      if (isTimeout) {
+        userMessage = `Your request timed out after ${effectiveTimeoutMs / 1000}s. The task may have been partially completed.`;
+      } else if (isSandboxError) {
+        userMessage = `There was a problem with the execution environment. Please try again — if the issue persists, it may require admin attention.`;
+      } else if (isNetworkError) {
+        userMessage = `A network error occurred while processing your request. Please try again.`;
+      } else {
+        userMessage = `I encountered an error while processing your request: ${errMsg}`;
+      }
+
       await completeSandboxExecution(executionId, {
-        status: errMsg.includes("timed out") ? "timeout" : "failure",
+        status: isTimeout ? "timeout" : "failure",
         elapsedMs,
-        errorMessage: errMsg,
+        errorMessage: errMsg.slice(0, 2000),
       });
 
       return {
         success: false,
-        response: `I encountered an error while processing your request: ${errMsg}`,
+        response: userMessage,
         filesCreated: [],
         fileAttachments: [],
         schedules: [],
@@ -821,9 +905,21 @@ async function readOutboxScheduleManage(sandbox: Sandbox): Promise<ScheduleManag
   }
 }
 
+interface CycleResult {
+  turns: number;
+  cost_usd: number | null;
+  status: string;
+  stop_reason?: string;
+  error?: string;
+  result_subtype?: string;
+  is_error_result?: boolean;
+  last_tool_call?: { name: string; input?: string; error?: string; timestamp?: string };
+  total_tool_calls?: number;
+}
+
 async function readLatestCycleResult(
   sandbox: Sandbox,
-): Promise<{ turns: number; cost_usd: number | null; status: string } | null> {
+): Promise<CycleResult | null> {
   try {
     const resultsDir = `${USER_HOME}/.agent-results`;
     const json = await sandbox.sh`f=$(ls -t ${resultsDir}/ 2>/dev/null | head -1) && [ -n "$f" ] && cat "${resultsDir}/$f" 2>/dev/null || true`.text();
