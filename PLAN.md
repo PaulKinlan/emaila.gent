@@ -40,7 +40,22 @@ The core bet: **email is the most universal, accessible, and async-friendly inte
 
 ## Roadmap
 
-### Near-term — Quality of Life
+### Priority 1 — Agentic Loop Optimization (MOST IMPORTANT)
+
+The core value of this project is what happens inside the agent loop. Everything else is plumbing.
+These items directly improve the agent's ability to serve users:
+
+- [x] **Self-modifying workspace** — Agent adapts its CLAUDE.md, creates new directories, data structures, and scripts based on patterns in user requests. The workspace evolves from a generic template into a deeply personalized operating system.
+- [x] **Workspace awareness** — Agent receives a snapshot of its current workspace structure at the start of each cycle, so it knows about custom directories and files it created in prior sessions.
+- [x] **User secrets & env vars** — Users can provide API keys and secrets via email. Agent stores them in `.env.agent`, which is loaded at boot. Secrets are never echoed in responses.
+- [x] **Post-cycle reflection** — After completing main work, agent assesses whether patterns emerged that warrant new directories, workflows, scripts, or CLAUDE.md updates. Small adaptations compound over time.
+- [ ] **Smarter proactive suggestions** — Go beyond daily reviews. Detect patterns like "you mentioned wanting to do X three times but never scheduled it" or "your TODO has items from 2 weeks ago."
+- [ ] **Context window management** — As agent volumes grow, implement summarization and archival strategies so Claude's context stays focused.
+- [ ] **Priority inbox** — Agent triages incoming work, handles low-priority items silently, escalates important things.
+- [ ] **Long-running task support** — For tasks that take multiple execution cycles (large code projects, multi-step research), maintain continuity across sandbox boots.
+- [ ] **Agent-to-agent communication** — Let agents on the same account message each other. Research agent finds something relevant to tasks agent, forwards it.
+
+### Priority 2 — Quality of Life
 
 - [x] **Agent management UI** — Dashboard controls for renaming, deleting, and viewing agent details. Currently agents are only created via email.
 - [ ] **Cost alerting** — Proactive email warnings when a user is approaching their daily spend limit, rather than just cutting off.
@@ -48,17 +63,9 @@ The core bet: **email is the most universal, accessible, and async-friendly inte
 - [ ] **Conversation history in dashboard** — Show recent email exchanges per agent, not just execution logs.
 - [ ] **Improved error emails** — When things fail, send more helpful context about what went wrong and what the user can do.
 
-### Medium-term — Agent Intelligence
+### Priority 3 — Platform & Ecosystem
 
-- [ ] **Agent-to-agent communication** — Let agents on the same account message each other. Research agent finds something relevant to tasks agent, forwards it.
-- [ ] **Smarter proactive suggestions** — Go beyond daily reviews. Detect patterns like "you mentioned wanting to do X three times but never scheduled it" or "your TODO has items from 2 weeks ago."
-- [ ] **Context window management** — As agent volumes grow, implement summarization and archival strategies so Claude's context stays focused.
-- [ ] **Priority inbox** — Agent triages incoming work, handles low-priority items silently, escalates important things.
-- [ ] **Long-running task support** — For tasks that take multiple execution cycles (large code projects, multi-step research), maintain continuity across sandbox boots.
-
-### Longer-term — Platform & Ecosystem
-
-- [ ] **Webhook integrations** — Agents can register webhooks to react to external events (GitHub commits, calendar changes, RSS feeds).
+- [ ] **Webhook integrations** — Agents can register webhooks to react to external events (GitHub commits, calendar changes, RSS feeds). Users could have their agent react to GitHub PRs, calendar invites, RSS updates, etc.
 - [ ] **Agent templates** — Pre-configured agent setups for common use cases (GTD system, research assistant, code reviewer, journal).
 - [ ] **Shared agents** — Teams or families share an agent with appropriate access controls.
 - [ ] **Custom tool installation** — Users can add tools to their agent's sandbox (Python packages, CLI tools, API clients) that persist across sessions.

@@ -18,7 +18,7 @@ export const AGENT_LOOP_SOURCE = `#!/usr/bin/env node
  */
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { readdir, readFile, writeFile, unlink, mkdir } from "node:fs/promises";
+import { readdir, readFile, writeFile, unlink, mkdir, access } from "node:fs/promises";
 import { join } from "node:path";
 
 const HOME = process.env.HOME || "/home/app";
@@ -28,10 +28,75 @@ const MAX_TURNS = parseInt(process.env.AGENT_MAX_TURNS || "45", 10);
 const INBOX = join(HOME, ".mail", "inbox");
 const OUTBOX = join(HOME, ".mail", "outbox");
 const RESULTS_DIR = join(HOME, ".agent-results");
+const ENV_FILE = join(HOME, ".env.agent");
 
 async function ensureDirs() {
-  for (const dir of [INBOX, OUTBOX, RESULTS_DIR, join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh")]) {
+  for (const dir of [INBOX, OUTBOX, RESULTS_DIR, join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh"), join(HOME, "scripts")]) {
     await mkdir(dir, { recursive: true });
+  }
+}
+
+/**
+ * Load user-defined environment variables from .env.agent into process.env.
+ * Standard dotenv format: KEY=VALUE, one per line, # comments, blank lines ignored.
+ * Does NOT override existing env vars (system vars take precedence).
+ */
+async function loadUserEnv() {
+  try {
+    await access(ENV_FILE);
+    const content = await readFile(ENV_FILE, "utf-8");
+    let loaded = 0;
+    for (const line of content.split("\\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eqIdx = trimmed.indexOf("=");
+      if (eqIdx < 1) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      let value = trimmed.slice(eqIdx + 1).trim();
+      // Strip surrounding quotes if present
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1);
+      }
+      if (!process.env[key]) {
+        process.env[key] = value;
+        loaded++;
+      }
+    }
+    if (loaded > 0) {
+      console.log("Loaded " + loaded + " user env var(s) from .env.agent");
+    }
+  } catch {
+    // No .env.agent file — that's fine
+  }
+}
+
+/**
+ * Snapshot the workspace structure for the agent's context.
+ * Lists top-level and one level deep to give the agent awareness of
+ * any custom directories/files it has created in prior cycles.
+ */
+async function snapshotWorkspace() {
+  try {
+    const entries = await readdir(HOME, { withFileTypes: true });
+    const structure = [];
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name.startsWith(".") && !entry.name.startsWith(".env")) continue;
+      if (entry.isDirectory()) {
+        try {
+          const children = await readdir(join(HOME, entry.name));
+          const preview = children.slice(0, 10).join(", ");
+          const more = children.length > 10 ? " (+" + (children.length - 10) + " more)" : "";
+          structure.push(entry.name + "/ — " + children.length + " items: " + preview + more);
+        } catch {
+          structure.push(entry.name + "/");
+        }
+      } else {
+        structure.push(entry.name);
+      }
+    }
+    return structure.length > 0 ? structure.join("\\n") : null;
+  } catch {
+    return null;
   }
 }
 
@@ -86,6 +151,7 @@ async function main() {
   const startTime = Date.now();
 
   await ensureDirs();
+  await loadUserEnv();
   await writeHeartbeat("starting");
 
   const systemPrompt = await readSystemPrompt();
@@ -104,6 +170,9 @@ async function main() {
     return;
   }
 
+  // Build workspace snapshot so the agent knows about custom dirs/files
+  const workspaceSnapshot = await snapshotWorkspace();
+
   const parts = [];
 
   if (inboxTasks.length > 0) {
@@ -117,8 +186,14 @@ async function main() {
     parts.push("## Current TODO.md\\n\\n" + todo + "\\n");
   }
 
+  if (workspaceSnapshot) {
+    parts.push("## Current Workspace Structure\\n\\n" + workspaceSnapshot + "\\n");
+  }
+
   parts.push("---");
-  parts.push("Process the above tasks following the instructions in CLAUDE.md. When done, exit.");
+  parts.push("Process the above tasks following the instructions in CLAUDE.md.");
+  parts.push("After completing the main work, briefly consider whether this cycle revealed patterns worth adapting to (new directories, updated workflows in CLAUDE.md, scripts to automate recurring work). Make any small adaptations that would improve future cycles.");
+  parts.push("When done, exit.");
 
   const userPrompt = parts.join("\\n\\n");
 

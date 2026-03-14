@@ -67,11 +67,14 @@ An email-based personal AI agent built on Deno Deploy with PostgreSQL. Users int
 │  ├── people/          ← people directory                       │
 │  ├── repos/           ← cloned git repositories                │
 │  ├── workspace/       ← scratch area                           │
+│  ├── scripts/         ← agent-created automation scripts       │
 │  ├── .ssh/            ← SSH keys                               │
+│  ├── .env.agent       ← user secrets/env vars (dotenv format)  │
 │  ├── .mail/                                                    │
 │  │   ├── inbox/       ← tasks arrive here (written by deploy)  │
 │  │   └── outbox/      ← responses go here (written by agent)   │
-│  └── .agent-results/  ← cycle metrics (turns, cost, timing)    │
+│  ├── .agent-results/  ← cycle metrics (turns, cost, timing)    │
+│  └── [custom dirs]    ← agent creates new dirs as needed       │
 └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -110,17 +113,22 @@ emaila.gent/
 
 ## Key Design Principles
 
-### 1. The Volume IS the User's Brain
+### 1. The Volume IS the User's Brain (and it Evolves)
 All user state lives on each agent's persistent sandbox volume as plain files:
 - **Memories** → `memories/*.md` (one file per topic, Claude organizes)
 - **Tasks** → `TODO.md` (Claude maintains it directly)
 - **Ideas** → `ideas/*.md` (one per idea)
 - **People** → `people/*.md` (one per person)
 - **Preferences** → embedded in `CLAUDE.md` (Claude edits it!)
+- **Secrets** → `.env.agent` (dotenv format, loaded at agent boot)
+- **Scripts** → `scripts/` (agent-created automation)
 - **SSH keys** → `.ssh/` (standard Unix location)
 - **Git repos** → `repos/` (persistent across sessions)
+- **Custom directories** → agent creates new directories as needed based on usage patterns
 
 No SQL for content storage. Claude manages files naturally because it has Bash/Read/Write/Edit/WebFetch/WebSearch tools.
+
+**The workspace is adaptive**: the agent is instructed to create new directories, data structures, and scripts as it discovers recurring patterns in the user's requests. The starting directories are a template — the agent evolves them into a personalized system. The agent also modifies its own CLAUDE.md to document new workflows and conventions it discovers.
 
 ### 2. PostgreSQL = Thin Routing Layer
 PostgreSQL only stores what the orchestrator needs to operate:
@@ -516,6 +524,10 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - Agent execution timeout: default 5 min (configurable per-user, 60s–1800s)
 - Agent max turns: default 45 (configurable per-user, 5–200)
 - Agent model: `claude-sonnet-4-6`
+- Agent loads `.env.agent` from its volume at boot (user-provided secrets)
+- Agent receives a workspace snapshot (directory listing) at the start of each cycle
+- Agent is instructed to self-modify: adapt CLAUDE.md, create dirs/scripts, evolve its workspace
+- Default directories include `scripts/` for agent-created automation
 
 ### Rate Limiting & Cost Controls
 - Email rate limit: default 50/hour per user (configurable per-user)
