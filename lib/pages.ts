@@ -1139,6 +1139,30 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
       ? `<pre class="log-output" id="log-output">Connecting to live stream...</pre>`
       : `<div class="empty-state"><p>No log output available for this execution.</p></div>`;
 
+  const isRetryable = (status === "failure" || status === "timeout") && (taskTitle || taskDescription);
+  const retryButton = isRetryable
+    ? `<button id="retry-exec-btn" class="btn-action" style="margin-left: 12px;" onclick="retryExecution(this, ${id})">Retry</button>`
+    : "";
+
+  const retryScript = isRetryable ? `
+    <script>
+    async function retryExecution(btn, execId) {
+      if (!confirm('Retry this execution? The task will be re-sent to the agent.')) return;
+      btn.disabled = true;
+      btn.textContent = 'Retrying…';
+      try {
+        const res = await fetch('/api/execution/' + execId + '/retry', { method: 'POST' });
+        if (!res.ok) { const d = await res.json(); throw new Error(d.error || 'Failed'); }
+        btn.textContent = 'Retry started';
+        setTimeout(function() { location.href = '${escapeHtml(backUrl)}'; }, 1500);
+      } catch (err) {
+        alert(err.message || 'Failed to retry execution');
+        btn.textContent = 'Retry';
+        btn.disabled = false;
+      }
+    }
+    </script>` : "";
+
   const streamScript = isLive ? `
     <script>
     (function() {
@@ -1183,6 +1207,7 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
     <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
       <h1>Execution #${id}</h1>
       <span id="live-badge">${liveIndicator}</span>
+      ${retryButton}
     </div>
 
     <div class="card" style="margin-bottom: 16px;">
@@ -1210,6 +1235,7 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
       ${logHtml}
     </div>
     ${streamScript}
+    ${retryScript}
   `, user);
 }
 
