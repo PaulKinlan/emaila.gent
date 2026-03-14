@@ -8,7 +8,7 @@
  * 3. Times out stuck sandbox executions (>30 min)
  */
 
-import { Sandbox } from "jsr:@deno/sandbox";
+import { Sandbox } from "jsr:@deno/sandbox@0.13";
 import sql from "./db/client.ts";
 import { initDatabase, updateAgentSandboxId, cleanupStaleEmailData } from "./db/schema.ts";
 

@@ -13,7 +13,7 @@
  * Migrated from Val Town to Deno Deploy. Uses PostgreSQL for state tracking.
  */
 
-import { Client, Sandbox } from "jsr:@deno/sandbox";
+import { Client, Sandbox } from "jsr:@deno/sandbox@0.13";
 import {
   completeSandboxExecution,
   getAgentById,
