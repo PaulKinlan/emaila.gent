@@ -1174,12 +1174,18 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
       let receivedAny = false;
       let completed = false;
       let consecutiveErrors = 0;
+      let bytesSent = 0;
       var MAX_RETRIES = 8;
 
       function connect() {
-        var evtSource = new EventSource('/api/execution/${id}/stream');
-        evtSource.addEventListener('log', function(event) {
+        var streamUrl = '/api/execution/${id}/stream';
+        if (bytesSent > 0) streamUrl += '?offset=' + bytesSent;
+        var evtSource = new EventSource(streamUrl);
+        evtSource.onopen = function() {
           consecutiveErrors = 0;
+          if (liveEl) liveEl.textContent = 'LIVE';
+        };
+        evtSource.addEventListener('log', function(event) {
           var data = JSON.parse(event.data);
           if (!receivedAny) {
             logEl.textContent = '';
@@ -1187,6 +1193,7 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
           }
           if (data.text) {
             logEl.textContent += data.text;
+            bytesSent += data.text.length;
             logEl.scrollTop = logEl.scrollHeight;
           }
           if (data.done) {
@@ -1205,7 +1212,7 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
           if (completed) return;
           consecutiveErrors++;
           if (consecutiveErrors < MAX_RETRIES) {
-            if (liveEl) liveEl.textContent = 'Reconnecting…';
+            if (liveEl) liveEl.textContent = 'Reconnecting\u2026';
             setTimeout(connect, Math.min(1000 * Math.pow(2, consecutiveErrors - 1), 10000));
           } else {
             if (!receivedAny) {

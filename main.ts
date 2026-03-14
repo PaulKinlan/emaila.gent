@@ -849,7 +849,9 @@ ${htmlBody}
     // Running execution: stream live logs
     // Fast path: if execution is in this isolate's memory, read from sandbox filesystem
     // Fallback: poll the database for log_output updates (cross-isolate support)
-    let bytesSent = 0;
+    // Support client-provided offset for reconnection (avoids duplicate log content)
+    const offsetParam = url.searchParams.get("offset");
+    let bytesSent = offsetParam ? parseInt(offsetParam, 10) || 0 : 0;
     let pollCount = 0;
     const POLL_INTERVAL = 2000;
 
@@ -883,6 +885,10 @@ ${htmlBody}
               if (log && log.length > bytesSent) {
                 send(log.slice(bytesSent), false);
                 bytesSent = log.length;
+              }
+              // Send keepalive on in-memory path too (proxies don't care which path we're on)
+              if (pollCount % 10 === 0) {
+                controller.enqueue(encoder.encode(`:keepalive\n\n`));
               }
               return;
             }
@@ -927,7 +933,11 @@ ${htmlBody}
                 ? await getSandboxExecutionAdmin(executionId)
                 : await getSandboxExecution(executionId, user.id);
               const finalLog = (final?.log_output as string) || "";
-              const finalStatus = (final?.status as string) || "timeout";
+              const rawStatus = (final?.status as string) || "timeout";
+              // Map non-terminal statuses to "timeout" — if we hit MAX_POLLS the execution
+              // is either stuck or still running beyond our streaming budget
+              const finalStatus = (rawStatus === "success" || rawStatus === "failure" || rawStatus === "timeout")
+                ? rawStatus : "timeout";
               if (finalLog.length > bytesSent) {
                 send(finalLog.slice(bytesSent), false);
               }
