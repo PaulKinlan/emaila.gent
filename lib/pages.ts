@@ -556,7 +556,10 @@ export function dashboardContent(data: DashboardData): string {
           <td>${recurring}</td>
           <td class="text-sm text-muted truncate">${escapeHtml(String(t.schedule_description || "—"))}</td>
           <td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${timeAgo(nextRun)}</td>
-          <td><button class="btn-delete-task" data-task-id="${t.id}" onclick="deleteTask(this)">Delete</button></td>
+          <td>
+            ${(t.status === "failed" || t.status === "completed") ? `<button class="btn-action" data-task-id="${t.id}" onclick="retryTask(this)">Retry</button>` : ""}
+            <button class="btn-delete-task" data-task-id="${t.id}" onclick="deleteTask(this)">Delete</button>
+          </td>
         </tr>`;
       })
       .join("");
@@ -680,6 +683,20 @@ export function dashboardContent(data: DashboardData): string {
       } catch (err) {
         alert(err.message || 'Failed to delete agent');
         btn.textContent = 'Delete';
+        btn.disabled = false;
+      }
+    }
+    async function retryTask(btn) {
+      const taskId = btn.dataset.taskId;
+      btn.disabled = true;
+      btn.textContent = 'Retrying…';
+      try {
+        const res = await fetch('/api/scheduled-tasks/' + taskId + '/retry', { method: 'POST' });
+        if (!res.ok) { const d = await res.json(); throw new Error(d.error || 'Failed'); }
+        location.reload();
+      } catch (err) {
+        alert(err.message || 'Failed to retry task');
+        btn.textContent = 'Retry';
         btn.disabled = false;
       }
     }

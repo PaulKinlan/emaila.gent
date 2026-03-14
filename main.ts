@@ -18,6 +18,7 @@
  *   GET  /api/execution/:id/stream — SSE live log stream
  *   GET  /api/stats           — JSON stats
  *   DELETE /api/scheduled-tasks/:id — Delete a scheduled task
+ *   POST   /api/scheduled-tasks/:id/retry — Retry a failed/completed task
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
  *   POST /webhook/email       — Resend inbound email webhook
@@ -38,6 +39,7 @@ import {
   getSandboxExecution,
   getSandboxExecutionAdmin,
   deleteScheduledTask,
+  retryScheduledTask,
   updateAgentName,
   deleteAgent,
   getOrCreateAgent,
@@ -344,6 +346,22 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     if (!deleted) return jsonResponse({ error: "Task not found" }, 404);
 
     console.log(`🗑️ User ${user.email} deleted scheduled task ${taskId}`);
+    return jsonResponse({ ok: true });
+  }
+
+  // ============ RETRY SCHEDULED TASK ============
+
+  const retryTaskMatch = url.pathname.match(/^\/api\/scheduled-tasks\/(\d+)\/retry$/);
+  if (retryTaskMatch && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const taskId = Number(retryTaskMatch[1]);
+    const result = await retryScheduledTask(taskId, user.id);
+    if (result === "not_found") return jsonResponse({ error: "Task not found" }, 404);
+    if (result === "not_retryable") return jsonResponse({ error: "Task is not in a retryable state (must be failed or completed)" }, 409);
+
+    console.log(`🔄 User ${user.email} retried scheduled task ${taskId}`);
     return jsonResponse({ ok: true });
   }
 
