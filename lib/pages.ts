@@ -1041,6 +1041,28 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
           </form>
           <div class="text-sm text-muted" style="margin-top:4px;">Leave empty for no limit. Default for new users: $5/day.</div>
         </td></tr>
+        <tr><td class="text-muted">Execution timeout</td><td>
+          <form method="POST" action="/admin/user/${encodeURIComponent(email)}/execution-timeout" style="display:flex;align-items:center;gap:8px;margin:0;">
+            <input type="number" name="execution_timeout_seconds" min="60" max="1800"
+              placeholder="300 (default)"
+              value="${targetUser.execution_timeout_seconds != null ? String(targetUser.execution_timeout_seconds) : ""}"
+              style="width:120px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font-size:0.9em;">
+            <span class="text-muted text-sm">seconds</span>
+            <button type="submit" style="padding:4px 12px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Save</button>
+          </form>
+          <div class="text-sm text-muted" style="margin-top:4px;">Leave empty for default (300s / 5 min). Range: 60–1800s.</div>
+        </td></tr>
+        <tr><td class="text-muted">Max turns</td><td>
+          <form method="POST" action="/admin/user/${encodeURIComponent(email)}/max-turns" style="display:flex;align-items:center;gap:8px;margin:0;">
+            <input type="number" name="max_turns_per_execution" min="5" max="200"
+              placeholder="45 (default)"
+              value="${targetUser.max_turns_per_execution != null ? String(targetUser.max_turns_per_execution) : ""}"
+              style="width:120px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font-size:0.9em;">
+            <span class="text-muted text-sm">per execution</span>
+            <button type="submit" style="padding:4px 12px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Save</button>
+          </form>
+          <div class="text-sm text-muted" style="margin-top:4px;">Leave empty for default (45 turns). Range: 5–200.</div>
+        </td></tr>
       </table>
     </div>
     <div class="card"><div class="card-header"><h2>Agents (${agents.length})</h2></div>${agentsHtml}</div>
