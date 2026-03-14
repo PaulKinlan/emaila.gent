@@ -356,14 +356,36 @@ async function ensureAgentLoop(sandbox: Sandbox, agentId: number, isNew: boolean
 
 // ============ TASK EXECUTION ============
 
+/**
+ * Pre-create an execution record so callers can get the ID before
+ * the (potentially long-running) task starts. Pass the returned ID
+ * as `existingExecutionId` to `executeSandboxTask`.
+ */
+export async function preCreateExecution(
+  user: UserV2,
+  agent: AgentV2,
+  task: SandboxTaskInput,
+  trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
+): Promise<number> {
+  return await logSandboxExecution({
+    userId: user.id,
+    triggerType: trigger.type,
+    triggerId: trigger.id,
+    agentId: agent.id,
+    taskTitle: task.title,
+    taskDescription: task.description,
+  });
+}
+
 export async function executeSandboxTask(
   user: UserV2,
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
   retryCount = 0,
+  existingExecutionId?: number,
 ): Promise<SandboxTaskResult> {
-  const executionId = await logSandboxExecution({
+  const executionId = existingExecutionId ?? await logSandboxExecution({
     userId: user.id,
     triggerType: trigger.type,
     triggerId: trigger.id,
@@ -470,17 +492,18 @@ export async function executeSandboxTask(
         `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
       );
 
+      // Mark as running immediately so cross-isolate SSE knows we're alive
+      await updateExecutionLog(executionId, "", "running");
+
       // Periodically flush logs to DB so other isolates can stream them
-      let flushedOnce = false;
       const flushInterval = setInterval(async () => {
         try {
           const log = await sandbox!.fs.readTextFile(logFile);
           if (log) {
-            await updateExecutionLog(executionId, log, flushedOnce ? undefined : "running");
-            flushedOnce = true;
+            await updateExecutionLog(executionId, log);
           }
         } catch { /* sandbox might not have started writing yet */ }
-      }, 5000);
+      }, 2000);
 
       let didTimeout = false;
       let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -567,7 +590,7 @@ export async function executeSandboxTask(
       const MINIMUM_EXPECTED_MS = 15_000;
       const isInstantExit = !didTimeout && elapsedMs < MINIMUM_EXPECTED_MS && turns === 0 && !response;
 
-      if (isInstantExit && retryCount === 0) {
+      if (isInstantExit && retryCount === 0 && !existingExecutionId) {
         console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Will retry after lock release.`);
         console.log(`📋 Failed agent log:\n${agentLog}`);
 
@@ -598,11 +621,6 @@ export async function executeSandboxTask(
       if (isInstantExit) {
         console.log(`⚠️ Agent exited instantly on retry (${elapsedMs}ms, 0 turns). Giving up.`);
       }
-
-      runningSandboxes.delete(executionId);
-      // Disconnect without killing — sandbox stays warm for next request.
-      try { await sandbox.close(); } catch { /* ignore */ }
-      sandbox = null;
 
       // Build a meaningful error message from all available data
       const cycleError = cycleResult?.error;
@@ -647,6 +665,8 @@ export async function executeSandboxTask(
           ? "success"
           : "failure";
 
+      // Complete execution in DB BEFORE removing from in-memory registry,
+      // so SSE streams can read the final log from either path without a gap.
       await completeSandboxExecution(executionId, {
         status: finalStatus,
         turns,
@@ -655,6 +675,11 @@ export async function executeSandboxTask(
         errorMessage: errorMsg,
         logOutput: agentLog || undefined,
       });
+
+      runningSandboxes.delete(executionId);
+      // Disconnect without killing — sandbox stays warm for next request.
+      try { await sandbox.close(); } catch { /* ignore */ }
+      sandbox = null;
 
       return {
         success: finalStatus === "success",

@@ -80,6 +80,7 @@ import {
   exposeSandboxSsh,
   downloadAgentVolume,
   executeSandboxTask,
+  preCreateExecution,
 } from "./lib/sandbox-orchestrator.ts";
 import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail, sendEmail } from "./lib/email.ts";
 import { marked } from "marked";
@@ -438,14 +439,21 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     console.log(`🔄 ${sessionUser.email} retrying execution #${executionId} for agent ${agent.agent_name}`);
 
+    // Pre-create execution record so we can return the ID immediately
+    const retryTask = { title: taskTitle || "(retry)", description: taskDescription || "" };
+    const retryTrigger = { type: "email" as const };
+    const newExecutionId = await preCreateExecution(execUser, agent, retryTask, retryTrigger);
+
     // Fire and forget — run in background so the API responds immediately
     (async () => {
       try {
         const result = await executeSandboxTask(
           execUser,
           agent,
-          { title: taskTitle || "(retry)", description: taskDescription || "" },
-          { type: "email" },
+          retryTask,
+          retryTrigger,
+          0,
+          newExecutionId,
         );
 
         // Send result email to execution owner
@@ -479,7 +487,7 @@ ${htmlBody}
       }
     })();
 
-    return jsonResponse({ ok: true, message: "Retry started" });
+    return jsonResponse({ ok: true, message: "Retry started", executionId: newExecutionId });
   }
 
   // ============ AGENT MANAGEMENT API ============
@@ -841,87 +849,96 @@ ${htmlBody}
     // Running execution: stream live logs
     // Fast path: if execution is in this isolate's memory, read from sandbox filesystem
     // Fallback: poll the database for log_output updates (cross-isolate support)
-    const inMemory = isExecutionRunning(executionId);
     let bytesSent = 0;
     let pollCount = 0;
-    const POLL_INTERVAL = inMemory ? 2000 : 3000;
-    const MAX_POLLS = inMemory ? 150 : 100; // ~5 min either way
+    const POLL_INTERVAL = 2000;
+
+    // Dynamic max polls: cover the user's execution timeout + 20% buffer
+    const execUserId = execution.user_id as number;
+    const execOwner = await getUserV2(execUserId);
+    const userTimeoutSec = execOwner?.execution_timeout_seconds ?? 300;
+    const MAX_POLLS = Math.ceil((userTimeoutSec * 1.2) / (POLL_INTERVAL / 1000));
 
     let intervalHandle: ReturnType<typeof setInterval>;
     const body = new ReadableStream({
       start(controller) {
         const encoder = new TextEncoder();
+        const send = (text: string, done: boolean, status?: string) => {
+          const data = JSON.stringify({ text, done, status: status ?? undefined });
+          controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
+        };
+
+        // Send a keepalive comment immediately so the connection is established
+        controller.enqueue(encoder.encode(`:ok\n\n`));
+
         intervalHandle = setInterval(async () => {
           pollCount++;
           try {
-            // Check if execution is done (either left memory or hit poll limit)
+            // Try in-memory fast path first (same isolate)
             const stillInMemory = isExecutionRunning(executionId);
-
-            if ((inMemory && !stillInMemory) || pollCount >= MAX_POLLS) {
-              // Execution finished or timed out — send final log from DB and close
-              clearInterval(intervalHandle);
-              const final = user.is_admin
-                ? await getSandboxExecutionAdmin(executionId)
-                : await getSandboxExecution(executionId, user.id);
-              const finalLog = (final?.log_output as string) || "";
-              const finalStatus = (final?.status as string) || "unknown";
-              const remaining = finalLog.slice(bytesSent);
-              if (remaining) {
-                const data = JSON.stringify({ text: remaining, done: false });
-                controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
-              }
-              const doneData = JSON.stringify({ text: "", done: true, status: finalStatus });
-              controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
-              controller.close();
-              return;
-            }
 
             if (stillInMemory) {
               // Fast path: read directly from sandbox filesystem
               const log = await readRunningExecutionLog(executionId);
               if (log && log.length > bytesSent) {
-                const newContent = log.slice(bytesSent);
+                send(log.slice(bytesSent), false);
                 bytesSent = log.length;
-                const data = JSON.stringify({ text: newContent, done: false });
-                controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
               }
-            } else {
-              // DB fallback: poll database for log_output updates (cross-isolate)
-              const current = user.is_admin
+              return;
+            }
+
+            // DB fallback: poll database for log_output updates (cross-isolate)
+            const current = user.is_admin
+              ? await getSandboxExecutionAdmin(executionId)
+              : await getSandboxExecution(executionId, user.id);
+            if (!current) {
+              clearInterval(intervalHandle);
+              send("", true, "unknown");
+              controller.close();
+              return;
+            }
+            const currentStatus = current.status as string;
+            const currentLog = (current.log_output as string) || "";
+
+            // Send any new log content
+            if (currentLog.length > bytesSent) {
+              send(currentLog.slice(bytesSent), false);
+              bytesSent = currentLog.length;
+            }
+
+            // Check if execution reached a terminal state
+            if (currentStatus === "success" || currentStatus === "failure" || currentStatus === "timeout") {
+              clearInterval(intervalHandle);
+              send("", true, currentStatus);
+              controller.close();
+              return;
+            }
+
+            // Still running — send a keepalive comment every 10 polls (~20s) to prevent proxy timeouts
+            if (pollCount % 10 === 0) {
+              controller.enqueue(encoder.encode(`:keepalive\n\n`));
+            }
+
+            // Give up if we've exceeded max polls
+            if (pollCount >= MAX_POLLS) {
+              clearInterval(intervalHandle);
+              // One final DB check for terminal state
+              const final = user.is_admin
                 ? await getSandboxExecutionAdmin(executionId)
                 : await getSandboxExecution(executionId, user.id);
-              if (!current) {
-                clearInterval(intervalHandle);
-                const doneData = JSON.stringify({ text: "", done: true, status: "unknown" });
-                controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
-                controller.close();
-                return;
+              const finalLog = (final?.log_output as string) || "";
+              const finalStatus = (final?.status as string) || "timeout";
+              if (finalLog.length > bytesSent) {
+                send(finalLog.slice(bytesSent), false);
               }
-              const currentStatus = current.status as string;
-              const currentLog = (current.log_output as string) || "";
-
-              // Send any new log content
-              if (currentLog.length > bytesSent) {
-                const newContent = currentLog.slice(bytesSent);
-                bytesSent = currentLog.length;
-                const data = JSON.stringify({ text: newContent, done: false });
-                controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
-              }
-
-              // Check if execution reached a terminal state
-              if (currentStatus === "success" || currentStatus === "failure" || currentStatus === "timeout") {
-                clearInterval(intervalHandle);
-                const doneData = JSON.stringify({ text: "", done: true, status: currentStatus });
-                controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
-                controller.close();
-                return;
-              }
+              send("", true, finalStatus);
+              controller.close();
+              return;
             }
           } catch {
             clearInterval(intervalHandle);
             try {
-              const doneData = JSON.stringify({ text: "", done: true, status: "error" });
-              controller.enqueue(encoder.encode(`event: log\ndata: ${doneData}\n\n`));
+              send("", true, "error");
               controller.close();
             } catch { /* stream already closed */ }
           }

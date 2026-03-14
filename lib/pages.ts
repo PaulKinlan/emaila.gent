@@ -1153,8 +1153,10 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
       try {
         const res = await fetch('/api/execution/' + execId + '/retry', { method: 'POST' });
         if (!res.ok) { const d = await res.json(); throw new Error(d.error || 'Failed'); }
-        btn.textContent = 'Retry started';
-        setTimeout(function() { location.href = '${escapeHtml(backUrl)}'; }, 1500);
+        const data = await res.json();
+        btn.textContent = 'Retry started — redirecting…';
+        var newExecUrl = ${isAdmin ? "'\/admin\/execution\/'" : "'\/execution\/'"} + data.executionId;
+        setTimeout(function() { location.href = newExecUrl; }, 500);
       } catch (err) {
         alert(err.message || 'Failed to retry execution');
         btn.textContent = 'Retry';
@@ -1170,35 +1172,50 @@ export function executionDetailPage(data: ExecutionDetailData, user: UserV2): st
       const statusEl = document.getElementById('exec-status');
       const liveEl = document.getElementById('live-badge');
       let receivedAny = false;
+      let completed = false;
+      let consecutiveErrors = 0;
+      var MAX_RETRIES = 8;
 
-      const evtSource = new EventSource('/api/execution/${id}/stream');
-      evtSource.addEventListener('log', function(event) {
-        const data = JSON.parse(event.data);
-        if (!receivedAny) {
-          logEl.textContent = '';
-          receivedAny = true;
-        }
-        if (data.text) {
-          logEl.textContent += data.text;
-          logEl.scrollTop = logEl.scrollHeight;
-        }
-        if (data.done) {
-          evtSource.close();
-          if (liveEl) liveEl.style.display = 'none';
-          if (statusEl && data.status) {
-            const cls = data.status === 'success' ? 'badge-success' : 'badge-error';
-            statusEl.className = 'badge ' + cls;
-            statusEl.textContent = data.status;
+      function connect() {
+        var evtSource = new EventSource('/api/execution/${id}/stream');
+        evtSource.addEventListener('log', function(event) {
+          consecutiveErrors = 0;
+          var data = JSON.parse(event.data);
+          if (!receivedAny) {
+            logEl.textContent = '';
+            receivedAny = true;
           }
-        }
-      });
-      evtSource.onerror = function() {
-        evtSource.close();
-        if (!receivedAny) {
-          logEl.textContent = 'Connection lost. Refresh the page to try again.';
-        }
-        if (liveEl) liveEl.style.display = 'none';
-      };
+          if (data.text) {
+            logEl.textContent += data.text;
+            logEl.scrollTop = logEl.scrollHeight;
+          }
+          if (data.done) {
+            completed = true;
+            evtSource.close();
+            if (liveEl) liveEl.style.display = 'none';
+            if (statusEl && data.status) {
+              var cls = data.status === 'success' ? 'badge-success' : 'badge-error';
+              statusEl.className = 'badge ' + cls;
+              statusEl.textContent = data.status;
+            }
+          }
+        });
+        evtSource.onerror = function() {
+          evtSource.close();
+          if (completed) return;
+          consecutiveErrors++;
+          if (consecutiveErrors < MAX_RETRIES) {
+            if (liveEl) liveEl.textContent = 'Reconnecting…';
+            setTimeout(connect, Math.min(1000 * Math.pow(2, consecutiveErrors - 1), 10000));
+          } else {
+            if (!receivedAny) {
+              logEl.textContent = 'Connection lost. Refresh the page to try again.';
+            }
+            if (liveEl) liveEl.style.display = 'none';
+          }
+        };
+      }
+      connect();
     })();
     </script>` : "";
 
