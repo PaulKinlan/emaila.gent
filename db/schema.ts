@@ -36,42 +36,44 @@ export async function initDatabase() {
     return;
   }
 
-  // Serialize concurrent callers with an advisory lock to prevent races.
-  await sql`SELECT pg_advisory_lock(8675309)`;
-  try {
+  // Run the entire migration in a single transaction so that:
+  // 1. All queries use the same pool connection (sql.begin pins to one)
+  // 2. pg_advisory_xact_lock auto-releases when the transaction ends
+  // 3. SET LOCAL auto-reverts when the transaction ends
+  // Without this, each `sql` call could hit a different pool connection,
+  // meaning the advisory lock, SET, and migration queries wouldn't share state.
+  await sql.begin(async (tx) => {
+    // Serialize concurrent callers with a transaction-scoped advisory lock.
+    await tx`SELECT pg_advisory_xact_lock(8675309)`;
+
     // Re-check after acquiring lock (another instance may have already migrated).
-    const [recheck] = await sql`SELECT MAX(version) AS current_version FROM schema_version`;
+    const [recheck] = await tx`SELECT MAX(version) AS current_version FROM schema_version`;
     const recheckedVersion = recheck?.current_version as number | null;
     if (recheckedVersion !== null && recheckedVersion >= SCHEMA_VERSION) {
       dbInitialized = true;
       return;
     }
 
-    // Run full schema creation (only hits on first deploy or version bump).
     // Suppress PostgreSQL NOTICE messages ("already exists, skipping") during
     // migration — they clutter logs and make real errors hard to find.
-    await sql`SET client_min_messages = 'WARNING'`;
-    try {
-      await migrateSchema();
-    } finally {
-      await sql`SET client_min_messages = 'NOTICE'`;
-    }
+    // SET LOCAL is transaction-scoped: automatically reverts on commit/rollback.
+    await tx`SET LOCAL client_min_messages = 'WARNING'`;
+
+    await migrateSchema(tx);
 
     // Record this version (each version gets its own row for history).
-    await sql`
+    await tx`
       INSERT INTO schema_version (version) VALUES (${SCHEMA_VERSION})
       ON CONFLICT (version) DO NOTHING
     `;
 
     console.log("💾 Database schema initialized (PostgreSQL) — version", SCHEMA_VERSION);
     dbInitialized = true;
-  } finally {
-    await sql`SELECT pg_advisory_unlock(8675309)`;
-  }
+  });
 }
 
-async function migrateSchema() {
-  await sql`
+async function migrateSchema(tx: typeof sql) {
+  await tx`
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
       email TEXT UNIQUE NOT NULL,
@@ -88,7 +90,7 @@ async function migrateSchema() {
     )
   `;
 
-  await sql`
+  await tx`
     CREATE TABLE IF NOT EXISTS pending_emails (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -99,7 +101,7 @@ async function migrateSchema() {
     )
   `;
 
-  await sql`
+  await tx`
     CREATE TABLE IF NOT EXISTS email_verification_tokens (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -110,7 +112,7 @@ async function migrateSchema() {
     )
   `;
 
-  await sql`
+  await tx`
     CREATE TABLE IF NOT EXISTS scheduled_tasks (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -125,7 +127,7 @@ async function migrateSchema() {
     )
   `;
 
-  await sql`
+  await tx`
     CREATE TABLE IF NOT EXISTS sandbox_executions (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -141,7 +143,7 @@ async function migrateSchema() {
     )
   `;
 
-  await sql`
+  await tx`
     CREATE TABLE IF NOT EXISTS magic_tokens (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -152,7 +154,7 @@ async function migrateSchema() {
     )
   `;
 
-  await sql`
+  await tx`
     CREATE TABLE IF NOT EXISTS sessions (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -162,7 +164,7 @@ async function migrateSchema() {
     )
   `;
 
-  await sql`
+  await tx`
     CREATE TABLE IF NOT EXISTS email_dedup (
       fingerprint TEXT PRIMARY KEY,
       created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -171,7 +173,7 @@ async function migrateSchema() {
   `;
 
   // Agents table — each user can have multiple agents, one per @emaila.gent address
-  await sql`
+  await tx`
     CREATE TABLE IF NOT EXISTS agents (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -191,43 +193,43 @@ async function migrateSchema() {
 
   // Add agent_id columns to existing tables (nullable for backward compat)
   try {
-    await sql`ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
+    await tx`ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
   } catch { /* column may already exist */ }
   try {
-    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
+    await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
   } catch { /* column may already exist */ }
   try {
-    await sql`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS agent_address TEXT DEFAULT 'agent@emaila.gent'`;
+    await tx`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS agent_address TEXT DEFAULT 'agent@emaila.gent'`;
   } catch { /* column may already exist */ }
   try {
-    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
+    await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
   } catch { /* column may already exist */ }
   try {
-    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER`;
+    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER`;
   } catch { /* column may already exist */ }
 
   // Per-user agent limit override (NULL = use system default)
   try {
-    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_agents INTEGER`;
+    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_agents INTEGER`;
   } catch { /* column may already exist */ }
 
   // Per-user daily spend limit in USD (NULL = no limit)
   try {
-    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
+    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
   } catch { /* column may already exist */ }
 
   // Store the triggering email/task content alongside execution records
   try {
-    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
+    await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
   } catch { /* column may already exist */ }
   try {
-    await sql`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
+    await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
   } catch { /* column may already exist */ }
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)
-  const [{ agent_count }] = await sql`SELECT COUNT(*)::int AS agent_count FROM agents`;
+  const [{ agent_count }] = await tx`SELECT COUNT(*)::int AS agent_count FROM agents`;
   if (agent_count === 0) {
-    await migrateUsersToAgents();
+    await migrateUsersToAgents(tx);
   }
 
   // Create indexes
@@ -245,7 +247,7 @@ async function migrateSchema() {
   ];
 
   for (const idx of indexes) {
-    await sql.unsafe(idx);
+    await tx.unsafe(idx);
   }
 }
 
@@ -255,15 +257,15 @@ async function migrateSchema() {
  * Migrate existing users with volume data into the agents table.
  * Idempotent — only creates agent rows that don't already exist.
  */
-async function migrateUsersToAgents() {
-  const usersWithVolumes = await sql`
+async function migrateUsersToAgents(tx: typeof sql) {
+  const usersWithVolumes = await tx`
     SELECT id, volume_slug, volume_id, volume_region, sandbox_snapshot, sandbox_id
     FROM users
     WHERE volume_slug IS NOT NULL
   `;
 
   for (const u of usersWithVolumes) {
-    const insertedAgents = await sql`
+    const insertedAgents = await tx`
       INSERT INTO agents (user_id, agent_address, agent_name, is_default, volume_slug, volume_id, volume_region, sandbox_snapshot, sandbox_id)
       VALUES (${u.id}, 'agent@emaila.gent', 'Agent', true,
               ${u.volume_slug}, ${u.volume_id}, ${u.volume_region}, ${u.sandbox_snapshot}, ${u.sandbox_id})
@@ -276,7 +278,7 @@ async function migrateUsersToAgents() {
   }
 
   // Backfill agent_id on scheduled_tasks
-  await sql`
+  await tx`
     UPDATE scheduled_tasks st
     SET agent_id = a.id
     FROM agents a
@@ -284,7 +286,7 @@ async function migrateUsersToAgents() {
   `;
 
   // Backfill agent_id on sandbox_executions
-  await sql`
+  await tx`
     UPDATE sandbox_executions se
     SET agent_id = a.id
     FROM agents a
