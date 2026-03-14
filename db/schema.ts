@@ -200,49 +200,21 @@ async function migrateSchema(tx: typeof sql) {
   `;
 
   // Add agent_id columns to existing tables (nullable for backward compat)
-  try {
-    await tx`ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
-  } catch { /* column may already exist */ }
-  try {
-    await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
-  } catch { /* column may already exist */ }
-  try {
-    await tx`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS agent_address TEXT DEFAULT 'agent@emaila.gent'`;
-  } catch { /* column may already exist */ }
-  try {
-    await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
-  } catch { /* column may already exist */ }
-  try {
-    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER`;
-  } catch { /* column may already exist */ }
-
-  // Per-user agent limit override (NULL = use system default)
-  try {
-    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_agents INTEGER`;
-  } catch { /* column may already exist */ }
-
-  // Per-user daily spend limit in USD (NULL = no limit)
-  try {
-    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
-  } catch { /* column may already exist */ }
-
-  // Per-user execution timeout in seconds (NULL = system default of 300s/5min)
-  try {
-    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS execution_timeout_seconds INTEGER`;
-  } catch { /* column may already exist */ }
-
-  // Per-user max turns per agent execution (NULL = system default of 45)
-  try {
-    await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_turns_per_execution INTEGER`;
-  } catch { /* column may already exist */ }
-
-  // Store the triggering email/task content alongside execution records
-  try {
-    await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
-  } catch { /* column may already exist */ }
-  try {
-    await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
-  } catch { /* column may already exist */ }
+  // NOTE: Do NOT wrap these in try/catch — in PostgreSQL, a failed statement
+  // inside a transaction aborts the entire transaction. JavaScript catch does
+  // NOT fix the PG transaction state, so all subsequent queries silently fail.
+  // ADD COLUMN IF NOT EXISTS is inherently safe and never throws.
+  await tx`ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS agent_id INTEGER REFERENCES agents(id)`;
+  await tx`ALTER TABLE pending_emails ADD COLUMN IF NOT EXISTS agent_address TEXT DEFAULT 'agent@emaila.gent'`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS log_output TEXT`;
+  await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS rate_limit_per_hour INTEGER`;
+  await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_agents INTEGER`;
+  await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
+  await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS execution_timeout_seconds INTEGER`;
+  await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_turns_per_execution INTEGER`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await tx`SELECT COUNT(*)::int AS agent_count FROM agents`;
