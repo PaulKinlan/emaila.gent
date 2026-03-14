@@ -48,7 +48,14 @@ export async function initDatabase() {
     }
 
     // Run full schema creation (only hits on first deploy or version bump).
-    await migrateSchema();
+    // Suppress PostgreSQL NOTICE messages ("already exists, skipping") during
+    // migration — they clutter logs and make real errors hard to find.
+    await sql`SET client_min_messages = 'WARNING'`;
+    try {
+      await migrateSchema();
+    } finally {
+      await sql`SET client_min_messages = 'NOTICE'`;
+    }
 
     // Record this version (each version gets its own row for history).
     await sql`
