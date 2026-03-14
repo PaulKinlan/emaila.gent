@@ -38,6 +38,7 @@ import {
   getSandboxExecution,
   getSandboxExecutionAdmin,
   deleteScheduledTask,
+  retryScheduledTask,
   updateAgentName,
   deleteAgent,
   getOrCreateAgent,
@@ -342,6 +343,21 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     if (!deleted) return jsonResponse({ error: "Task not found" }, 404);
 
     console.log(`🗑️ User ${user.email} deleted scheduled task ${taskId}`);
+    return jsonResponse({ ok: true });
+  }
+
+  // ============ RETRY SCHEDULED TASK ============
+
+  const retryTaskMatch = url.pathname.match(/^\/api\/scheduled-tasks\/(\d+)\/retry$/);
+  if (retryTaskMatch && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const taskId = Number(retryTaskMatch[1]);
+    const retried = await retryScheduledTask(taskId, user.id);
+    if (!retried) return jsonResponse({ error: "Task not found or not in a retryable state" }, 404);
+
+    console.log(`🔄 User ${user.email} retried scheduled task ${taskId}`);
     return jsonResponse({ ok: true });
   }
 
