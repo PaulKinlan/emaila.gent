@@ -45,6 +45,8 @@ import {
   MAX_AGENTS_PER_USER,
   updateUserRateLimit,
   updateUserDailySpendLimit,
+  updateUserExecutionTimeout,
+  updateUserMaxTurns,
 } from "./db/schema.ts";
 import {
   sendMagicLink,
@@ -508,6 +510,58 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     await updateUserDailySpendLimit(targetUserId, dailySpendLimit);
     console.log(`💰 Admin ${user.email} set daily spend limit for ${targetEmail} to $${dailySpendLimit ?? "no limit"}/24h`);
+
+    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+  }
+
+  // ============ ADMIN: Update user execution timeout ============
+
+  if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/execution-timeout") && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", "").replace("/execution-timeout", ""));
+    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+    if (targetUserResult.length === 0) return htmlResponse("<h1>User not found</h1>", 404);
+
+    const targetUserId = targetUserResult[0].id as number;
+    const formData = await req.formData();
+    const rawValue = (formData.get("execution_timeout_seconds") as string || "").trim();
+    const timeoutSeconds = rawValue === "" ? null : parseInt(rawValue, 10);
+
+    if (timeoutSeconds !== null && (isNaN(timeoutSeconds) || timeoutSeconds < 60 || timeoutSeconds > 1800)) {
+      return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+    }
+
+    await updateUserExecutionTimeout(targetUserId, timeoutSeconds);
+    console.log(`⏱️ Admin ${user.email} set execution timeout for ${targetEmail} to ${timeoutSeconds ?? "default"}s`);
+
+    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+  }
+
+  // ============ ADMIN: Update user max turns per execution ============
+
+  if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/max-turns") && req.method === "POST") {
+    const user = await getSessionUser(req);
+    if (!user) return redirect("/login");
+    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", "").replace("/max-turns", ""));
+    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+    if (targetUserResult.length === 0) return htmlResponse("<h1>User not found</h1>", 404);
+
+    const targetUserId = targetUserResult[0].id as number;
+    const formData = await req.formData();
+    const rawValue = (formData.get("max_turns_per_execution") as string || "").trim();
+    const maxTurns = rawValue === "" ? null : parseInt(rawValue, 10);
+
+    if (maxTurns !== null && (isNaN(maxTurns) || maxTurns < 5 || maxTurns > 200)) {
+      return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+    }
+
+    await updateUserMaxTurns(targetUserId, maxTurns);
+    console.log(`🔄 Admin ${user.email} set max turns for ${targetEmail} to ${maxTurns ?? "default"}`);
 
     return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
   }

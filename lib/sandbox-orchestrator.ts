@@ -55,47 +55,10 @@ export async function readRunningExecutionLog(executionId: number): Promise<stri
   }
 }
 
-// ============ PER-AGENT SANDBOX REFCOUNT ============
-// Tracks how many concurrent executions are using each agent's sandbox.
-// Only the last execution to finish should call sandbox.close()/kill().
-
-const agentSandboxRefCount = new Map<number, { count: number; sandboxId: string }>();
-
-function acquireSandboxRef(agentId: number, sandboxId: string): void {
-  const entry = agentSandboxRefCount.get(agentId);
-  if (entry && entry.sandboxId === sandboxId) {
-    entry.count++;
-  } else {
-    agentSandboxRefCount.set(agentId, { count: 1, sandboxId });
-  }
-  console.log(`🔒 Sandbox ref acquired for agent ${agentId} (sandbox ${sandboxId}), count: ${agentSandboxRefCount.get(agentId)!.count}`);
-}
-
-/**
- * Decrements the in-memory refcount for this agent's sandbox.
- * Returns true if this is the last reference in this isolate (or stale sandbox).
- */
-function releaseSandboxRef(agentId: number, sandboxId: string): boolean {
-  const entry = agentSandboxRefCount.get(agentId);
-  if (!entry || entry.sandboxId !== sandboxId) {
-    // Sandbox was replaced — caller holds a stale reference, should close it
-    return true;
-  }
-  entry.count--;
-  console.log(`🔓 Sandbox ref released for agent ${agentId} (sandbox ${sandboxId}), count: ${entry.count}`);
-  if (entry.count <= 0) {
-    agentSandboxRefCount.delete(agentId);
-    return true;
-  }
-  return false;
-}
-
 /**
  * Cross-isolate check: should this execution kill the sandbox?
  *
  * Only used for destructive operations (kill + clearing sandbox_id).
- * close() is a local disconnect and is gated by the in-memory refcount only.
- *
  * Checks the DB for other active executions on the same agent. The caller
  * should complete its own execution in the DB BEFORE calling this, so that
  * concurrent callers don't both see each other as active and both skip cleanup.
@@ -126,6 +89,11 @@ const VOLUME_REGION = "ord";
 const VOLUME_CAPACITY = "1GB";
 const SANDBOX_LIFETIME = "30m";
 
+/** Default execution timeout in milliseconds (5 minutes). Configurable per-user. */
+const DEFAULT_EXECUTION_TIMEOUT_MS = 5 * 60 * 1000;
+/** Default max agent turns per execution. Configurable per-user. */
+const DEFAULT_MAX_TURNS = 45;
+
 const VOLUME_DIRS = [
   ".mail/inbox",
   ".mail/outbox",
@@ -148,9 +116,9 @@ async function ensureDirectories(sandbox: Sandbox): Promise<void> {
   await sandbox.sh`chmod 700 ${USER_HOME}/.ssh`;
 }
 
-// ============ PER-AGENT SANDBOX ACQUISITION LOCK ============
-// Serializes only sandbox get/create for the same agent to prevent duplicate
-// sandbox creation. Task execution itself runs concurrently on the shared sandbox.
+// ============ PER-AGENT EXECUTION LOCK ============
+// Serializes full task execution for the same agent to prevent concurrent
+// agent-loops from competing for inbox tasks and exhausting turn budgets.
 
 const sandboxAcquisitionLocks = new Map<number, Promise<unknown>>();
 
@@ -272,6 +240,7 @@ async function getOrCreateSandbox(
   user: UserV2,
   agent: AgentV2,
   volumeSlug: string,
+  maxTurns?: number,
 ): Promise<{ sandbox: Sandbox; isNew: boolean }> {
   const labels = { "user-id": String(user.id), "agent-id": String(agent.id) };
 
@@ -307,7 +276,7 @@ async function getOrCreateSandbox(
     env: {
       HOME: USER_HOME,
       AGENT_MODEL: "claude-sonnet-4-6",
-      AGENT_MAX_TURNS: "30",
+      AGENT_MAX_TURNS: String(maxTurns ?? DEFAULT_MAX_TURNS),
     },
     secrets: {
       ANTHROPIC_API_KEY: {
@@ -403,251 +372,282 @@ export async function executeSandboxTask(
   });
 
   const startTime = Date.now();
-  let sandbox: Sandbox | null = null;
+  const effectiveMaxTurns = user.max_turns_per_execution ?? DEFAULT_MAX_TURNS;
+  const effectiveTimeoutMs = user.execution_timeout_seconds
+    ? user.execution_timeout_seconds * 1000
+    : DEFAULT_EXECUTION_TIMEOUT_MS;
 
-  try {
-    // Acquire sandbox under a narrow lock to prevent duplicate creation.
-    // Re-reads agent from DB for fresh sandbox_id, then connects or creates.
-    const { sandbox: sb, isNew } = await withSandboxAcquisitionLock(
-      agent.id,
-      async () => {
-        const freshAgent = await getAgentById(agent.id) ?? agent;
-        const client = new Client();
-        const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
-        return getOrCreateSandbox(user, freshAgent, volumeSlug);
-      },
-    );
-    sandbox = sb;
-    acquireSandboxRef(agent.id, sandbox.id);
+  // Serialize full execution per agent to prevent concurrent agent-loops
+  // from competing for inbox tasks and exhausting turn budgets.
+  // The lock callback returns a result or a { needsRetry } sentinel so
+  // the retry can happen OUTSIDE the lock (avoiding deadlock).
+  const lockResult = await withSandboxAcquisitionLock(agent.id, async () => {
+    let sandbox: Sandbox | null = null;
 
-    // Check if workspace needs initialization
-    let needsInit = false;
-    try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
+    try {
+      // Get or create sandbox — re-reads agent from DB for fresh sandbox_id.
+      const freshAgent = await getAgentById(agent.id) ?? agent;
+      const client = new Client();
+      const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
+      const { sandbox: sb, isNew } = await getOrCreateSandbox(user, freshAgent, volumeSlug, effectiveMaxTurns);
+      sandbox = sb;
 
-    // Always ensure critical directories exist (idempotent)
-    await ensureDirectories(sandbox);
+      // Check if workspace needs initialization
+      let needsInit = false;
+      try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
 
-    if (needsInit) {
-      await initializeVolume(sandbox, user, agent);
-    } else {
-      await ensureAgentLoop(sandbox, agent.id, isNew);
-    }
+      // Always ensure critical directories exist (idempotent)
+      await ensureDirectories(sandbox);
 
-    // Write task to inbox — use random suffix to avoid collisions from concurrent tasks
-    const taskId = Date.now();
-    const taskRand = Math.random().toString(36).slice(2, 8);
-    const taskFilename = `task-${taskId}-${taskRand}-${slugify(task.title)}.md`;
+      if (needsInit) {
+        await initializeVolume(sandbox, user, agent);
+      } else {
+        await ensureAgentLoop(sandbox, agent.id, isNew);
+      }
 
-    // Write inbound attachment files to the sandbox so the agent can read them
-    const attachmentPaths: string[] = [];
-    if (task.inboundAttachments && task.inboundAttachments.length > 0) {
-      // Use /tmp so attachments don't accumulate on the persistent 1GB volume
-      const attachDir = `/tmp/mail-attachments-${taskId}-${taskRand}`;
-      await sandbox.sh`mkdir -p ${attachDir}`;
-      const usedNames = new Set<string>();
-      for (const att of task.inboundAttachments) {
-        if (!att.content) {
-          console.log(`📎 Skipping attachment "${att.name}" (no content)`);
-          continue;
-        }
-        // Sanitize filename: strip path separators to prevent traversal
-        let safeName = att.name.replace(/[/\\]/g, "_").replace(/^\.+/, "_");
-        if (!safeName) safeName = "attachment";
-        // Deduplicate filenames
-        if (usedNames.has(safeName)) {
-          const ext = safeName.includes(".") ? "." + safeName.split(".").pop() : "";
-          const base = ext ? safeName.slice(0, -ext.length) : safeName;
-          let i = 2;
-          while (usedNames.has(`${base}-${i}${ext}`)) i++;
-          safeName = `${base}-${i}${ext}`;
-        }
-        usedNames.add(safeName);
-        const filePath = `${attachDir}/${safeName}`;
-        const tempB64 = `${filePath}.b64`;
-        try {
-          // Write base64 content to temp file, decode to final path, clean up in one shell call
-          await sandbox.fs.writeTextFile(tempB64, att.content);
-          await sandbox.sh`base64 -d ${tempB64} > ${filePath}; rm -f ${tempB64}`;
-          attachmentPaths.push(filePath);
-          console.log(`📎 Wrote attachment "${safeName}" to sandbox (${att.size} bytes)`);
-        } catch (err) {
-          console.error(`⚠️ Failed to write attachment "${safeName}":`, err);
-          try { await sandbox.sh`rm -f ${tempB64}`; } catch { /* ignore */ }
+      // Write task to inbox
+      const taskId = Date.now();
+      const taskRand = Math.random().toString(36).slice(2, 8);
+      const taskFilename = `task-${taskId}-${taskRand}-${slugify(task.title)}.md`;
+
+      // Write inbound attachment files to the sandbox so the agent can read them
+      const attachmentPaths: string[] = [];
+      if (task.inboundAttachments && task.inboundAttachments.length > 0) {
+        // Use /tmp so attachments don't accumulate on the persistent 1GB volume
+        const attachDir = `/tmp/mail-attachments-${taskId}-${taskRand}`;
+        await sandbox.sh`mkdir -p ${attachDir}`;
+        const usedNames = new Set<string>();
+        for (const att of task.inboundAttachments) {
+          if (!att.content) {
+            console.log(`📎 Skipping attachment "${att.name}" (no content)`);
+            continue;
+          }
+          // Sanitize filename: strip path separators to prevent traversal
+          let safeName = att.name.replace(/[/\\]/g, "_").replace(/^\.+/, "_");
+          if (!safeName) safeName = "attachment";
+          // Deduplicate filenames
+          if (usedNames.has(safeName)) {
+            const ext = safeName.includes(".") ? "." + safeName.split(".").pop() : "";
+            const base = ext ? safeName.slice(0, -ext.length) : safeName;
+            let i = 2;
+            while (usedNames.has(`${base}-${i}${ext}`)) i++;
+            safeName = `${base}-${i}${ext}`;
+          }
+          usedNames.add(safeName);
+          const filePath = `${attachDir}/${safeName}`;
+          const tempB64 = `${filePath}.b64`;
+          try {
+            // Write base64 content to temp file, decode to final path, clean up in one shell call
+            await sandbox.fs.writeTextFile(tempB64, att.content);
+            await sandbox.sh`base64 -d ${tempB64} > ${filePath}; rm -f ${tempB64}`;
+            attachmentPaths.push(filePath);
+            console.log(`📎 Wrote attachment "${safeName}" to sandbox (${att.size} bytes)`);
+          } catch (err) {
+            console.error(`⚠️ Failed to write attachment "${safeName}":`, err);
+            try { await sandbox.sh`rm -f ${tempB64}`; } catch { /* ignore */ }
+          }
         }
       }
-    }
 
-    const taskContent = buildTaskFile(taskId, task, attachmentPaths);
-    try {
-      await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
-      console.log(`📥 Wrote task file: ${taskFilename}`);
-    } catch (writeErr) {
-      const writeErrMsg = writeErr instanceof Error ? writeErr.message : String(writeErr);
-      console.error(`❌ Failed to write task to inbox: ${writeErrMsg}`);
-      throw writeErr;
-    }
-
-    // Run the agent loop — use per-task log/script files for concurrent safety
-    const logFile = `/tmp/agent-${taskId}-${taskRand}.log`;
-    const scriptFile = `/tmp/run-agent-${taskId}-${taskRand}.sh`;
-    runningSandboxes.set(executionId, { sandbox, logFile });
-    console.log(`🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}"`);
-    await sandbox.fs.writeTextFile(
-      scriptFile,
-      `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
-    );
-
-    // Periodically flush logs to DB so other isolates can stream them
-    let flushedOnce = false;
-    const flushInterval = setInterval(async () => {
+      const taskContent = buildTaskFile(taskId, task, attachmentPaths);
       try {
-        const log = await sandbox!.fs.readTextFile(logFile);
-        if (log) {
-          await updateExecutionLog(executionId, log, flushedOnce ? undefined : "running");
-          flushedOnce = true;
+        await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
+        console.log(`📥 Wrote task file: ${taskFilename}`);
+      } catch (writeErr) {
+        const writeErrMsg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+        console.error(`❌ Failed to write task to inbox: ${writeErrMsg}`);
+        throw writeErr;
+      }
+
+      // Run the agent loop
+      const logFile = `/tmp/agent-${taskId}-${taskRand}.log`;
+      const scriptFile = `/tmp/run-agent-${taskId}-${taskRand}.sh`;
+      runningSandboxes.set(executionId, { sandbox, logFile });
+      console.log(`🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}" (timeout=${effectiveTimeoutMs / 1000}s, maxTurns=${effectiveMaxTurns})`);
+      await sandbox.fs.writeTextFile(
+        scriptFile,
+        `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
+      );
+
+      // Periodically flush logs to DB so other isolates can stream them
+      let flushedOnce = false;
+      const flushInterval = setInterval(async () => {
+        try {
+          const log = await sandbox!.fs.readTextFile(logFile);
+          if (log) {
+            await updateExecutionLog(executionId, log, flushedOnce ? undefined : "running");
+            flushedOnce = true;
+          }
+        } catch { /* sandbox might not have started writing yet */ }
+      }, 5000);
+
+      let didTimeout = false;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          sandbox.sh`bash ${scriptFile}`,
+          new Promise((_, reject) => {
+            timeoutTimer = setTimeout(
+              () => reject(new Error(`Agent execution timed out after ${effectiveTimeoutMs / 1000} seconds`)),
+              effectiveTimeoutMs,
+            );
+          }),
+        ]);
+      } catch (execErr) {
+        const msg = execErr instanceof Error ? execErr.message : String(execErr);
+        if (msg.includes("timed out")) {
+          didTimeout = true;
+          console.log(`⏱️ Agent execution timed out after ${effectiveTimeoutMs / 1000}s for agent ${agent.id}`);
+        } else {
+          throw execErr;
         }
-      } catch { /* sandbox might not have started writing yet */ }
-    }, 5000);
+      } finally {
+        if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+        clearInterval(flushInterval);
+      }
 
-    try {
-      await sandbox.sh`bash ${scriptFile}`;
-    } finally {
-      clearInterval(flushInterval);
-    }
+      // Read captured output (even on timeout — agent may have written partial results)
+      let agentLog = "";
+      let exitCode = didTimeout ? 1 : 0;
+      try {
+        agentLog = await sandbox.fs.readTextFile(logFile);
+        if (!didTimeout) {
+          const exitMatch = agentLog.match(/EXIT=(\d+)/);
+          exitCode = exitMatch ? parseInt(exitMatch[1], 10) : 0;
+        }
+        console.log(`📋 Agent log (${agentLog.length} chars, exit=${exitCode}, timeout=${didTimeout}):\n${agentLog.slice(0, 2000)}`);
+      } catch (logErr) {
+        const logErrMsg = logErr instanceof Error ? logErr.message : String(logErr);
+        console.log(`⚠️ Could not read agent log: ${logErrMsg}`);
+      }
 
-    // Read captured output
-    let agentLog = "";
-    let exitCode = 0;
-    try {
-      agentLog = await sandbox.fs.readTextFile(logFile);
-      const exitMatch = agentLog.match(/EXIT=(\d+)/);
-      exitCode = exitMatch ? parseInt(exitMatch[1], 10) : 0;
-      console.log(`📋 Agent log (${agentLog.length} chars, exit=${exitCode}):\n${agentLog.slice(0, 2000)}`);
-    } catch (logErr) {
-      const logErrMsg = logErr instanceof Error ? logErr.message : String(logErr);
-      console.log(`⚠️ Could not read agent log: ${logErrMsg}`);
-    }
+      // Read results (even on timeout — agent may have written some responses)
+      const response = await readOutboxResponse(sandbox, taskId);
+      const filesCreated = await readOutboxFiles(sandbox, taskId);
+      const schedules = await readOutboxSchedules(sandbox);
+      const scheduleManages = await readOutboxScheduleManage(sandbox);
+      const cycleResult = await readLatestCycleResult(sandbox);
 
-    // Read results
-    const response = await readOutboxResponse(sandbox, taskId);
-    const filesCreated = await readOutboxFiles(sandbox, taskId);
-    const schedules = await readOutboxSchedules(sandbox);
-    const scheduleManages = await readOutboxScheduleManage(sandbox);
-    const cycleResult = await readLatestCycleResult(sandbox);
+      let fileAttachments: FileAttachment[] = [];
+      if (filesCreated.length > 0) {
+        console.log(`📎 Reading ${filesCreated.length} file(s) for email attachment...`);
+        fileAttachments = await readFileAttachments(sandbox, filesCreated);
+        console.log(`📎 Successfully read ${fileAttachments.length} attachment(s)`);
+      }
 
-    let fileAttachments: FileAttachment[] = [];
-    if (filesCreated.length > 0) {
-      console.log(`📎 Reading ${filesCreated.length} file(s) for email attachment...`);
-      fileAttachments = await readFileAttachments(sandbox, filesCreated);
-      console.log(`📎 Successfully read ${fileAttachments.length} attachment(s)`);
-    }
+      const elapsedMs = Date.now() - startTime;
+      const turns = cycleResult?.turns || 0;
+      const costUsd = cycleResult?.cost_usd ?? null;
 
-    const elapsedMs = Date.now() - startTime;
-    const turns = cycleResult?.turns || 0;
-    const costUsd = cycleResult?.cost_usd ?? null;
+      // Detect suspiciously fast exits with no work done
+      const MINIMUM_EXPECTED_MS = 15_000;
+      const isInstantExit = !didTimeout && elapsedMs < MINIMUM_EXPECTED_MS && turns === 0 && !response;
 
-    // Detect suspiciously fast exits with no work done
-    const MINIMUM_EXPECTED_MS = 15_000;
-    const isInstantExit = elapsedMs < MINIMUM_EXPECTED_MS && turns === 0 && !response;
+      if (isInstantExit && retryCount === 0) {
+        console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Will retry after lock release.`);
+        console.log(`📋 Failed agent log:\n${agentLog}`);
 
-    if (isInstantExit && retryCount === 0) {
-      console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Retrying...`);
-      console.log(`📋 Failed agent log:\n${agentLog}`);
+        runningSandboxes.delete(executionId);
+
+        // Complete execution in DB BEFORE the kill check so concurrent
+        // callers don't both see each other as active and both skip cleanup.
+        await completeSandboxExecution(executionId, {
+          status: "failure",
+          turns: 0,
+          elapsedMs,
+          errorMessage: `Agent instant exit (${elapsedMs}ms). Retrying. Log: ${agentLog.slice(0, 500)}`,
+          logOutput: agentLog || undefined,
+        });
+
+        if (await shouldKillSandbox(agent.id, executionId)) {
+          await updateAgentSandboxId(agent.id, null);
+          try { await sandbox.kill(); } catch { /* ignore */ }
+        } else {
+          try { await sandbox.close(); } catch { /* ignore */ }
+        }
+        sandbox = null;
+
+        // Signal retry needed — actual retry happens outside the lock to avoid deadlock
+        return { needsRetry: true as const };
+      }
+
+      if (isInstantExit) {
+        console.log(`⚠️ Agent exited instantly on retry (${elapsedMs}ms, 0 turns). Giving up.`);
+      }
 
       runningSandboxes.delete(executionId);
-      const lastInIsolate = releaseSandboxRef(agent.id, sandbox.id);
+      // Disconnect without killing — sandbox stays warm for next request.
+      try { await sandbox.close(); } catch { /* ignore */ }
+      sandbox = null;
 
-      // Complete execution in DB BEFORE the kill check so concurrent
-      // callers don't both see each other as active and both skip cleanup.
       await completeSandboxExecution(executionId, {
-        status: "failure",
-        turns: 0,
+        status: didTimeout ? "timeout" : exitCode === 0 && !isInstantExit ? "success" : "failure",
+        turns,
+        costUsd: costUsd ?? undefined,
         elapsedMs,
-        errorMessage: `Agent instant exit (${elapsedMs}ms). Retrying. Log: ${agentLog.slice(0, 500)}`,
+        errorMessage: didTimeout
+          ? `Agent execution timed out after ${effectiveTimeoutMs / 1000}s`
+          : exitCode !== 0
+            ? agentLog.slice(0, 1000)
+            : isInstantExit
+              ? `Agent exited instantly (${elapsedMs}ms, 0 turns)`
+              : undefined,
         logOutput: agentLog || undefined,
       });
 
-      if (lastInIsolate && await shouldKillSandbox(agent.id, executionId)) {
-        // No other tasks on this sandbox — safe to kill and force fresh sandbox on retry
-        await updateAgentSandboxId(agent.id, null);
-        try { await sandbox.kill(); } catch { /* ignore */ }
-      } else if (lastInIsolate) {
-        // Other tasks still running — don't kill, just disconnect locally
-        console.log(`⚠️ Instant failure: other tasks still using sandbox ${sandbox.id}, not killing (retry may reuse existing sandbox)`);
+      return {
+        success: !didTimeout && exitCode === 0 && !isInstantExit,
+        response: didTimeout
+          ? (response || `I ran out of time processing your request (${effectiveTimeoutMs / 1000}s timeout). I may have partially completed the work — please check and resend if needed.`)
+          : isInstantExit
+            ? `I had trouble processing your request — the agent exited unexpectedly. Please try resending your email.`
+            : response || `Task "${task.title}" was processed.`,
+        filesCreated,
+        fileAttachments,
+        schedules,
+        scheduleManages,
+        exitCode,
+        turns,
+        costUsd,
+        elapsedMs,
+      };
+    } catch (error) {
+      const elapsedMs = Date.now() - startTime;
+      const errMsg = error instanceof Error ? error.message : String(error);
+
+      runningSandboxes.delete(executionId);
+      if (sandbox) {
         try { await sandbox.close(); } catch { /* ignore */ }
       }
-      sandbox = null;
 
-      // Retry — will get a fresh sandbox if killed, or reconnect to existing one if kept alive
-      return executeSandboxTask(user, agent, task, trigger, retryCount + 1);
+      await completeSandboxExecution(executionId, {
+        status: errMsg.includes("timed out") ? "timeout" : "failure",
+        elapsedMs,
+        errorMessage: errMsg,
+      });
+
+      return {
+        success: false,
+        response: `I encountered an error while processing your request: ${errMsg}`,
+        filesCreated: [],
+        fileAttachments: [],
+        schedules: [],
+        scheduleManages: [],
+        exitCode: 1,
+        turns: 0,
+        costUsd: null,
+        elapsedMs,
+        error: errMsg,
+      };
     }
+  });
 
-    if (isInstantExit) {
-      console.log(`⚠️ Agent exited instantly on retry (${elapsedMs}ms, 0 turns). Giving up.`);
-    }
-
-    runningSandboxes.delete(executionId);
-    // Disconnect without killing — sandbox stays warm for next request.
-    // close() is a local disconnect; only skip if other tasks in this isolate share the connection.
-    if (releaseSandboxRef(agent.id, sandbox.id)) {
-      await sandbox.close();
-    }
-    sandbox = null;
-
-    await completeSandboxExecution(executionId, {
-      status: exitCode === 0 && !isInstantExit ? "success" : "failure",
-      turns,
-      costUsd: costUsd ?? undefined,
-      elapsedMs,
-      errorMessage: exitCode !== 0 ? agentLog.slice(0, 1000) : isInstantExit ? `Agent exited instantly (${elapsedMs}ms, 0 turns)` : undefined,
-      logOutput: agentLog || undefined,
-    });
-
-    return {
-      success: exitCode === 0 && !isInstantExit,
-      response: isInstantExit
-        ? `I had trouble processing your request — the agent exited unexpectedly. Please try resending your email.`
-        : response || `Task "${task.title}" was processed.`,
-      filesCreated,
-      fileAttachments,
-      schedules,
-      scheduleManages,
-      exitCode,
-      turns,
-      costUsd,
-      elapsedMs,
-    };
-  } catch (error) {
-    const elapsedMs = Date.now() - startTime;
-    const errMsg = error instanceof Error ? error.message : String(error);
-
-    runningSandboxes.delete(executionId);
-    if (sandbox) {
-      if (releaseSandboxRef(agent.id, sandbox.id)) {
-        try { await sandbox.close(); } catch { /* ignore */ }
-      }
-    }
-
-    await completeSandboxExecution(executionId, {
-      status: "failure",
-      elapsedMs,
-      errorMessage: errMsg,
-    });
-
-    return {
-      success: false,
-      response: `I encountered an error while processing your request: ${errMsg}`,
-      filesCreated: [],
-      fileAttachments: [],
-      schedules: [],
-      scheduleManages: [],
-      exitCode: 1,
-      turns: 0,
-      costUsd: null,
-      elapsedMs,
-      error: errMsg,
-    };
+  // Retry outside the lock to avoid deadlock (recursive executeSandboxTask
+  // would try to acquire the same per-agent lock that is already held).
+  if ("needsRetry" in lockResult) {
+    return executeSandboxTask(user, agent, task, trigger, retryCount + 1);
   }
+  return lockResult;
 }
 
 // ============ SSH ACCESS ============

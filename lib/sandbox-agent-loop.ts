@@ -23,7 +23,7 @@ import { join } from "node:path";
 
 const HOME = process.env.HOME || "/home/app";
 const MODEL = process.env.AGENT_MODEL || "claude-sonnet-4-6";
-const MAX_TURNS = parseInt(process.env.AGENT_MAX_TURNS || "30", 10);
+const MAX_TURNS = parseInt(process.env.AGENT_MAX_TURNS || "45", 10);
 
 const INBOX = join(HOME, ".mail", "inbox");
 const OUTBOX = join(HOME, ".mail", "outbox");

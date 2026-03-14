@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -218,6 +218,16 @@ async function migrateSchema(tx: typeof sql) {
     await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
   } catch { /* column may already exist */ }
 
+  // Per-user execution timeout in seconds (NULL = system default of 300s/5min)
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS execution_timeout_seconds INTEGER`;
+  } catch { /* column may already exist */ }
+
+  // Per-user max turns per agent execution (NULL = system default of 45)
+  try {
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_turns_per_execution INTEGER`;
+  } catch { /* column may already exist */ }
+
   // Store the triggering email/task content alongside execution records
   try {
     await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
@@ -326,6 +336,8 @@ export interface UserV2 {
   max_agents: number | null;
   rate_limit_per_hour: number | null;
   daily_spend_limit_usd: number | null;
+  execution_timeout_seconds: number | null;
+  max_turns_per_execution: number | null;
   volume_slug: string | null;
   volume_id: string | null;
   volume_region: string;
@@ -345,6 +357,8 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     max_agents: row.max_agents != null ? Number(row.max_agents) : null,
     rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
     daily_spend_limit_usd: row.daily_spend_limit_usd != null ? Number(row.daily_spend_limit_usd) : null,
+    execution_timeout_seconds: row.execution_timeout_seconds != null ? Number(row.execution_timeout_seconds) : null,
+    max_turns_per_execution: row.max_turns_per_execution != null ? Number(row.max_turns_per_execution) : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -439,6 +453,26 @@ export async function updateUserSandboxId(
 export async function updateUserDailySpendLimit(userId: number, dailySpendLimitUsd: number | null) {
   await sql`
     UPDATE users SET daily_spend_limit_usd = ${dailySpendLimitUsd}, updated_at = NOW()
+    WHERE id = ${userId}
+  `;
+}
+
+/**
+ * Update a user's execution timeout in seconds. Pass null to reset to default.
+ */
+export async function updateUserExecutionTimeout(userId: number, timeoutSeconds: number | null) {
+  await sql`
+    UPDATE users SET execution_timeout_seconds = ${timeoutSeconds}, updated_at = NOW()
+    WHERE id = ${userId}
+  `;
+}
+
+/**
+ * Update a user's max turns per execution. Pass null to reset to default.
+ */
+export async function updateUserMaxTurns(userId: number, maxTurns: number | null) {
+  await sql`
+    UPDATE users SET max_turns_per_execution = ${maxTurns}, updated_at = NOW()
     WHERE id = ${userId}
   `;
 }

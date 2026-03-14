@@ -96,7 +96,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 5)
+    schema.ts                  — Tables, migrations, query helpers (schema version 6)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -173,7 +173,7 @@ Sandboxes are **not killed** after execution — they are disconnected but kept 
 Uses **PostgreSQL** via `postgresjs`. Connection string from `DATABASE_URL` env var.
 
 ### Schema Version
-Schema migrations are tracked in the `schema_version` table (current: v5). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
+Schema migrations are tracked in the `schema_version` table (current: v6). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
 
 ### Tables
 
@@ -193,6 +193,8 @@ users (
   max_agents INTEGER,             -- per-user agent limit override (NULL = system default of 5)
   rate_limit_per_hour INTEGER,    -- per-user rate limit override (NULL = default 50/hr)
   daily_spend_limit_usd REAL DEFAULT 5.0, -- per-user daily spend limit (NULL = no limit)
+  execution_timeout_seconds INTEGER,     -- per-user execution timeout override (NULL = default 300s)
+  max_turns_per_execution INTEGER,       -- per-user max turns override (NULL = default 45)
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 )
@@ -330,7 +332,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 5. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 6. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)
@@ -456,6 +458,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `POST /admin/update-max-agents` — Update a user's agent limit
 - `POST /admin/user/:email/rate-limit` — Update a user's rate limit
 - `POST /admin/user/:email/daily-spend-limit` — Update a user's daily spend limit
+- `POST /admin/user/:email/execution-timeout` — Update a user's execution timeout
+- `POST /admin/user/:email/max-turns` — Update a user's max turns per execution
 - `GET /admin/execution/:id` — Admin execution detail page
 
 ### API & Infrastructure
@@ -509,14 +513,16 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - Agent volumes are named based on the agent (user + agent address)
 - Volume region: `ord`
 - Sandbox lifetime: 30 min (warm-keep after execution)
-- Agent cycle timeout: 3 min (inside the sandbox)
-- Agent max turns: 30
+- Agent execution timeout: default 5 min (configurable per-user, 60s–1800s)
+- Agent max turns: default 45 (configurable per-user, 5–200)
 - Agent model: `claude-sonnet-4-6`
 
 ### Rate Limiting & Cost Controls
 - Email rate limit: default 50/hour per user (configurable per-user)
 - Daily spend limit: default $5/day per user (configurable per-user, NULL = no limit)
 - Agent limit: default 5 per user (configurable per-user)
+- Execution timeout: default 300s/5min per user (configurable per-user, range 60–1800s)
+- Max turns per execution: default 45 per user (configurable per-user, range 5–200)
 - Verification token cooldown: 10 minutes
 - Pending email cap: 5 per unverified user
 
