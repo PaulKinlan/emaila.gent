@@ -456,6 +456,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `GET /dashboard` — User dashboard (agents, executions, scheduled tasks)
 - `GET /execution/:id` — Execution detail page with live log streaming
 - `DELETE /api/scheduled-tasks/:id` — Delete a scheduled task
+- `POST /api/scheduled-tasks/:id/retry` — Retry a failed/completed scheduled task
+- `POST /api/execution/:id/retry` — Retry a failed/timed-out execution (admins can retry any)
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
@@ -509,6 +511,9 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 
 ### Schema Documentation
 - **IMPORTANT**: When changing `db/schema.ts` (adding columns, tables, or bumping `SCHEMA_VERSION`), you MUST update the corresponding documentation in this file (`CLAUDE.md`). Keep the schema version number, table definitions, and file structure comment in sync with the actual code.
+
+### UI Visibility
+- **IMPORTANT**: When adding backend functionality (API endpoints, DB operations) that users or admins should be able to trigger, always add corresponding UI elements (buttons, links, forms) in `lib/pages.ts`. Every user-facing API endpoint must be reachable from the dashboard or relevant detail pages. Admin-only endpoints must be accessible from the admin dashboard or admin detail pages.
 
 ### Error Handling
 - Every sandbox execution is wrapped in try/catch

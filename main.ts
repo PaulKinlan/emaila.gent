@@ -19,6 +19,7 @@
  *   GET  /api/stats           — JSON stats
  *   DELETE /api/scheduled-tasks/:id — Delete a scheduled task
  *   POST   /api/scheduled-tasks/:id/retry — Retry a failed/completed task
+ *   POST   /api/execution/:id/retry — Retry a failed/timed-out execution
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
  *   POST /webhook/email       — Resend inbound email webhook
@@ -78,8 +79,10 @@ import {
   readRunningExecutionLog,
   exposeSandboxSsh,
   downloadAgentVolume,
+  executeSandboxTask,
 } from "./lib/sandbox-orchestrator.ts";
-import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail } from "./lib/email.ts";
+import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail, sendEmail } from "./lib/email.ts";
+import { marked } from "marked";
 import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
 import { runScheduledTasks } from "./task-runner.ts";
 import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
@@ -389,6 +392,94 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     console.log(`🔄 User ${user.email} retried scheduled task ${taskId}`);
     return jsonResponse({ ok: true });
+  }
+
+  // ============ RETRY EXECUTION ============
+
+  const retryExecMatch = url.pathname.match(/^\/api\/execution\/(\d+)\/retry$/);
+  if (retryExecMatch && req.method === "POST") {
+    const sessionUser = await getSessionUser(req);
+    if (!sessionUser) return jsonResponse({ error: "Unauthorized" }, 401);
+
+    const executionId = Number(retryExecMatch[1]);
+
+    // Load execution — admins can retry any, users only their own
+    let execution: Record<string, unknown> | null;
+    if (sessionUser.is_admin) {
+      execution = await getSandboxExecutionAdmin(executionId);
+    } else {
+      execution = await getSandboxExecution(executionId, sessionUser.id);
+    }
+    if (!execution) return jsonResponse({ error: "Execution not found" }, 404);
+
+    const execStatus = execution.status as string;
+    if (execStatus !== "failure" && execStatus !== "timeout") {
+      return jsonResponse({ error: "Only failed or timed-out executions can be retried" }, 409);
+    }
+
+    const taskTitle = (execution.task_title as string) || null;
+    const taskDescription = (execution.task_description as string) || null;
+    if (!taskTitle && !taskDescription) {
+      return jsonResponse({ error: "Cannot retry: no task input recorded for this execution" }, 409);
+    }
+
+    const agentId = execution.agent_id as number | null;
+    if (!agentId) {
+      return jsonResponse({ error: "Cannot retry: no agent associated with this execution" }, 409);
+    }
+
+    // Look up the owning user (for admin retries, the execution owner may differ from admin)
+    const execUserId = execution.user_id as number;
+    const execUser = await getUserV2(execUserId);
+    if (!execUser) return jsonResponse({ error: "Execution owner not found" }, 404);
+
+    const agent = await getAgentById(agentId);
+    if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+
+    console.log(`🔄 ${sessionUser.email} retrying execution #${executionId} for agent ${agent.agent_name}`);
+
+    // Fire and forget — run in background so the API responds immediately
+    (async () => {
+      try {
+        const result = await executeSandboxTask(
+          execUser,
+          agent,
+          { title: taskTitle || "(retry)", description: taskDescription || "" },
+          { type: "email" },
+        );
+
+        // Send result email to execution owner
+        if (result.response) {
+          const fromAddr = `${agent.agent_name} <${agent.agent_address}>`;
+          const htmlBody = await marked.parse(result.response);
+          const htmlWrapped = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 680px; margin: 0 auto; padding: 16px;">
+<style>
+  pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
+  code { background: #f4f4f4; padding: 2px 5px; border-radius: 3px; font-size: 0.9em; }
+  pre code { background: none; padding: 0; }
+  blockquote { border-left: 3px solid #ccc; margin-left: 0; padding-left: 12px; color: #666; }
+  a { color: #0066cc; }
+</style>
+${htmlBody}
+</body></html>`;
+          await sendEmail({
+            from: fromAddr,
+            to: execUser.email,
+            subject: `Re: ${taskTitle || "(retry)"}`,
+            text: result.response,
+            html: htmlWrapped,
+            replyTo: agent.agent_address,
+          });
+        }
+        console.log(`✅ Retry of execution #${executionId} completed: success=${result.success}`);
+      } catch (err) {
+        console.error(`❌ Retry of execution #${executionId} failed:`, err);
+      }
+    })();
+
+    return jsonResponse({ ok: true, message: "Retry started" });
   }
 
   // ============ AGENT MANAGEMENT API ============
