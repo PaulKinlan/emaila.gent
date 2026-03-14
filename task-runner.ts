@@ -30,6 +30,34 @@ import { getNextRecurrence, parseSchedule } from "./lib/scheduler.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 
+/** Threshold (0-1) at which to warn user about approaching spend limit. */
+const SPEND_WARNING_THRESHOLD = 0.8;
+
+/**
+ * Build a spend warning notice if the user is approaching their daily limit.
+ * Returns null if no warning is needed.
+ */
+function buildSpendWarning(spent: number, limit: number): { text: string; html: string } | null {
+  if (limit <= 0) return null;
+  const ratio = spent / limit;
+  if (ratio < SPEND_WARNING_THRESHOLD) return null;
+
+  const pct = Math.round(ratio * 100);
+  const remaining = Math.max(0, limit - spent).toFixed(2);
+
+  if (ratio >= 1) {
+    return {
+      text: `\n\n---\n⚠️ Daily spend limit reached ($${spent.toFixed(2)}/$${limit.toFixed(2)}). Further requests will be deferred until the 24-hour window resets.`,
+      html: `<div style="margin-top: 24px; padding: 12px 16px; background: #fef2f2; border-left: 3px solid #dc2626; border-radius: 4px; font-size: 0.9em; color: #991b1b;">⚠️ <strong>Daily spend limit reached</strong> ($${spent.toFixed(2)}/$${limit.toFixed(2)}). Further requests will be deferred until the 24-hour window resets.</div>`,
+    };
+  }
+
+  return {
+    text: `\n\n---\n⚠️ Approaching daily spend limit: $${spent.toFixed(2)} of $${limit.toFixed(2)} used (${pct}%). $${remaining} remaining.`,
+    html: `<div style="margin-top: 24px; padding: 12px 16px; background: #fffbeb; border-left: 3px solid #d97706; border-radius: 4px; font-size: 0.9em; color: #92400e;">⚠️ <strong>Approaching daily spend limit:</strong> $${spent.toFixed(2)} of $${limit.toFixed(2)} used (${pct}%). $${remaining} remaining.</div>`,
+  };
+}
+
 export async function runScheduledTasks() {
   console.log(`⏰ Task runner started at ${new Date().toISOString()}`);
 
@@ -173,6 +201,18 @@ export async function runScheduledTasks() {
         }
       }
 
+      // Check spend level after execution for cost alerting
+      let spendWarning: { text: string; html: string } | null = null;
+      try {
+        const postExecSpend = await checkDailySpendLimit(user.id, user.daily_spend_limit_usd);
+        spendWarning = buildSpendWarning(postExecSpend.spent, postExecSpend.limit);
+        if (spendWarning) {
+          console.log(`💰 Spend warning for ${user.email}: $${postExecSpend.spent.toFixed(2)}/$${postExecSpend.limit.toFixed(2)}`);
+        }
+      } catch (err) {
+        console.error("Failed to check post-execution spend level:", err);
+      }
+
       // Email the user with results — FROM the specific agent
       if (result.response) {
         try {
@@ -193,13 +233,14 @@ export async function runScheduledTasks() {
   h1, h2, h3 { margin-top: 1.2em; margin-bottom: 0.4em; }
 </style>
 ${htmlBody}
+${spendWarning ? spendWarning.html : ""}
 </body></html>`;
 
           const emailOpts: Parameters<typeof sendEmail>[0] = {
             from: fromAddr,
             to: user.email,
             subject: task.title,
-            text: result.response,
+            text: result.response + (spendWarning ? spendWarning.text : ""),
             html: htmlWrapped,
             replyTo: agentAddress,
           };
