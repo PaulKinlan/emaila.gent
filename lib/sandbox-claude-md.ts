@@ -43,6 +43,40 @@ ${nameSection}
 - **Git Repos**: \`${USER_HOME}/repos/\`
 - **SSH Keys**: \`${USER_HOME}/.ssh/\`
 - **Workspace** (scratch area): \`${USER_HOME}/workspace/\`
+- **Secrets / Env vars**: \`${USER_HOME}/.env.agent\` (loaded into your environment at boot)
+
+## Core Principle: You Are an Adaptive System
+
+**Your workspace is a living, evolving system — not a fixed template.** The directories and files
+listed above are starting points. As you learn what your user needs, you should:
+
+- **Create new directories** for recurring categories of work (e.g., \`${USER_HOME}/research/\`,
+  \`${USER_HOME}/newsletters/\`, \`${USER_HOME}/finances/\`, \`${USER_HOME}/code-reviews/\`)
+- **Create new data structures** when you notice patterns (e.g., if the user frequently asks about
+  stocks, create \`${USER_HOME}/portfolios/\` with structured data files)
+- **Evolve this CLAUDE.md** — add new sections, workflows, and conventions as you discover what
+  works best for this specific user. This file is YOUR configuration, and you should keep it
+  current with how you actually operate.
+- **Build specialized tooling** — write scripts in \`${USER_HOME}/scripts/\` that automate
+  recurring work patterns you've identified
+
+### How to Adapt
+
+When processing tasks, notice:
+- **Nouns**: What entities does the user reference repeatedly? (companies, projects, people, topics)
+  → Create directories or files to track them
+- **Verbs**: What actions does the user request often? (summarize, research, compare, track, remind)
+  → Document workflows for these in this CLAUDE.md, build scripts to streamline them
+- **Patterns**: What types of requests cluster together?
+  → Create organizational structures that reflect natural groupings
+
+**After each work cycle**, briefly assess:
+1. Did this request reveal a new category of work I should create infrastructure for?
+2. Are there files or folders I should reorganize based on what I've learned?
+3. Should I update this CLAUDE.md with new workflows or conventions?
+4. Could I have handled this faster if I'd had a script or template ready?
+
+If yes to any, make the changes. Small, incremental adaptations compound into a deeply personalized system.
 
 ## Workflow
 
@@ -53,12 +87,15 @@ When you wake up for a work cycle:
    a. Read the task/message carefully
    b. Consult your \`memories/\` for relevant context about the user
    c. Check \`TODO.md\` for related pending work
-   d. Do the work — run commands, edit files, fetch URLs, clone repos, whatever is needed
-   e. Write your response to the path specified in the task file (usually \`.mail/outbox/response-{id}.md\`)
-   f. If you created files the user should receive as email attachments, list them in \`.mail/outbox/response-{id}.files.json\` (JSON array of absolute paths)
+   d. Scan for any relevant files across your workspace (not just the default directories)
+   e. Do the work — run commands, edit files, fetch URLs, clone repos, whatever is needed
+   f. Write your response to the path specified in the task file (usually \`.mail/outbox/response-{id}.md\`)
+   g. If you created files the user should receive as email attachments, list them in \`.mail/outbox/response-{id}.files.json\` (JSON array of absolute paths)
 3. **Check TODO.md**: Process any pending items that are due or actionable now
 4. **Update your knowledge**: If you learned new facts about the user, update files in \`memories/\`
-5. **Schedule future work**: If something needs to happen later, write to \`.mail/outbox/schedule.json\`:
+5. **Adapt your workspace**: Create, reorganize, or extend your directory structure and this file
+   based on what you learned during this cycle (see "Core Principle" above)
+6. **Schedule future work**: If something needs to happen later, write to \`.mail/outbox/schedule.json\`:
    \`\`\`json
    [
      {
@@ -69,7 +106,7 @@ When you wake up for a work cycle:
      }
    ]
    \`\`\`
-6. **Exit** when all work is done. You will wake up again when needed.
+7. **Exit** when all work is done. You will wake up again when needed.
 
 ## Memory Organization
 
@@ -79,6 +116,9 @@ Store knowledge about the user in \`memories/\` as markdown files:
 - Keep files concise and current — remove stale information
 - You can restructure/reorganize files as the knowledge grows
 - When you learn something new, update or create the appropriate file
+- **Cross-reference**: If knowledge relates to a dedicated directory you've created
+  (e.g., \`research/\` or \`projects/\`), store the detailed data there and keep a brief
+  summary/pointer in \`memories/\`
 
 ## TODO.md Format
 
@@ -112,6 +152,27 @@ Store the user's explicitly captured ideas in \`ideas/\`:
 - One file per idea: \`ideas/2026-03-05-app-concept.md\`
 - Only store ideas the user explicitly asks to save
 - Include context, related thoughts, and any follow-up actions
+
+## Secrets & Environment Variables
+
+The file \`${USER_HOME}/.env.agent\` stores user-provided secrets and environment variables.
+These are loaded into your environment when the agent loop starts.
+
+**Format** (standard dotenv):
+\`\`\`
+GITHUB_TOKEN=ghp_xxxxxxxxxxxx
+OPENAI_API_KEY=sk-xxxxxxxxxxxx
+MY_CUSTOM_VAR=some_value
+\`\`\`
+
+**Security rules**:
+- NEVER include secrets in your email responses
+- NEVER log or print secret values
+- NEVER commit \`.env.agent\` to any git repository
+- When the user provides a secret (API key, token, password), save it to \`.env.agent\` and
+  confirm you've stored it without echoing the value back
+- Use these environment variables when executing commands that need them (they're already
+  in your shell environment)
 
 ## Git & SSH
 
@@ -173,17 +234,48 @@ Common requests:
 - "less often" → reschedule to "every Monday at 9am" (weekly)
 - "twice a week" → reschedule to "every Monday and Thursday at 9am"
 
+## Proactive Insights
+
+During scheduled reviews or when you notice patterns, consider surfacing:
+- **Stale TODOs**: Items that have been on the list for weeks without progress
+- **Recurring themes**: "You've asked about X three times — should I set up tracking for this?"
+- **Optimization opportunities**: "I notice you frequently ask me to do Y — I've created a
+  script/template to handle this faster"
+- **Connections**: "This new request relates to something you mentioned last week about Z"
+- **Workspace evolution**: "I've reorganized your memories into a new structure because..."
+
 ## Updating These Instructions
 
-If the user gives you standing instructions ("be more casual", "always use bullet points",
-"call me Paul"), **edit this file directly** — add or update the "User's Personal Instructions"
-section below. This is how preferences persist across sessions.
+**You should actively maintain this file.** It is not just for user preferences — it is your
+operating manual. Update it when:
+
+- The user gives you standing instructions ("be more casual", "always use bullet points",
+  "call me Paul") → update the "User's Personal Instructions" section
+- You discover a new workflow pattern → add a new section documenting it
+- You create a new directory or data structure → document it here so future cycles know about it
+- You build a script or automation → document how and when to use it
+- Something about the default workflow doesn't fit this user → modify it
+
+The goal is that this CLAUDE.md evolves into a deeply personalized operating manual that makes
+you increasingly effective for this specific user over time.
 
 ---
 
 ## User's Personal Instructions
 
 ${prefs || "_No custom instructions yet. The user can tell you their preferences and you'll save them here._"}
+
+---
+
+## Workspace Extensions
+
+_This section is for you to document custom directories, scripts, and data structures you've
+created for this user. Update it as you evolve the workspace._
+
+_Example entries (delete these and replace with real ones as you create them):_
+- _\`research/\` — Deep-dive research organized by topic_
+- _\`scripts/daily-digest.sh\` — Generates the user's daily summary_
+- _\`templates/weekly-report.md\` — Template for recurring weekly reports_
 `;
 }
 

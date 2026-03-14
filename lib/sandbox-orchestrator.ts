@@ -103,6 +103,7 @@ const VOLUME_DIRS = [
   "workspace",
   "ideas",
   "people",
+  "scripts",
   ".ssh",
 ];
 
