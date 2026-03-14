@@ -640,14 +640,18 @@ export async function deleteScheduledTask(taskId: number, userId: number): Promi
   return result.length > 0;
 }
 
-export async function retryScheduledTask(taskId: number, userId: number): Promise<boolean> {
-  const result = await sql`
+export async function retryScheduledTask(taskId: number, userId: number): Promise<"retried" | "not_retryable" | "not_found"> {
+  const task = await sql`
+    SELECT id, status FROM scheduled_tasks WHERE id = ${taskId} AND user_id = ${userId}
+  `;
+  if (task.length === 0) return "not_found";
+  if (task[0].status !== "failed" && task[0].status !== "completed") return "not_retryable";
+  await sql`
     UPDATE scheduled_tasks
     SET status = 'pending', next_run_at = NOW(), updated_at = NOW()
-    WHERE id = ${taskId} AND user_id = ${userId} AND status IN ('failed', 'completed')
-    RETURNING id
+    WHERE id = ${taskId} AND user_id = ${userId}
   `;
-  return result.length > 0;
+  return "retried";
 }
 
 export async function rescheduleTask(taskId: number, nextRunAt: string) {
