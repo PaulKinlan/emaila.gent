@@ -10,7 +10,7 @@
 
 import { Sandbox } from "jsr:@deno/sandbox";
 import sql from "./db/client.ts";
-import { initDatabase, updateAgentSandboxId, cleanupStaleEmailData } from "./db/schema.ts";
+import { updateAgentSandboxId, cleanupStaleEmailData } from "./db/schema.ts";
 
 /** Error messages that indicate the sandbox is definitively gone (not a transient failure). */
 const DEFINITIVE_GONE_PATTERNS = [
@@ -45,8 +45,6 @@ async function healthCheckWithTimeout(sandbox: Sandbox, timeoutMs = 10_000): Pro
 
 export async function monitorSandboxes() {
   console.log(`🔍 Sandbox monitor started at ${new Date().toISOString()}`);
-
-  await initDatabase();
 
   // 1. Get all agents that have a sandbox_id recorded in the database
   const agentsWithSandbox = await sql`
