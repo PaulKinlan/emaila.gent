@@ -18,21 +18,29 @@ const SCHEMA_VERSION = 6;
 let dbInitialized = false;
 
 export async function initDatabase() {
-  if (dbInitialized) return;
+  if (dbInitialized) {
+    console.log("💾 initDatabase: already initialized (skipping)");
+    return;
+  }
+  console.log("💾 initDatabase: checking schema version...");
   // Bootstrap the version tracking table (this one CREATE is unavoidable).
+  const schemaStart = Date.now();
   await sql`
     CREATE TABLE IF NOT EXISTS schema_version (
       version INTEGER PRIMARY KEY,
       applied_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
+  console.log(`💾 initDatabase: schema_version table ensured in ${Date.now() - schemaStart}ms`);
 
   // Check current version — skip full migration if already up to date.
   const [row] = await sql`SELECT MAX(version) AS current_version FROM schema_version`;
   const currentVersion = row?.current_version as number | null;
+  console.log(`💾 initDatabase: current schema version=${currentVersion}, target=${SCHEMA_VERSION}`);
 
   if (currentVersion !== null && currentVersion >= SCHEMA_VERSION) {
     dbInitialized = true;
+    console.log("💾 initDatabase: schema up to date, no migration needed");
     return;
   }
 
