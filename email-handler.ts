@@ -24,12 +24,14 @@ import {
   claimEmailProcessing,
   checkEmailRateLimit,
   checkDailySpendLimit,
+  checkCostAlertNeeded,
+  recordCostAlert,
   countPendingEmails,
   extractEmail,
   type UserV2,
   type AgentV2,
 } from "./db/schema.ts";
-import { sendEmail, type InboundEmail } from "./lib/email.ts";
+import { sendEmail, sendCostAlertEmail, type InboundEmail } from "./lib/email.ts";
 import { isBlockedSender, isAutomatedEmail } from "./lib/email-filter.ts";
 import {
   executeSandboxTask,
@@ -567,6 +569,24 @@ ${htmlBody}
     } catch (error) {
       console.error("Failed to send reply:", error);
     }
+  }
+
+  // Check if user is approaching their daily spend limit and send a proactive alert
+  try {
+    const alertNeeded = await checkCostAlertNeeded(user.id, user.daily_spend_limit_usd);
+    if (alertNeeded) {
+      await sendCostAlertEmail({
+        to: user.email,
+        name: user.name,
+        spent: alertNeeded.spent,
+        limit: alertNeeded.limit,
+        threshold: alertNeeded.threshold,
+      });
+      await recordCostAlert(user.id, alertNeeded.threshold);
+      console.log(`💰 Cost alert sent to ${user.email}: ${alertNeeded.threshold}% threshold ($${alertNeeded.spent.toFixed(2)}/$${alertNeeded.limit.toFixed(2)})`);
+    }
+  } catch (err) {
+    console.error("Failed to check/send cost alert:", err);
   }
 
   console.log("✅ Email processing complete");

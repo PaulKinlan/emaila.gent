@@ -58,7 +58,7 @@ These items directly improve the agent's ability to serve users:
 ### Priority 2 — Quality of Life
 
 - [x] **Agent management UI** — Dashboard controls for renaming, deleting, and viewing agent details. Currently agents are only created via email.
-- [ ] **Cost alerting** — Proactive email warnings when a user is approaching their daily spend limit, rather than just cutting off.
+- [x] **Cost alerting** — Proactive email warnings when a user is approaching their daily spend limit, rather than just cutting off.
 - [ ] **Scheduled task management from email** — Let users list, cancel, and modify scheduled tasks by emailing their agent (e.g., "cancel my Monday morning review").
 - [ ] **Conversation history in dashboard** — Show recent email exchanges per agent, not just execution logs.
 - [ ] **Improved error emails** — When things fail, send more helpful context about what went wrong and what the user can do.

@@ -15,6 +15,8 @@ import {
   getAgentById,
   getOrCreateAgent,
   checkDailySpendLimit,
+  checkCostAlertNeeded,
+  recordCostAlert,
   updateScheduledTaskStatus,
   rescheduleTask,
   resetStaleRunningTasks,
@@ -23,7 +25,7 @@ import {
   updateScheduledTaskByTitle,
   type AgentV2,
 } from "./db/schema.ts";
-import { sendEmail } from "./lib/email.ts";
+import { sendEmail, sendCostAlertEmail } from "./lib/email.ts";
 import { executeSandboxTask, type ScheduleRequest, type ScheduleManageRequest, type FileAttachment } from "./lib/sandbox-orchestrator.ts";
 import { getNextRecurrence, parseSchedule } from "./lib/scheduler.ts";
 
@@ -215,6 +217,24 @@ ${htmlBody}
         } catch (emailError) {
           console.error(`Failed to email result for task ${task.id}:`, emailError);
         }
+      }
+
+      // Check if user is approaching their daily spend limit and send a proactive alert
+      try {
+        const alertNeeded = await checkCostAlertNeeded(user.id, user.daily_spend_limit_usd);
+        if (alertNeeded) {
+          await sendCostAlertEmail({
+            to: user.email,
+            name: user.name,
+            spent: alertNeeded.spent,
+            limit: alertNeeded.limit,
+            threshold: alertNeeded.threshold,
+          });
+          await recordCostAlert(user.id, alertNeeded.threshold);
+          console.log(`💰 Cost alert sent to ${user.email}: ${alertNeeded.threshold}% threshold ($${alertNeeded.spent.toFixed(2)}/$${alertNeeded.limit.toFixed(2)})`);
+        }
+      } catch (err) {
+        console.error("Failed to check/send cost alert:", err);
       }
 
       // Reschedule recurring tasks — skip if the agent already cancelled or rescheduled this task

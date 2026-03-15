@@ -79,6 +79,59 @@ export async function sendEmail(opts: SendEmailOptions): Promise<{ id: string }>
   return { id: result.id };
 }
 
+/**
+ * Send a proactive cost alert email to a user approaching their daily spend limit.
+ */
+export async function sendCostAlertEmail(opts: {
+  to: string;
+  name?: string | null;
+  spent: number;
+  limit: number;
+  threshold: number;
+}): Promise<void> {
+  const { to, name, spent, limit, threshold } = opts;
+  const remaining = Math.max(0, limit - spent);
+  const greeting = name ? `Hi ${name}` : "Hi";
+  const level = threshold >= 95 ? "Critical" : "Warning";
+
+  const subject = `[emaila.gent] Spending alert: ${threshold}% of daily limit used`;
+
+  const text = `${greeting},
+
+This is a ${level.toLowerCase()} spending alert. You've used ${threshold}% of your daily spend limit.
+
+  Spent so far: $${spent.toFixed(2)}
+  Daily limit: $${limit.toFixed(2)}
+  Remaining: $${remaining.toFixed(2)}
+
+Your limit is based on a rolling 24-hour window, so budget will free up as older executions age out.
+
+${threshold >= 95 ? "You're very close to your limit. New emails and scheduled tasks will be deferred once the limit is reached." : "You still have some budget remaining, but you may want to be selective about which tasks to send."}
+
+You can view your execution history and costs at https://emaila.gent/dashboard
+
+- emaila.gent`;
+
+  const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
+  <p>${greeting},</p>
+  <p>This is a <strong>${level.toLowerCase()}</strong> spending alert. You've used <strong>${threshold}%</strong> of your daily spend limit.</p>
+  <table style="border-collapse: collapse; width: 100%; margin: 16px 0;">
+    <tr><td style="padding: 8px; border: 1px solid #ddd;">Spent so far</td><td style="padding: 8px; border: 1px solid #ddd;"><strong>$${spent.toFixed(2)}</strong></td></tr>
+    <tr><td style="padding: 8px; border: 1px solid #ddd;">Daily limit</td><td style="padding: 8px; border: 1px solid #ddd;">$${limit.toFixed(2)}</td></tr>
+    <tr><td style="padding: 8px; border: 1px solid #ddd; color: ${remaining < 0.50 ? "#c00" : "#333"};">Remaining</td><td style="padding: 8px; border: 1px solid #ddd; color: ${remaining < 0.50 ? "#c00" : "#333"};">$${remaining.toFixed(2)}</td></tr>
+  </table>
+  <p style="font-size: 0.9em; color: #666;">Your limit is based on a rolling 24-hour window, so budget will free up as older executions age out.</p>
+  ${threshold >= 95
+    ? `<p style="color: #c00;"><strong>You're very close to your limit.</strong> New emails and scheduled tasks will be deferred once the limit is reached.</p>`
+    : `<p>You still have some budget remaining, but you may want to be selective about which tasks to send.</p>`}
+  <p><a href="https://emaila.gent/dashboard" style="color: #0066cc;">View your execution history and costs</a></p>
+</body></html>`;
+
+  await sendEmail({ to, subject, text, html });
+}
+
 // ============ INBOUND EMAIL (WEBHOOK) ============
 
 /**

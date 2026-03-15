@@ -181,7 +181,7 @@ Sandboxes are **not killed** after execution — they are disconnected but kept 
 Uses **PostgreSQL** via `postgresjs`. Connection string from `DATABASE_URL` env var.
 
 ### Schema Version
-Schema migrations are tracked in the `schema_version` table (current: v6). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
+Schema migrations are tracked in the `schema_version` table (current: v7). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
 
 ### Tables
 
@@ -203,6 +203,8 @@ users (
   daily_spend_limit_usd REAL DEFAULT 5.0, -- per-user daily spend limit (NULL = no limit)
   execution_timeout_seconds INTEGER,     -- per-user execution timeout override (NULL = default 300s)
   max_turns_per_execution INTEGER,       -- per-user max turns override (NULL = default 45)
+  last_cost_alert_at TIMESTAMPTZ,        -- when last cost alert email was sent
+  last_cost_alert_pct INTEGER,           -- threshold % of last alert (80 or 95)
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 )
@@ -340,7 +342,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 6. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 7. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)

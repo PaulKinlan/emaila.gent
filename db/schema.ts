@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -215,6 +215,10 @@ async function migrateSchema(tx: typeof sql) {
   await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_turns_per_execution INTEGER`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
+
+  // v7: Cost alerting — track last alert sent to prevent duplicate notifications
+  await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_cost_alert_at TIMESTAMPTZ`;
+  await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_cost_alert_pct INTEGER`;
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await tx`SELECT COUNT(*)::int AS agent_count FROM agents`;
@@ -1149,6 +1153,57 @@ export async function checkDailySpendLimit(
 
   if (limit === null) return { allowed: true, spent, limit: 0 };
   return { allowed: spent < limit, spent, limit };
+}
+
+/** Cost alert thresholds as percentages. */
+const COST_ALERT_THRESHOLDS = [95, 80] as const;
+
+/**
+ * Check if a user has crossed a spending threshold and needs an alert.
+ * Returns the threshold crossed (95 or 80) if an alert should be sent, or null.
+ * Prevents duplicate alerts: only sends if no alert was sent in the last 24 hours
+ * at or above the current threshold.
+ */
+export async function checkCostAlertNeeded(
+  userId: number,
+  dailySpendLimit: number | null | undefined,
+): Promise<{ threshold: number; spent: number; limit: number } | null> {
+  const limit = dailySpendLimit === undefined ? DEFAULT_DAILY_SPEND_LIMIT_USD : dailySpendLimit;
+  if (limit === null || limit <= 0) return null;
+
+  const spendCheck = await checkDailySpendLimit(userId, dailySpendLimit);
+  const pct = (spendCheck.spent / spendCheck.limit) * 100;
+
+  // Find the highest threshold crossed
+  const crossedThreshold = COST_ALERT_THRESHOLDS.find((t) => pct >= t);
+  if (!crossedThreshold) return null;
+
+  // Check if we already sent an alert at or above this threshold recently
+  const [user] = await sql`
+    SELECT last_cost_alert_at, last_cost_alert_pct
+    FROM users WHERE id = ${userId}
+  `;
+
+  if (user?.last_cost_alert_at) {
+    const alertAge = Date.now() - new Date(user.last_cost_alert_at).getTime();
+    const twentyFourHours = 24 * 60 * 60 * 1000;
+    if (alertAge < twentyFourHours && (user.last_cost_alert_pct ?? 0) >= crossedThreshold) {
+      return null; // Already alerted at this level or higher
+    }
+  }
+
+  return { threshold: crossedThreshold, spent: spendCheck.spent, limit: spendCheck.limit };
+}
+
+/**
+ * Record that a cost alert was sent to a user.
+ */
+export async function recordCostAlert(userId: number, threshold: number) {
+  await sql`
+    UPDATE users
+    SET last_cost_alert_at = NOW(), last_cost_alert_pct = ${threshold}, updated_at = NOW()
+    WHERE id = ${userId}
+  `;
 }
 
 /**
