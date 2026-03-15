@@ -15,6 +15,12 @@ export const AGENT_LOOP_SOURCE = `#!/usr/bin/env node
  *
  * Reads tasks from .mail/inbox/, processes them with Claude Agent SDK,
  * writes results to .mail/outbox/, then exits.
+ *
+ * Robustness features:
+ * - Retry loop with session resume on premature SDK exits
+ * - Idle timeout detection (no SDK message for N seconds)
+ * - All hooks wrapped in try/catch to prevent generator breakage
+ * - Process signal handlers (SIGTERM, SIGINT, uncaughtException, unhandledRejection)
  */
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
@@ -24,11 +30,19 @@ import { join } from "node:path";
 const HOME = process.env.HOME || "/home/app";
 const MODEL = process.env.AGENT_MODEL || "claude-sonnet-4-6";
 const MAX_TURNS = parseInt(process.env.AGENT_MAX_TURNS || "45", 10);
+const EXECUTION_TIMEOUT_S = parseInt(process.env.AGENT_EXECUTION_TIMEOUT_S || "1200", 10);
 
 const INBOX = join(HOME, ".mail", "inbox");
 const OUTBOX = join(HOME, ".mail", "outbox");
 const RESULTS_DIR = join(HOME, ".agent-results");
 const ENV_FILE = join(HOME, ".env.agent");
+
+// ============ RETRY CONFIGURATION ============
+
+const MAX_QUERY_RETRIES = 3;
+const RETRY_BACKOFF_MS = [5000, 15000, 30000];
+// Idle timeout: min(5 minutes, 50% of execution timeout)
+const IDLE_TIMEOUT_MS = Math.min(5 * 60 * 1000, EXECUTION_TIMEOUT_S * 500);
 
 // ============ LOGGING HELPERS ============
 
@@ -52,7 +66,7 @@ function summarizeToolInput(toolName, input) {
       case "Write":
         return (input.file_path || "(unknown path)") + " (" + (input.content?.length || 0) + " chars)";
       case "Edit":
-        return (input.file_path || "(unknown path)") + " (old: " + (input.old_string?.length || 0) + " chars → new: " + (input.new_string?.length || 0) + " chars)";
+        return (input.file_path || "(unknown path)") + " (old: " + (input.old_string?.length || 0) + " chars \\u2192 new: " + (input.new_string?.length || 0) + " chars)";
       case "Glob":
         return (input.pattern || "") + (input.path ? " in " + input.path : "");
       case "Grep":
@@ -90,48 +104,104 @@ let lastToolCall = null;
 let toolCallsThisTurn = 0;
 let totalToolCalls = 0;
 let stopReason = null;
+let shuttingDown = false;
 
-// ============ SDK HOOKS ============
+// ============ SDK HOOKS (all wrapped in try/catch) ============
 
 const hooks = {
   PreToolUse: [{ hooks: [async (input) => {
-    toolCallsThisTurn++;
-    totalToolCalls++;
-    const summary = summarizeToolInput(input.tool_name, input.tool_input);
-    lastToolCall = { name: input.tool_name, input: summary, timestamp: new Date().toISOString() };
-    console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [tool_call] " + input.tool_name + ": " + summary);
+    try {
+      toolCallsThisTurn++;
+      totalToolCalls++;
+      const summary = summarizeToolInput(input.tool_name, input.tool_input);
+      lastToolCall = { name: input.tool_name, input: summary, timestamp: new Date().toISOString() };
+      console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [tool_call] " + input.tool_name + ": " + summary);
+    } catch (hookErr) {
+      console.error("[" + ts() + "] [hook_error] PreToolUse: " + (hookErr.message || hookErr));
+    }
     return {};
   }] }],
   PostToolUse: [{ hooks: [async (input) => {
-    const isError = input.tool_response?.is_error;
-    const summary = summarizeToolResult(input.tool_name, input.tool_response);
-    const status = isError ? "ERROR" : "ok";
-    console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [tool_result] " + input.tool_name + ": " + status + " (" + summary + ")");
-    if (isError) {
-      const errStr = typeof input.tool_response === "string" ? input.tool_response : JSON.stringify(input.tool_response);
-      const preview = errStr.length > 300 ? errStr.substring(0, 300) + "..." : errStr;
-      console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [tool_error_detail] " + input.tool_name + ": " + preview);
+    try {
+      const isError = input.tool_response?.is_error;
+      const summary = summarizeToolResult(input.tool_name, input.tool_response);
+      const status = isError ? "ERROR" : "ok";
+      console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [tool_result] " + input.tool_name + ": " + status + " (" + summary + ")");
+      if (isError) {
+        const errStr = typeof input.tool_response === "string" ? input.tool_response : JSON.stringify(input.tool_response);
+        const preview = errStr.length > 300 ? errStr.substring(0, 300) + "..." : errStr;
+        console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [tool_error_detail] " + input.tool_name + ": " + preview);
+      }
+    } catch (hookErr) {
+      console.error("[" + ts() + "] [hook_error] PostToolUse: " + (hookErr.message || hookErr));
     }
     return {};
   }] }],
   PostToolUseFailure: [{ hooks: [async (input) => {
-    const errMsg = input.error || "unknown error";
-    console.error("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [tool_failure] " + input.tool_name + ": " + errMsg);
-    lastToolCall = { name: input.tool_name, error: errMsg, timestamp: new Date().toISOString() };
+    try {
+      const errMsg = input.error || "unknown error";
+      console.error("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [tool_failure] " + input.tool_name + ": " + errMsg);
+      lastToolCall = { name: input.tool_name, error: errMsg, timestamp: new Date().toISOString() };
+    } catch (hookErr) {
+      console.error("[" + ts() + "] [hook_error] PostToolUseFailure: " + (hookErr.message || hookErr));
+    }
     return {};
   }] }],
   Stop: [{ hooks: [async (input) => {
-    stopReason = input.stop_hook_active ? "stop_hook" : "natural";
-    const lastMsg = input.last_assistant_message ? input.last_assistant_message.substring(0, 300) : "(none)";
-    console.log("[" + ts() + "] [stop] reason=" + stopReason + ", turns=" + currentTurn + ", totalToolCalls=" + totalToolCalls);
-    console.log("[" + ts() + "] [stop] lastAssistantMessage: " + lastMsg);
+    try {
+      stopReason = input.stop_hook_active ? "stop_hook" : "natural";
+      const lastMsg = input.last_assistant_message ? input.last_assistant_message.substring(0, 300) : "(none)";
+      console.log("[" + ts() + "] [stop] reason=" + stopReason + ", turns=" + currentTurn + ", totalToolCalls=" + totalToolCalls);
+      console.log("[" + ts() + "] [stop] lastAssistantMessage: " + lastMsg);
+    } catch (hookErr) {
+      console.error("[" + ts() + "] [hook_error] Stop: " + (hookErr.message || hookErr));
+    }
     return {};
   }] }],
   Notification: [{ hooks: [async (input) => {
-    console.log("[" + ts() + "] [notification] " + (input.notification_type || "info") + ": " + (input.message || "(no message)"));
+    try {
+      console.log("[" + ts() + "] [notification] " + (input.notification_type || "info") + ": " + (input.message || "(no message)"));
+    } catch (hookErr) {
+      console.error("[" + ts() + "] [hook_error] Notification: " + (hookErr.message || hookErr));
+    }
     return {};
   }] }],
 };
+
+// ============ IDLE TIMEOUT WRAPPER ============
+
+/**
+ * Wraps an async generator with idle timeout detection.
+ * If no message is yielded for idleTimeoutMs, force-closes the generator.
+ * This prevents the agent from hanging indefinitely on a stuck API call.
+ */
+async function* withIdleTimeout(generator, idleTimeoutMs) {
+  let lastActivity = Date.now();
+  let timedOut = false;
+
+  const checkInterval = setInterval(() => {
+    const idleMs = Date.now() - lastActivity;
+    if (idleMs > idleTimeoutMs) {
+      console.error("[" + ts() + "] [idle_timeout] No SDK message for " + Math.round(idleMs / 1000) + "s (limit: " + Math.round(idleTimeoutMs / 1000) + "s). Force-closing generator.");
+      timedOut = true;
+      try { generator.return(); } catch { /* ignore */ }
+      clearInterval(checkInterval);
+    }
+  }, 10000); // Check every 10 seconds
+
+  try {
+    for await (const item of generator) {
+      lastActivity = Date.now();
+      yield item;
+    }
+  } finally {
+    clearInterval(checkInterval);
+  }
+
+  if (timedOut) {
+    throw new Error("Idle timeout: no SDK message received for " + Math.round(idleTimeoutMs / 1000) + " seconds");
+  }
+}
 
 async function ensureDirs() {
   for (const dir of [INBOX, OUTBOX, RESULTS_DIR, join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh"), join(HOME, "scripts")]) {
@@ -189,7 +259,7 @@ async function snapshotWorkspace() {
           const children = await readdir(join(HOME, entry.name));
           const preview = children.slice(0, 10).join(", ");
           const more = children.length > 10 ? " (+" + (children.length - 10) + " more)" : "";
-          structure.push(entry.name + "/ — " + children.length + " items: " + preview + more);
+          structure.push(entry.name + "/ \\u2014 " + children.length + " items: " + preview + more);
         } catch {
           structure.push(entry.name + "/");
         }
@@ -248,7 +318,7 @@ async function writeHeartbeat(status, extra) {
   try {
     await writeFile(heartbeatPath, data, "utf-8");
   } catch (e) {
-    console.error("[" + ts() + "] Failed to write heartbeat: " + e.message);
+    console.error("[" + ts() + "] Failed to write heartbeat: " + (e instanceof Error ? e.message : String(e)));
   }
 }
 
@@ -257,14 +327,36 @@ async function saveCycleResult(result) {
   try {
     await writeFile(join(RESULTS_DIR, filename), JSON.stringify(result, null, 2), "utf-8");
   } catch (e) {
-    console.error("[" + ts() + "] Failed to save cycle result: " + e.message);
+    console.error("[" + ts() + "] Failed to save cycle result: " + (e instanceof Error ? e.message : String(e)));
   }
 }
 
 async function main() {
   const startTime = Date.now();
 
-  console.log("[" + ts() + "] Agent loop starting (model=" + MODEL + ", maxTurns=" + MAX_TURNS + ", pid=" + process.pid + ")");
+  // ============ PROCESS SIGNAL HANDLERS ============
+
+  process.on("SIGTERM", () => {
+    console.log("[" + ts() + "] Received SIGTERM, shutting down gracefully...");
+    shuttingDown = true;
+    writeHeartbeat("interrupted", { turn: currentTurn, totalToolCalls, reason: "SIGTERM" }).catch(() => {});
+    setTimeout(() => process.exit(143), 5000);
+  });
+
+  process.on("SIGINT", () => {
+    console.log("[" + ts() + "] Received SIGINT, shutting down...");
+    shuttingDown = true;
+    writeHeartbeat("interrupted", { turn: currentTurn, totalToolCalls, reason: "SIGINT" }).catch(() => {});
+    setTimeout(() => process.exit(130), 5000);
+  });
+
+  process.on("unhandledRejection", (reason) => {
+    const msg = reason instanceof Error ? reason.message : String(reason);
+    console.error("[" + ts() + "] [unhandled_rejection] " + msg);
+    // Don't exit — let the retry loop handle the real failure
+  });
+
+  console.log("[" + ts() + "] Agent loop starting (model=" + MODEL + ", maxTurns=" + MAX_TURNS + ", idleTimeout=" + Math.round(IDLE_TIMEOUT_MS / 1000) + "s, pid=" + process.pid + ")");
 
   await ensureDirs();
   await loadUserEnv();
@@ -317,17 +409,26 @@ async function main() {
   console.log("[" + ts() + "] Starting agent cycle: " + inboxTasks.length + " inbox task(s), model=" + MODEL + ", maxTurns=" + MAX_TURNS);
   await writeHeartbeat("running");
 
-  let turns = 0;
-  let costUsd = null;
+  // ============ RETRY LOOP WITH SESSION RESUME ============
+
+  let totalTurns = 0;
+  let totalCostUsd = 0;
   let resultText = "";
   let errorMessage = null;
   let resultSubtype = null;
   let isErrorResult = false;
+  let sessionId = null;
+  let queryAttempt = 0;
+  let receivedResult = false;
+  let idleTimedOut = false;
 
-  try {
-    const agentQuery = query({
-      prompt: userPrompt,
-      options: {
+  while (queryAttempt < MAX_QUERY_RETRIES && !receivedResult && !shuttingDown) {
+    queryAttempt++;
+    let attemptTurns = 0;
+
+    try {
+      const isRetry = queryAttempt > 1;
+      const queryOpts = {
         model: MODEL,
         maxTurns: MAX_TURNS,
         allowedTools: ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch"],
@@ -336,102 +437,204 @@ async function main() {
         cwd: HOME,
         systemPrompt: systemPrompt,
         hooks: hooks,
-      },
-    });
+      };
 
-    for await (const message of agentQuery) {
-      if (message.type === "assistant" && message.message?.content) {
-        currentTurn++;
-        const turnElapsed = Date.now() - turnStartTime;
-        if (currentTurn > 1) {
-          console.log("[" + ts() + "] [turn " + (currentTurn - 1) + "/" + MAX_TURNS + "] completed in " + turnElapsed + "ms (" + toolCallsThisTurn + " tool calls)");
+      let effectivePrompt = userPrompt;
+
+      // On retry, resume the existing session if we have a session ID
+      if (isRetry && sessionId) {
+        queryOpts.resume = sessionId;
+        effectivePrompt = "The previous session was interrupted (possibly by a transient API error or network issue). Please continue the task from where you left off. Check the outbox to see if you already wrote a response — if so, verify it is complete. If not, complete the remaining work.";
+        console.log("[" + ts() + "] [retry] Attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + " — resuming session " + sessionId);
+      } else if (isRetry) {
+        console.log("[" + ts() + "] [retry] Attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + " — no session ID, starting fresh");
+      }
+
+      const agentQuery = query({
+        prompt: effectivePrompt,
+        options: queryOpts,
+      });
+
+      // Wrap the generator with idle timeout detection
+      const timedGenerator = withIdleTimeout(agentQuery, IDLE_TIMEOUT_MS);
+
+      for await (const message of timedGenerator) {
+        // Capture session ID from system init message
+        if (message.type === "system" && message.subtype === "init" && message.session_id) {
+          sessionId = message.session_id;
+          console.log("[" + ts() + "] [session] Initialized: " + sessionId);
         }
-        turnStartTime = Date.now();
-        toolCallsThisTurn = 0;
 
-        // Update heartbeat with turn progress
-        await writeHeartbeat("running", { turn: currentTurn });
+        if (message.type === "assistant" && message.message?.content) {
+          currentTurn++;
+          attemptTurns++;
+          const turnElapsed = Date.now() - turnStartTime;
+          if (currentTurn > 1) {
+            console.log("[" + ts() + "] [turn " + (currentTurn - 1) + "/" + MAX_TURNS + "] completed in " + turnElapsed + "ms (" + toolCallsThisTurn + " tool calls)");
+          }
+          turnStartTime = Date.now();
+          toolCallsThisTurn = 0;
 
-        for (const block of message.message.content) {
-          if ("text" in block && block.text) {
-            console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [assistant] " + block.text.substring(0, 500));
-          } else if ("name" in block) {
-            // Tool use blocks are logged by the PreToolUse hook with more detail
+          // Update heartbeat with turn progress (wrapped in try/catch to prevent breaking iteration)
+          try { await writeHeartbeat("running", { turn: currentTurn, queryAttempt }); } catch { /* ignore */ }
+
+          for (const block of message.message.content) {
+            if ("text" in block && block.text) {
+              console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] [assistant] " + block.text.substring(0, 500));
+            } else if ("name" in block) {
+              // Tool use blocks are logged by the PreToolUse hook with more detail
+            }
+          }
+        }
+
+        if (message.type === "result") {
+          receivedResult = true;
+          resultText = message.result || "";
+          attemptTurns = message.num_turns || 0;
+          const attemptCost = message.total_cost_usd ?? 0;
+          totalCostUsd += attemptCost;
+          totalTurns += attemptTurns;
+          resultSubtype = message.subtype || null;
+          isErrorResult = message.is_error || false;
+
+          console.log("[" + ts() + "] [result] turns=" + attemptTurns + " (total=" + totalTurns + "), cost=$" + (attemptCost?.toFixed(4) ?? "unknown") + " (total=$" + totalCostUsd.toFixed(4) + "), is_error=" + isErrorResult + ", subtype=" + (resultSubtype || "none") + ", attempt=" + queryAttempt);
+
+          if (message.is_error) {
+            errorMessage = "Agent ended with error (subtype: " + (resultSubtype || "unknown") + "): " + (resultText || "no details");
+            console.error("[" + ts() + "] [result_error] " + errorMessage);
+          }
+
+          if (totalTurns >= MAX_TURNS) {
+            console.log("[" + ts() + "] [result] Agent reached max turns limit (" + MAX_TURNS + ")");
+            if (!errorMessage) {
+              stopReason = "max_turns";
+            }
           }
         }
       }
 
-      if (message.type === "result") {
-        resultText = message.result || "";
-        turns = message.num_turns || 0;
-        costUsd = message.total_cost_usd ?? null;
-        resultSubtype = message.subtype || null;
-        isErrorResult = message.is_error || false;
+      // Log final turn timing for this attempt
+      const finalTurnElapsed = Date.now() - turnStartTime;
+      if (currentTurn > 0) {
+        console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] final turn completed in " + finalTurnElapsed + "ms (" + toolCallsThisTurn + " tool calls)");
+      }
 
-        console.log("[" + ts() + "] [result] turns=" + turns + ", cost=$" + (costUsd?.toFixed(4) ?? "unknown") + ", is_error=" + isErrorResult + ", subtype=" + (resultSubtype || "none"));
-
-        if (message.is_error) {
-          errorMessage = "Agent ended with error (subtype: " + (resultSubtype || "unknown") + "): " + (resultText || "no details");
-          console.error("[" + ts() + "] [result_error] " + errorMessage);
-        }
-
-        if (turns >= MAX_TURNS) {
-          console.log("[" + ts() + "] [result] Agent reached max turns limit (" + MAX_TURNS + ")");
-          if (!errorMessage) {
-            stopReason = "max_turns";
-          }
+      // If the loop exited without a result message, it was a premature exit
+      if (!receivedResult) {
+        console.error("[" + ts() + "] [premature_exit] Generator exited without result message at turn " + currentTurn + " (attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + ")");
+        if (queryAttempt < MAX_QUERY_RETRIES && !shuttingDown) {
+          const backoff = RETRY_BACKOFF_MS[queryAttempt - 1] || 30000;
+          console.log("[" + ts() + "] [retry] Waiting " + (backoff / 1000) + "s before retry...");
+          await writeHeartbeat("retrying", { turn: currentTurn, queryAttempt, nextRetryMs: backoff });
+          await new Promise(r => setTimeout(r, backoff));
+        } else if (!shuttingDown) {
+          // Retries exhausted with no result — treat as failure
+          errorMessage = "Agent exited prematurely without producing a result after " + queryAttempt + " attempt(s) (" + currentTurn + " turns completed)";
         }
       }
-    }
 
-    // Log final turn timing
-    const finalTurnElapsed = Date.now() - turnStartTime;
-    if (currentTurn > 0) {
-      console.log("[" + ts() + "] [turn " + currentTurn + "/" + MAX_TURNS + "] final turn completed in " + finalTurnElapsed + "ms (" + toolCallsThisTurn + " tool calls)");
-    }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isIdleTimeout = errMsg.startsWith("Idle timeout:");
 
+      if (isIdleTimeout) {
+        idleTimedOut = true;
+        console.error("[" + ts() + "] [idle_timeout] Agent hung for " + Math.round(IDLE_TIMEOUT_MS / 1000) + "s at turn " + currentTurn + " (attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + ")");
+      } else {
+        console.error("[" + ts() + "] [query_error] " + errMsg + " at turn " + currentTurn + " (attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + ")");
+        if (err instanceof Error && err.stack) {
+          console.error("[" + ts() + "] Stack trace: " + err.stack);
+        }
+      }
+
+      // Retry if we haven't exhausted attempts
+      if (queryAttempt < MAX_QUERY_RETRIES && !shuttingDown) {
+        const backoff = RETRY_BACKOFF_MS[queryAttempt - 1] || 30000;
+        console.log("[" + ts() + "] [retry] Waiting " + (backoff / 1000) + "s before retry...");
+        await writeHeartbeat("retrying", { turn: currentTurn, queryAttempt, error: errMsg, nextRetryMs: backoff });
+        await new Promise(r => setTimeout(r, backoff));
+      } else {
+        errorMessage = errMsg;
+      }
+    }
+  }
+
+  // ============ POST-EXECUTION CLEANUP ============
+
+  // Clean up inbox files (only if we got some work done or received a result)
+  if (receivedResult || currentTurn > 0) {
     for (const task of inboxTasks) {
       try {
         await unlink(task.path);
         console.log("[" + ts() + "] Cleaned up inbox: " + task.filename);
       } catch (e) {
-        console.warn("[" + ts() + "] Failed to clean up " + task.filename + ": " + e.message);
+        console.warn("[" + ts() + "] Failed to clean up " + task.filename + ": " + (e instanceof Error ? e.message : String(e)));
       }
     }
-
-    await writeHeartbeat("completed", { turn: currentTurn, totalToolCalls });
-  } catch (err) {
-    errorMessage = err.message || String(err);
-    console.error("[" + ts() + "] Agent cycle error: " + errorMessage);
-    if (err.stack) {
-      console.error("[" + ts() + "] Stack trace: " + err.stack);
-    }
-    await writeHeartbeat("error", { turn: currentTurn, totalToolCalls, error: errorMessage });
   }
+
+  // Determine final stop reason
+  let finalStopReason;
+  if (shuttingDown) finalStopReason = "signal_shutdown";
+  else if (errorMessage && idleTimedOut) finalStopReason = "idle_timeout";
+  else if (errorMessage) finalStopReason = "error";
+  else if (!receivedResult && queryAttempt >= MAX_QUERY_RETRIES) finalStopReason = "retries_exhausted";
+  else if (totalTurns >= MAX_TURNS) finalStopReason = "max_turns";
+  else if (receivedResult && isErrorResult) finalStopReason = "sdk_error";
+  else if (receivedResult) finalStopReason = stopReason || "natural";
+  else finalStopReason = "unknown";
+
+  await writeHeartbeat(receivedResult ? "completed" : "failed", { turn: currentTurn, totalToolCalls, queryAttempt, stopReason: finalStopReason });
 
   const elapsed = Date.now() - startTime;
 
   await saveCycleResult({
-    status: errorMessage ? "error" : "success",
-    turns,
-    cost_usd: costUsd,
+    status: errorMessage ? "error" : (receivedResult ? "success" : "premature_exit"),
+    turns: totalTurns,
+    cost_usd: receivedResult ? totalCostUsd : null,
     elapsed_ms: elapsed,
     error: errorMessage,
     result_text: resultText,
     result_subtype: resultSubtype,
     is_error_result: isErrorResult,
-    stop_reason: stopReason || (errorMessage ? "error" : (turns >= MAX_TURNS ? "max_turns" : "natural")),
+    stop_reason: finalStopReason,
     last_tool_call: lastToolCall,
     total_tool_calls: totalToolCalls,
     tasks_processed: inboxTasks.length,
+    query_attempts: queryAttempt,
+    session_id: sessionId,
+    idle_timeout: idleTimedOut,
   });
 
-  console.log("[" + ts() + "] Cycle finished: " + elapsed + "ms, " + turns + " turns, " + totalToolCalls + " tool calls, stop_reason=" + (stopReason || "natural"));
+  console.log("[" + ts() + "] Cycle finished: " + elapsed + "ms, " + totalTurns + " turns, " + totalToolCalls + " tool calls, " + queryAttempt + " attempt(s), stop_reason=" + finalStopReason);
 }
 
+// ============ PROCESS-LEVEL ERROR HANDLERS ============
+
+process.on("uncaughtException", (err) => {
+  console.error("[" + ts() + "] [uncaught_exception] " + (err instanceof Error ? err.message : String(err)));
+  if (err instanceof Error && err.stack) {
+    console.error("[" + ts() + "] Stack trace: " + err.stack);
+  }
+  const emergencyResult = {
+    status: "error",
+    turns: currentTurn,
+    cost_usd: null,
+    elapsed_ms: 0,
+    error: "Uncaught: " + (err instanceof Error ? err.message : String(err)),
+    stop_reason: "uncaught_exception",
+    last_tool_call: lastToolCall,
+    total_tool_calls: totalToolCalls,
+    tasks_processed: 0,
+  };
+  writeFile(join(RESULTS_DIR, "cycle-" + Date.now() + ".json"), JSON.stringify(emergencyResult, null, 2), "utf-8")
+    .catch(() => {})
+    .finally(() => process.exit(1));
+});
+
 main().catch((err) => {
-  console.error("[" + ts() + "] Fatal error in agent loop: " + (err.message || err));
-  if (err.stack) {
+  console.error("[" + ts() + "] Fatal error in agent loop: " + (err instanceof Error ? err.message : String(err)));
+  if (err instanceof Error && err.stack) {
     console.error("[" + ts() + "] Stack trace: " + err.stack);
   }
   // Write emergency cycle result so orchestrator can read it
@@ -440,7 +643,7 @@ main().catch((err) => {
     turns: currentTurn,
     cost_usd: null,
     elapsed_ms: 0,
-    error: "Fatal: " + (err.message || String(err)),
+    error: "Fatal: " + (err instanceof Error ? err.message : String(err)),
     stop_reason: "fatal_error",
     last_tool_call: lastToolCall,
     total_tool_calls: totalToolCalls,

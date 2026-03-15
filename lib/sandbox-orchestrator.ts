@@ -15,6 +15,7 @@
 
 import { Client, Sandbox } from "jsr:@deno/sandbox";
 import {
+  type AgentV2,
   completeSandboxExecution,
   getAgentById,
   hasActiveExecutionsForAgent,
@@ -23,7 +24,6 @@ import {
   updateAgentVolume,
   updateExecutionLog,
   type UserV2,
-  type AgentV2,
 } from "../db/schema.ts";
 import {
   buildAgentPersona,
@@ -39,13 +39,18 @@ import {
 
 // Track sandboxes that are currently executing, keyed by execution ID.
 // This allows the SSE streaming endpoint to read live logs.
-const runningSandboxes = new Map<number, { sandbox: Sandbox; logFile: string }>();
+const runningSandboxes = new Map<
+  number,
+  { sandbox: Sandbox; logFile: string }
+>();
 
 export function isExecutionRunning(executionId: number): boolean {
   return runningSandboxes.has(executionId);
 }
 
-export async function readRunningExecutionLog(executionId: number): Promise<string | null> {
+export async function readRunningExecutionLog(
+  executionId: number,
+): Promise<string | null> {
   const entry = runningSandboxes.get(executionId);
   if (!entry) return null;
   try {
@@ -68,14 +73,21 @@ async function shouldKillSandbox(
   executionId: number,
 ): Promise<boolean> {
   try {
-    const othersActive = await hasActiveExecutionsForAgent(agentId, executionId);
+    const othersActive = await hasActiveExecutionsForAgent(
+      agentId,
+      executionId,
+    );
     if (othersActive) {
-      console.log(`🔓 Sandbox kept alive: other executions active for agent ${agentId}`);
+      console.log(
+        `🔓 Sandbox kept alive: other executions active for agent ${agentId}`,
+      );
       return false;
     }
   } catch (err) {
     // If DB check fails, err on the side of NOT killing (sandbox has a 30m lifetime anyway)
-    console.log(`⚠️ DB check for active executions failed, not killing sandbox: ${err}`);
+    console.log(
+      `⚠️ DB check for active executions failed, not killing sandbox: ${err}`,
+    );
     return false;
   }
   return true;
@@ -110,7 +122,8 @@ const VOLUME_DIRS = [
  * Uses mkdir -p, which is idempotent — safe to call on every execution.
  */
 async function ensureDirectories(sandbox: Sandbox): Promise<void> {
-  const allPaths = [...VOLUME_DIRS.map((d) => `${USER_HOME}/${d}`), AGENT_DIR].join(" ");
+  const allPaths = [...VOLUME_DIRS.map((d) => `${USER_HOME}/${d}`), AGENT_DIR]
+    .join(" ");
   await sandbox.sh`bash -c ${"mkdir -p " + allPaths}`;
   await sandbox.sh`chmod 700 ${USER_HOME}/.ssh`;
 }
@@ -179,13 +192,17 @@ export interface ScheduleRequest {
 export interface ScheduleManageRequest {
   action: "cancel" | "reschedule";
   title: string;
-  new_schedule?: string;       // required for "reschedule"
-  new_is_recurring?: boolean;  // optional for "reschedule", defaults to current value
+  new_schedule?: string; // required for "reschedule"
+  new_is_recurring?: boolean; // optional for "reschedule", defaults to current value
 }
 
 // ============ VOLUME MANAGEMENT ============
 
-async function ensureAgentVolume(client: Client, user: UserV2, agent: AgentV2): Promise<string> {
+async function ensureAgentVolume(
+  client: Client,
+  user: UserV2,
+  agent: AgentV2,
+): Promise<string> {
   const agentSlug = slugify(agent.agent_address.split("@")[0]).slice(0, 40);
   const volumeSlug = `email-agent-${user.id}-${agentSlug || "default"}`;
 
@@ -205,7 +222,9 @@ async function ensureAgentVolume(client: Client, user: UserV2, agent: AgentV2): 
       region: VOLUME_REGION,
       capacity: VOLUME_CAPACITY,
     });
-    console.log(`📦 Created new volume: ${volume.slug} (${volume.capacity} bytes)`);
+    console.log(
+      `📦 Created new volume: ${volume.slug} (${volume.capacity} bytes)`,
+    );
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     if (errMsg.includes("already exists") || errMsg.includes("conflict")) {
@@ -226,7 +245,7 @@ async function healthCheckSandbox(sandbox: Sandbox): Promise<boolean> {
     const result = await Promise.race([
       sandbox.sh`echo "health-ok"`.text(),
       new Promise<string>((_, reject) =>
-        setTimeout(() => reject(new Error("health check timed out")), 10_000),
+        setTimeout(() => reject(new Error("health check timed out")), 10_000)
       ),
     ]);
     return result.trim() === "health-ok";
@@ -253,19 +272,33 @@ async function getOrCreateSandbox(
   effectiveTimeoutMs?: number,
 ): Promise<{ sandbox: Sandbox; isNew: boolean }> {
   const labels = { "user-id": String(user.id), "agent-id": String(agent.id) };
-  const sandboxLifetime = computeSandboxLifetime(effectiveTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS);
+  const sandboxLifetime = computeSandboxLifetime(
+    effectiveTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS,
+  );
 
   // Strategy 1: Try direct reconnect via stored sandbox_id
   if (agent.sandbox_id) {
     try {
-      console.log(`🔌 Attempting to reconnect to sandbox ${agent.sandbox_id} for agent ${agent.id} (${agent.agent_name})...`);
+      console.log(
+        `🔌 Attempting to reconnect to sandbox ${agent.sandbox_id} for agent ${agent.id} (${agent.agent_name})...`,
+      );
       const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
-      console.log(`♻️ Reconnected to existing sandbox ${sandbox.id} for agent ${agent.id}`);
-      try { await sandbox.extendTimeout(sandboxLifetime); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
+      console.log(
+        `♻️ Reconnected to existing sandbox ${sandbox.id} for agent ${agent.id}`,
+      );
+      try {
+        await sandbox.extendTimeout(sandboxLifetime);
+      } catch {
+        console.log(`⏱️ Could not extend sandbox timeout`);
+      }
       const healthy = await healthCheckSandbox(sandbox);
       if (!healthy) {
-        console.log(`⚠️ Sandbox ${sandbox.id} reconnected but failed health check, killing`);
-        try { await sandbox.kill(); } catch { /* ignore */ }
+        console.log(
+          `⚠️ Sandbox ${sandbox.id} reconnected but failed health check, killing`,
+        );
+        try {
+          await sandbox.kill();
+        } catch { /* ignore */ }
         await updateAgentSandboxId(agent.id, null);
         // Fall through to Strategy 2
       } else {
@@ -273,13 +306,17 @@ async function getOrCreateSandbox(
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.log(`⚠️ Could not reconnect to sandbox ${agent.sandbox_id}: ${errMsg}`);
+      console.log(
+        `⚠️ Could not reconnect to sandbox ${agent.sandbox_id}: ${errMsg}`,
+      );
       await updateAgentSandboxId(agent.id, null);
     }
   }
 
   // Strategy 2: Create a new sandbox
-  console.log(`🆕 Creating new sandbox for agent ${agent.id} (${agent.agent_name}, user ${user.id})...`);
+  console.log(
+    `🆕 Creating new sandbox for agent ${agent.id} (${agent.agent_name}, user ${user.id})...`,
+  );
   const sandbox = await Sandbox.create({
     region: VOLUME_REGION,
     lifetime: sandboxLifetime,
@@ -288,6 +325,11 @@ async function getOrCreateSandbox(
       HOME: USER_HOME,
       AGENT_MODEL: "claude-sonnet-4-6",
       AGENT_MAX_TURNS: String(maxTurns ?? DEFAULT_MAX_TURNS),
+      AGENT_EXECUTION_TIMEOUT_S: String(
+        Math.floor(
+          (effectiveTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS) / 1000,
+        ),
+      ),
     },
     secrets: {
       ANTHROPIC_API_KEY: {
@@ -300,14 +342,20 @@ async function getOrCreateSandbox(
     },
   });
 
-  console.log(`✨ Created new sandbox ${sandbox.id} for agent ${agent.id} (lifetime: ${sandboxLifetime})`);
+  console.log(
+    `✨ Created new sandbox ${sandbox.id} for agent ${agent.id} (lifetime: ${sandboxLifetime})`,
+  );
   await updateAgentSandboxId(agent.id, sandbox.id);
   return { sandbox, isNew: true };
 }
 
 // ============ VOLUME INITIALIZATION ============
 
-async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) {
+async function initializeVolume(
+  sandbox: Sandbox,
+  user: UserV2,
+  agent: AgentV2,
+) {
   const claudeMd = buildSandboxClaudeMd({
     userName: user.name || undefined,
     agentName: agent.agent_name,
@@ -327,11 +375,19 @@ async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) 
     "# TODO\n\n## Active\n_No tasks yet._\n\n## Completed\n\n## Someday\n",
   );
 
-  await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
-  await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+  await sandbox.fs.writeTextFile(
+    `${AGENT_DIR}/agent-loop.mjs`,
+    AGENT_LOOP_SOURCE,
+  );
+  await sandbox.fs.writeTextFile(
+    `${AGENT_DIR}/package.json`,
+    AGENT_LOOP_PACKAGE_JSON,
+  );
   await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
 
-  console.log(`📦 Initialized workspace for agent ${agent.id} (${agent.agent_name}) of user ${user.id} (${user.email})`);
+  console.log(
+    `📦 Initialized workspace for agent ${agent.id} (${agent.agent_name}) of user ${user.id} (${user.email})`,
+  );
 }
 
 // ============ AGENT-LOOP SYNC ============
@@ -340,25 +396,47 @@ async function initializeVolume(sandbox: Sandbox, user: UserV2, agent: AgentV2) 
  * Ensures the agent-loop.mjs and its dependencies are current on the sandbox.
  * Called for both new sandboxes (where volume already exists) and reconnected ones.
  */
-async function ensureAgentLoop(sandbox: Sandbox, agentId: number, isNew: boolean): Promise<void> {
+async function ensureAgentLoop(
+  sandbox: Sandbox,
+  agentId: number,
+  isNew: boolean,
+): Promise<void> {
   await sandbox.sh`mkdir -p ${AGENT_DIR}`;
-  await sandbox.fs.writeTextFile(`${AGENT_DIR}/agent-loop.mjs`, AGENT_LOOP_SOURCE);
+  await sandbox.fs.writeTextFile(
+    `${AGENT_DIR}/agent-loop.mjs`,
+    AGENT_LOOP_SOURCE,
+  );
 
   if (isNew) {
     // New sandbox, volume already has CLAUDE.md — install deps if missing
-    await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
-    try { await sandbox.sh`test -d ${AGENT_DIR}/node_modules`; } catch { await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`; }
+    await sandbox.fs.writeTextFile(
+      `${AGENT_DIR}/package.json`,
+      AGENT_LOOP_PACKAGE_JSON,
+    );
+    try {
+      await sandbox.sh`test -d ${AGENT_DIR}/node_modules`;
+    } catch {
+      await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
+    }
   } else {
     // Reconnected sandbox — only reinstall if package.json changed
     try {
-      const currentPkg = await sandbox.fs.readTextFile(`${AGENT_DIR}/package.json`);
+      const currentPkg = await sandbox.fs.readTextFile(
+        `${AGENT_DIR}/package.json`,
+      );
       if (currentPkg.trim() !== AGENT_LOOP_PACKAGE_JSON.trim()) {
-        await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+        await sandbox.fs.writeTextFile(
+          `${AGENT_DIR}/package.json`,
+          AGENT_LOOP_PACKAGE_JSON,
+        );
         await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
         console.log(`📦 Updated agent-loop dependencies for agent ${agentId}`);
       }
     } catch {
-      await sandbox.fs.writeTextFile(`${AGENT_DIR}/package.json`, AGENT_LOOP_PACKAGE_JSON);
+      await sandbox.fs.writeTextFile(
+        `${AGENT_DIR}/package.json`,
+        AGENT_LOOP_PACKAGE_JSON,
+      );
       await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
     }
   }
@@ -422,12 +500,22 @@ export async function executeSandboxTask(
       const freshAgent = await getAgentById(agent.id) ?? agent;
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
-      const { sandbox: sb, isNew } = await getOrCreateSandbox(user, freshAgent, volumeSlug, effectiveMaxTurns, effectiveTimeoutMs);
+      const { sandbox: sb, isNew } = await getOrCreateSandbox(
+        user,
+        freshAgent,
+        volumeSlug,
+        effectiveMaxTurns,
+        effectiveTimeoutMs,
+      );
       sandbox = sb;
 
       // Check if workspace needs initialization
       let needsInit = false;
-      try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
+      try {
+        await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+      } catch {
+        needsInit = true;
+      }
 
       // Always ensure critical directories exist (idempotent)
       await ensureDirectories(sandbox);
@@ -441,7 +529,9 @@ export async function executeSandboxTask(
       // Write task to inbox
       const taskId = Date.now();
       const taskRand = Math.random().toString(36).slice(2, 8);
-      const taskFilename = `task-${taskId}-${taskRand}-${slugify(task.title)}.md`;
+      const taskFilename = `task-${taskId}-${taskRand}-${
+        slugify(task.title)
+      }.md`;
 
       // Write inbound attachment files to the sandbox so the agent can read them
       const attachmentPaths: string[] = [];
@@ -460,7 +550,9 @@ export async function executeSandboxTask(
           if (!safeName) safeName = "attachment";
           // Deduplicate filenames
           if (usedNames.has(safeName)) {
-            const ext = safeName.includes(".") ? "." + safeName.split(".").pop() : "";
+            const ext = safeName.includes(".")
+              ? "." + safeName.split(".").pop()
+              : "";
             const base = ext ? safeName.slice(0, -ext.length) : safeName;
             let i = 2;
             while (usedNames.has(`${base}-${i}${ext}`)) i++;
@@ -472,22 +564,32 @@ export async function executeSandboxTask(
           try {
             // Write base64 content to temp file, decode to final path, clean up in one shell call
             await sandbox.fs.writeTextFile(tempB64, att.content);
-            await sandbox.sh`base64 -d ${tempB64} > ${filePath}; rm -f ${tempB64}`;
+            await sandbox
+              .sh`base64 -d ${tempB64} > ${filePath}; rm -f ${tempB64}`;
             attachmentPaths.push(filePath);
-            console.log(`📎 Wrote attachment "${safeName}" to sandbox (${att.size} bytes)`);
+            console.log(
+              `📎 Wrote attachment "${safeName}" to sandbox (${att.size} bytes)`,
+            );
           } catch (err) {
             console.error(`⚠️ Failed to write attachment "${safeName}":`, err);
-            try { await sandbox.sh`rm -f ${tempB64}`; } catch { /* ignore */ }
+            try {
+              await sandbox.sh`rm -f ${tempB64}`;
+            } catch { /* ignore */ }
           }
         }
       }
 
       const taskContent = buildTaskFile(taskId, task, attachmentPaths);
       try {
-        await sandbox.fs.writeTextFile(`${USER_HOME}/.mail/inbox/${taskFilename}`, taskContent);
+        await sandbox.fs.writeTextFile(
+          `${USER_HOME}/.mail/inbox/${taskFilename}`,
+          taskContent,
+        );
         console.log(`📥 Wrote task file: ${taskFilename}`);
       } catch (writeErr) {
-        const writeErrMsg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+        const writeErrMsg = writeErr instanceof Error
+          ? writeErr.message
+          : String(writeErr);
         console.error(`❌ Failed to write task to inbox: ${writeErrMsg}`);
         throw writeErr;
       }
@@ -496,10 +598,16 @@ export async function executeSandboxTask(
       const logFile = `/tmp/agent-${taskId}-${taskRand}.log`;
       const scriptFile = `/tmp/run-agent-${taskId}-${taskRand}.sh`;
       runningSandboxes.set(executionId, { sandbox, logFile });
-      console.log(`🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}" (timeout=${effectiveTimeoutMs / 1000}s, maxTurns=${effectiveMaxTurns})`);
+      console.log(
+        `🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}" (timeout=${
+          effectiveTimeoutMs / 1000
+        }s, maxTurns=${effectiveMaxTurns})`,
+      );
       await sandbox.fs.writeTextFile(
         scriptFile,
-        `cd ${USER_HOME} && AGENT_MAX_TURNS=${effectiveMaxTurns} node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
+        `cd ${USER_HOME} && AGENT_MAX_TURNS=${effectiveMaxTurns} AGENT_EXECUTION_TIMEOUT_S=${
+          Math.floor(effectiveTimeoutMs / 1000)
+        } node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
       );
 
       // Mark as running immediately so cross-isolate SSE knows we're alive
@@ -522,16 +630,29 @@ export async function executeSandboxTask(
           sandbox.sh`bash ${scriptFile}`,
           new Promise((_, reject) => {
             timeoutTimer = setTimeout(
-              () => reject(new Error(`Agent execution timed out after ${effectiveTimeoutMs / 1000} seconds`)),
+              () =>
+                reject(
+                  new Error(
+                    `Agent execution timed out after ${
+                      effectiveTimeoutMs / 1000
+                    } seconds`,
+                  ),
+                ),
               effectiveTimeoutMs,
             );
           }),
         ]);
       } catch (execErr) {
-        const msg = execErr instanceof Error ? execErr.message : String(execErr);
+        const msg = execErr instanceof Error
+          ? execErr.message
+          : String(execErr);
         if (msg.includes("timed out")) {
           didTimeout = true;
-          console.log(`⏱️ Agent execution timed out after ${effectiveTimeoutMs / 1000}s for agent ${agent.id}`);
+          console.log(
+            `⏱️ Agent execution timed out after ${
+              effectiveTimeoutMs / 1000
+            }s for agent ${agent.id}`,
+          );
         } else {
           throw execErr;
         }
@@ -549,20 +670,36 @@ export async function executeSandboxTask(
           const exitMatch = agentLog.match(/EXIT=(\d+)/);
           exitCode = exitMatch ? parseInt(exitMatch[1], 10) : 0;
         }
-        console.log(`📋 Agent log (${agentLog.length} chars, exit=${exitCode}, timeout=${didTimeout}):\n${agentLog.slice(0, 2000)}`);
+        console.log(
+          `📋 Agent log (${agentLog.length} chars, exit=${exitCode}, timeout=${didTimeout}):\n${
+            agentLog.slice(0, 2000)
+          }`,
+        );
       } catch (logErr) {
-        const logErrMsg = logErr instanceof Error ? logErr.message : String(logErr);
+        const logErrMsg = logErr instanceof Error
+          ? logErr.message
+          : String(logErr);
         console.log(`⚠️ Could not read agent log: ${logErrMsg}`);
       }
 
       // Read heartbeat to detect sandbox state
-      let heartbeat: { status?: string; turn?: number; totalToolCalls?: number; error?: string } | null = null;
+      let heartbeat: {
+        status?: string;
+        turn?: number;
+        totalToolCalls?: number;
+        error?: string;
+      } | null = null;
       try {
-        const hbJson = await sandbox.sh`cat ${USER_HOME}/.agent-heartbeat 2>/dev/null || true`.text();
+        const hbJson = await sandbox
+          .sh`cat ${USER_HOME}/.agent-heartbeat 2>/dev/null || true`.text();
         if (hbJson.trim()) heartbeat = JSON.parse(hbJson);
       } catch { /* ignore */ }
       if (heartbeat) {
-        console.log(`💓 Heartbeat: status=${heartbeat.status}, turn=${heartbeat.turn ?? "?"}, toolCalls=${heartbeat.totalToolCalls ?? "?"}`);
+        console.log(
+          `💓 Heartbeat: status=${heartbeat.status}, turn=${
+            heartbeat.turn ?? "?"
+          }, toolCalls=${heartbeat.totalToolCalls ?? "?"}`,
+        );
       }
 
       // Read results (even on timeout — agent may have written some responses)
@@ -574,9 +711,13 @@ export async function executeSandboxTask(
 
       let fileAttachments: FileAttachment[] = [];
       if (filesCreated.length > 0) {
-        console.log(`📎 Reading ${filesCreated.length} file(s) for email attachment...`);
+        console.log(
+          `📎 Reading ${filesCreated.length} file(s) for email attachment...`,
+        );
         fileAttachments = await readFileAttachments(sandbox, filesCreated);
-        console.log(`📎 Successfully read ${fileAttachments.length} attachment(s)`);
+        console.log(
+          `📎 Successfully read ${fileAttachments.length} attachment(s)`,
+        );
       }
 
       const elapsedMs = Date.now() - startTime;
@@ -585,23 +726,52 @@ export async function executeSandboxTask(
 
       // Log structured cycle result for system debugging
       if (cycleResult) {
-        console.log(`📊 Cycle result: status=${cycleResult.status}, turns=${turns}, cost=$${costUsd?.toFixed(4) ?? "?"}, stop_reason=${cycleResult.stop_reason || "unknown"}, total_tool_calls=${cycleResult.total_tool_calls ?? "?"}`);
+        console.log(
+          `📊 Cycle result: status=${cycleResult.status}, turns=${turns}, cost=$${
+            costUsd?.toFixed(4) ?? "?"
+          }, stop_reason=${
+            cycleResult.stop_reason || "unknown"
+          }, total_tool_calls=${cycleResult.total_tool_calls ?? "?"}`,
+        );
+        if (
+          cycleResult.query_attempts != null && cycleResult.query_attempts > 1
+        ) {
+          console.log(
+            `📊 Agent retried internally ${cycleResult.query_attempts} time(s)${
+              cycleResult.session_id
+                ? ` (session: ${cycleResult.session_id})`
+                : ""
+            }${cycleResult.idle_timeout ? " [idle timeout triggered]" : ""}`,
+          );
+        }
         if (cycleResult.last_tool_call) {
-          console.log(`📊 Last tool call: ${cycleResult.last_tool_call.name}${cycleResult.last_tool_call.error ? " (ERROR: " + cycleResult.last_tool_call.error.slice(0, 200) + ")" : ""}`);
+          console.log(
+            `📊 Last tool call: ${cycleResult.last_tool_call.name}${
+              cycleResult.last_tool_call.error
+                ? " (ERROR: " + cycleResult.last_tool_call.error.slice(0, 200) +
+                  ")"
+                : ""
+            }`,
+          );
         }
         if (cycleResult.error) {
           console.log(`📊 Cycle error: ${cycleResult.error.slice(0, 500)}`);
         }
       } else {
-        console.log(`⚠️ No cycle result found — agent may have crashed before writing results`);
+        console.log(
+          `⚠️ No cycle result found — agent may have crashed before writing results`,
+        );
       }
 
       // Detect suspiciously fast exits with no work done
       const MINIMUM_EXPECTED_MS = 15_000;
-      const isInstantExit = !didTimeout && elapsedMs < MINIMUM_EXPECTED_MS && turns === 0 && !response;
+      const isInstantExit = !didTimeout && elapsedMs < MINIMUM_EXPECTED_MS &&
+        turns === 0 && !response;
 
       if (isInstantExit && retryCount === 0 && !existingExecutionId) {
-        console.log(`⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Will retry after lock release.`);
+        console.log(
+          `⚠️ Agent exited suspiciously fast (${elapsedMs}ms, 0 turns, no response). Will retry after lock release.`,
+        );
         console.log(`📋 Failed agent log:\n${agentLog}`);
 
         runningSandboxes.delete(executionId);
@@ -612,15 +782,21 @@ export async function executeSandboxTask(
           status: "failure",
           turns: 0,
           elapsedMs,
-          errorMessage: `Agent instant exit (${elapsedMs}ms). Retrying. Log: ${agentLog.slice(0, 500)}`,
+          errorMessage: `Agent instant exit (${elapsedMs}ms). Retrying. Log: ${
+            agentLog.slice(0, 500)
+          }`,
           logOutput: agentLog || undefined,
         });
 
         if (await shouldKillSandbox(agent.id, executionId)) {
           await updateAgentSandboxId(agent.id, null);
-          try { await sandbox.kill(); } catch { /* ignore */ }
+          try {
+            await sandbox.kill();
+          } catch { /* ignore */ }
         } else {
-          try { await sandbox.close(); } catch { /* ignore */ }
+          try {
+            await sandbox.close();
+          } catch { /* ignore */ }
         }
         sandbox = null;
 
@@ -629,18 +805,26 @@ export async function executeSandboxTask(
       }
 
       if (isInstantExit) {
-        console.log(`⚠️ Agent exited instantly on retry (${elapsedMs}ms, 0 turns). Giving up.`);
+        console.log(
+          `⚠️ Agent exited instantly on retry (${elapsedMs}ms, 0 turns). Giving up.`,
+        );
       }
 
       // Build a meaningful error message from all available data
       const cycleError = cycleResult?.error;
       const cycleStopReason = cycleResult?.stop_reason;
-      const isAgentError = cycleResult?.is_error_result || cycleResult?.status === "error";
+      const isAgentError = cycleResult?.is_error_result ||
+        cycleResult?.status === "error" ||
+        cycleResult?.status === "premature_exit";
       const lastTool = cycleResult?.last_tool_call;
 
       let errorMsg: string | undefined;
       if (didTimeout) {
-        errorMsg = `Agent execution timed out after ${effectiveTimeoutMs / 1000}s (completed ${turns} turns, ${cycleResult?.total_tool_calls ?? 0} tool calls)`;
+        errorMsg = `Agent execution timed out after ${
+          effectiveTimeoutMs / 1000
+        }s (completed ${turns} turns, ${
+          cycleResult?.total_tool_calls ?? 0
+        } tool calls)`;
         if (lastTool) {
           errorMsg += `. Last action: ${lastTool.name}`;
         }
@@ -650,7 +834,9 @@ export async function executeSandboxTask(
         errorMsg = cycleError.slice(0, 1000);
         if (lastTool) {
           errorMsg += ` | Last tool: ${lastTool.name}`;
-          if (lastTool.error) errorMsg += ` (error: ${lastTool.error.slice(0, 200)})`;
+          if (lastTool.error) {
+            errorMsg += ` (error: ${lastTool.error.slice(0, 200)})`;
+          }
         }
       } else if (exitCode !== 0) {
         // Agent process exited with non-zero — build message from log + cycle result
@@ -658,7 +844,13 @@ export async function executeSandboxTask(
         if (cycleError) parts.push(cycleError.slice(0, 500));
         if (cycleStopReason) parts.push(`stop_reason: ${cycleStopReason}`);
         if (lastTool) {
-          parts.push(`last_tool: ${lastTool.name}${lastTool.error ? " (error: " + lastTool.error.slice(0, 200) + ")" : ""}`);
+          parts.push(
+            `last_tool: ${lastTool.name}${
+              lastTool.error
+                ? " (error: " + lastTool.error.slice(0, 200) + ")"
+                : ""
+            }`,
+          );
         }
         if (parts.length > 0) {
           errorMsg = parts.join(" | ");
@@ -672,8 +864,8 @@ export async function executeSandboxTask(
       const finalStatus = didTimeout
         ? "timeout"
         : (exitCode === 0 && !isInstantExit && !isAgentError)
-          ? "success"
-          : "failure";
+        ? "success"
+        : "failure";
 
       // Complete execution in DB BEFORE removing from in-memory registry,
       // so SSE streams can read the final log from either path without a gap.
@@ -688,18 +880,25 @@ export async function executeSandboxTask(
 
       runningSandboxes.delete(executionId);
       // Disconnect without killing — sandbox stays warm for next request.
-      try { await sandbox.close(); } catch { /* ignore */ }
+      try {
+        await sandbox.close();
+      } catch { /* ignore */ }
       sandbox = null;
 
       return {
         success: finalStatus === "success",
         response: didTimeout
-          ? (response || `I ran out of time processing your request (${effectiveTimeoutMs / 1000}s timeout, ${turns} turns completed). I may have partially completed the work — please check and resend if needed.`)
+          ? (response ||
+            `I ran out of time processing your request (${
+              effectiveTimeoutMs / 1000
+            }s timeout, ${turns} turns completed). I may have partially completed the work — please check and resend if needed.`)
           : isInstantExit
-            ? `I had trouble processing your request — the agent exited unexpectedly. Please try resending your email.`
-            : isAgentError && !response
-              ? `I encountered an error while processing your request: ${cycleError || "unknown error"}. Please try resending your email.`
-              : response || `Task "${task.title}" was processed.`,
+          ? `I had trouble processing your request — the agent exited unexpectedly. Please try resending your email.`
+          : isAgentError && !response
+          ? `I encountered an error while processing your request: ${
+            cycleError || "unknown error"
+          }. Please try resending your email.`
+          : response || `Task "${task.title}" was processed.`,
         filesCreated,
         fileAttachments,
         schedules,
@@ -714,30 +913,41 @@ export async function executeSandboxTask(
       const errMsg = error instanceof Error ? error.message : String(error);
       const errStack = error instanceof Error ? error.stack : undefined;
 
-      console.error(`❌ Sandbox execution failed for agent ${agent.id} (${agent.agent_name}): ${errMsg}`);
+      console.error(
+        `❌ Sandbox execution failed for agent ${agent.id} (${agent.agent_name}): ${errMsg}`,
+      );
       if (errStack) {
         console.error(`❌ Stack trace: ${errStack}`);
       }
 
       runningSandboxes.delete(executionId);
       if (sandbox) {
-        try { await sandbox.close(); } catch { /* ignore */ }
+        try {
+          await sandbox.close();
+        } catch { /* ignore */ }
       }
 
       // Classify the error for better user-facing messages
       const isTimeout = errMsg.includes("timed out");
-      const isSandboxError = errMsg.includes("sandbox") || errMsg.includes("Sandbox");
-      const isNetworkError = errMsg.includes("fetch") || errMsg.includes("network") || errMsg.includes("ECONNREFUSED");
+      const isSandboxError = errMsg.includes("sandbox") ||
+        errMsg.includes("Sandbox");
+      const isNetworkError = errMsg.includes("fetch") ||
+        errMsg.includes("network") || errMsg.includes("ECONNREFUSED");
 
       let userMessage: string;
       if (isTimeout) {
-        userMessage = `Your request timed out after ${effectiveTimeoutMs / 1000}s. The task may have been partially completed.`;
+        userMessage = `Your request timed out after ${
+          effectiveTimeoutMs / 1000
+        }s. The task may have been partially completed.`;
       } else if (isSandboxError) {
-        userMessage = `There was a problem with the execution environment. Please try again — if the issue persists, it may require admin attention.`;
+        userMessage =
+          `There was a problem with the execution environment. Please try again — if the issue persists, it may require admin attention.`;
       } else if (isNetworkError) {
-        userMessage = `A network error occurred while processing your request. Please try again.`;
+        userMessage =
+          `A network error occurred while processing your request. Please try again.`;
       } else {
-        userMessage = `I encountered an error while processing your request: ${errMsg}`;
+        userMessage =
+          `I encountered an error while processing your request: ${errMsg}`;
       }
 
       await completeSandboxExecution(executionId, {
@@ -794,7 +1004,11 @@ export async function exposeSandboxSsh(
   try {
     // Check if workspace needs initialization (always check, not just when isNew)
     let needsInit = false;
-    try { await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`; } catch { needsInit = true; }
+    try {
+      await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+    } catch {
+      needsInit = true;
+    }
 
     // Always ensure critical directories exist (idempotent)
     await ensureDirectories(sandbox);
@@ -815,7 +1029,9 @@ export async function exposeSandboxSsh(
     };
   } finally {
     // Disconnect without killing — sandbox stays alive for SSH session
-    try { await sandbox.close(); } catch { /* ignore */ }
+    try {
+      await sandbox.close();
+    } catch { /* ignore */ }
   }
 }
 
@@ -843,14 +1059,17 @@ export async function downloadAgentVolume(
   );
 
   // Use a unique temp path to avoid collisions from concurrent downloads
-  const archivePath = await sandbox.sh`mktemp /tmp/volume-archive-XXXXXX.tar.gz`.text();
+  const archivePath = await sandbox.sh`mktemp /tmp/volume-archive-XXXXXX.tar.gz`
+    .text();
   const trimmedPath = archivePath.trim();
 
   try {
     await ensureDirectories(sandbox);
 
     // Create tar.gz of the entire volume
-    console.log(`📦 Creating volume archive for agent ${agent.id} (${agent.agent_name})`);
+    console.log(
+      `📦 Creating volume archive for agent ${agent.id} (${agent.agent_name})`,
+    );
     await sandbox.sh`tar czf ${trimmedPath} -C ${USER_HOME} .`;
 
     // Check archive size
@@ -859,7 +1078,7 @@ export async function downloadAgentVolume(
     if (size > MAX_ARCHIVE_SIZE) {
       const sizeMb = Math.round(size / 1024 / 1024);
       throw new Error(
-        `Volume archive is ${sizeMb}MB, exceeding the 100MB limit. Use SSH to download specific files.`
+        `Volume archive is ${sizeMb}MB, exceeding the 100MB limit. Use SSH to download specific files.`,
       );
     }
 
@@ -871,7 +1090,9 @@ export async function downloadAgentVolume(
     while (offset < size) {
       const count = Math.min(CHUNK_SIZE, size - offset);
       const tailStart = offset + 1; // tail -c + is 1-indexed
-      const chunkB64 = await sandbox.sh`tail -c +${tailStart} ${trimmedPath} | head -c ${count} | base64 -w 0`.text();
+      const chunkB64 = await sandbox
+        .sh`tail -c +${tailStart} ${trimmedPath} | head -c ${count} | base64 -w 0`
+        .text();
       const binaryStr = atob(chunkB64.trim());
       for (let i = 0; i < binaryStr.length; i++) {
         data[offset + i] = binaryStr.charCodeAt(i);
@@ -879,40 +1100,64 @@ export async function downloadAgentVolume(
       offset += binaryStr.length;
     }
 
-    const safeName = agent.agent_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const safeName = agent.agent_name.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
     const filename = `${safeName || `agent-${agent.id}`}-volume.tar.gz`;
 
-    console.log(`📦 Volume archive ready for agent ${agent.id}: ${filename} (${Math.round(size / 1024)}KB)`);
+    console.log(
+      `📦 Volume archive ready for agent ${agent.id}: ${filename} (${
+        Math.round(size / 1024)
+      }KB)`,
+    );
     return { data, filename };
   } finally {
-    try { await sandbox.sh`rm -f ${trimmedPath}`; } catch { /* ignore */ }
-    try { await sandbox.close(); } catch { /* ignore */ }
+    try {
+      await sandbox.sh`rm -f ${trimmedPath}`;
+    } catch { /* ignore */ }
+    try {
+      await sandbox.close();
+    } catch { /* ignore */ }
   }
 }
 
 // ============ READING RESULTS ============
 
-async function readOutboxResponse(sandbox: Sandbox, taskId: number): Promise<string | null> {
+async function readOutboxResponse(
+  sandbox: Sandbox,
+  taskId: number,
+): Promise<string | null> {
   try {
     const responsePath = `${USER_HOME}/.mail/outbox/response-${taskId}.md`;
-    const content = await sandbox.sh`cat ${responsePath} 2>/dev/null || true`.text();
+    const content = await sandbox.sh`cat ${responsePath} 2>/dev/null || true`
+      .text();
     if (content.trim()) return content;
     // Fallback: try to find any .md response file
-    const fallback = await sandbox.sh`cat "$(ls -t ${USER_HOME}/.mail/outbox/*.md 2>/dev/null | head -1)" 2>/dev/null || true`.text();
+    const fallback = await sandbox
+      .sh`cat "$(ls -t ${USER_HOME}/.mail/outbox/*.md 2>/dev/null | head -1)" 2>/dev/null || true`
+      .text();
     return fallback.trim() ? fallback : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
-async function readOutboxFiles(sandbox: Sandbox, taskId: number): Promise<string[]> {
+async function readOutboxFiles(
+  sandbox: Sandbox,
+  taskId: number,
+): Promise<string[]> {
   try {
     const filePath = `${USER_HOME}/.mail/outbox/response-${taskId}.files.json`;
     const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
     if (!json.trim()) return [];
     return JSON.parse(json);
-  } catch { return []; }
+  } catch {
+    return [];
+  }
 }
 
-async function readOutboxSchedules(sandbox: Sandbox): Promise<ScheduleRequest[]> {
+async function readOutboxSchedules(
+  sandbox: Sandbox,
+): Promise<ScheduleRequest[]> {
   try {
     const filePath = `${USER_HOME}/.mail/outbox/schedule.json`;
     const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
@@ -920,10 +1165,14 @@ async function readOutboxSchedules(sandbox: Sandbox): Promise<ScheduleRequest[]>
     const schedules = JSON.parse(json);
     await sandbox.sh`rm -f ${filePath}`;
     return Array.isArray(schedules) ? schedules : [];
-  } catch { return []; }
+  } catch {
+    return [];
+  }
 }
 
-async function readOutboxScheduleManage(sandbox: Sandbox): Promise<ScheduleManageRequest[]> {
+async function readOutboxScheduleManage(
+  sandbox: Sandbox,
+): Promise<ScheduleManageRequest[]> {
   const filePath = `${USER_HOME}/.mail/outbox/schedule-manage.json`;
   try {
     const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
@@ -932,11 +1181,18 @@ async function readOutboxScheduleManage(sandbox: Sandbox): Promise<ScheduleManag
       const manages = JSON.parse(json);
       return Array.isArray(manages) ? manages : [];
     } catch (parseErr) {
-      console.warn(`⚠️ Failed to parse schedule-manage.json, removing malformed file:`, parseErr);
+      console.warn(
+        `⚠️ Failed to parse schedule-manage.json, removing malformed file:`,
+        parseErr,
+      );
       return [];
     }
-  } catch { return []; } finally {
-    try { await sandbox.sh`rm -f ${filePath}`; } catch { /* ignore */ }
+  } catch {
+    return [];
+  } finally {
+    try {
+      await sandbox.sh`rm -f ${filePath}`;
+    } catch { /* ignore */ }
   }
 }
 
@@ -948,8 +1204,16 @@ interface CycleResult {
   error?: string;
   result_subtype?: string;
   is_error_result?: boolean;
-  last_tool_call?: { name: string; input?: string; error?: string; timestamp?: string };
+  last_tool_call?: {
+    name: string;
+    input?: string;
+    error?: string;
+    timestamp?: string;
+  };
   total_tool_calls?: number;
+  query_attempts?: number;
+  session_id?: string;
+  idle_timeout?: boolean;
 }
 
 async function readLatestCycleResult(
@@ -957,32 +1221,64 @@ async function readLatestCycleResult(
 ): Promise<CycleResult | null> {
   try {
     const resultsDir = `${USER_HOME}/.agent-results`;
-    const json = await sandbox.sh`f=$(ls -t ${resultsDir}/ 2>/dev/null | head -1) && [ -n "$f" ] && cat "${resultsDir}/$f" 2>/dev/null || true`.text();
+    const json = await sandbox
+      .sh`f=$(ls -t ${resultsDir}/ 2>/dev/null | head -1) && [ -n "$f" ] && cat "${resultsDir}/$f" 2>/dev/null || true`
+      .text();
     if (!json.trim()) return null;
     return JSON.parse(json);
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
-async function readFileAttachments(sandbox: Sandbox, filePaths: string[]): Promise<FileAttachment[]> {
+async function readFileAttachments(
+  sandbox: Sandbox,
+  filePaths: string[],
+): Promise<FileAttachment[]> {
   const attachments: FileAttachment[] = [];
   const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 
   for (const filePath of filePaths) {
     try {
-      const statOutput = await sandbox.sh`stat -c '%s' ${filePath} 2>/dev/null`.text();
+      const statOutput = await sandbox.sh`stat -c '%s' ${filePath} 2>/dev/null`
+        .text();
       const fileSize = parseInt(statOutput.trim(), 10);
 
-      if (isNaN(fileSize) || fileSize === 0) { console.log(`⚠️ Skipping empty/unreadable file: ${filePath}`); continue; }
-      if (fileSize > MAX_ATTACHMENT_SIZE) { console.log(`⚠️ Skipping oversized file (${(fileSize / 1024 / 1024).toFixed(1)}MB): ${filePath}`); continue; }
+      if (isNaN(fileSize) || fileSize === 0) {
+        console.log(`⚠️ Skipping empty/unreadable file: ${filePath}`);
+        continue;
+      }
+      if (fileSize > MAX_ATTACHMENT_SIZE) {
+        console.log(
+          `⚠️ Skipping oversized file (${
+            (fileSize / 1024 / 1024).toFixed(1)
+          }MB): ${filePath}`,
+        );
+        continue;
+      }
 
-      const base64Content = await sandbox.sh`base64 -w 0 ${filePath} 2>/dev/null`.text();
-      if (!base64Content.trim()) { console.log(`⚠️ Could not base64-encode file: ${filePath}`); continue; }
+      const base64Content = await sandbox
+        .sh`base64 -w 0 ${filePath} 2>/dev/null`.text();
+      if (!base64Content.trim()) {
+        console.log(`⚠️ Could not base64-encode file: ${filePath}`);
+        continue;
+      }
 
       const filename = filePath.split("/").pop() || "attachment";
       const mimeType = guessMimeType(filename);
 
-      attachments.push({ filename, path: filePath, content: base64Content.trim(), mimeType, size: fileSize });
-      console.log(`📎 Read attachment: ${filename} (${mimeType}, ${(fileSize / 1024).toFixed(1)}KB)`);
+      attachments.push({
+        filename,
+        path: filePath,
+        content: base64Content.trim(),
+        mimeType,
+        size: fileSize,
+      });
+      console.log(
+        `📎 Read attachment: ${filename} (${mimeType}, ${
+          (fileSize / 1024).toFixed(1)
+        }KB)`,
+      );
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       console.log(`⚠️ Could not read file ${filePath}: ${errMsg}`);
@@ -995,33 +1291,60 @@ async function readFileAttachments(sandbox: Sandbox, filePaths: string[]): Promi
 function guessMimeType(filename: string): string {
   const ext = filename.split(".").pop()?.toLowerCase() || "";
   const mimeMap: Record<string, string> = {
-    txt: "text/plain", md: "text/markdown", csv: "text/csv", html: "text/html",
-    htm: "text/html", css: "text/css", xml: "text/xml",
-    js: "text/javascript", mjs: "text/javascript", ts: "text/typescript",
-    json: "application/json", yaml: "text/yaml", yml: "text/yaml", toml: "text/plain",
+    txt: "text/plain",
+    md: "text/markdown",
+    csv: "text/csv",
+    html: "text/html",
+    htm: "text/html",
+    css: "text/css",
+    xml: "text/xml",
+    js: "text/javascript",
+    mjs: "text/javascript",
+    ts: "text/typescript",
+    json: "application/json",
+    yaml: "text/yaml",
+    yml: "text/yaml",
+    toml: "text/plain",
     pdf: "application/pdf",
     doc: "application/msword",
-    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    docx:
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     xls: "application/vnd.ms-excel",
     xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
-    svg: "image/svg+xml", webp: "image/webp",
-    zip: "application/zip", tar: "application/x-tar", gz: "application/gzip",
-    ics: "text/calendar", vcf: "text/vcard",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    svg: "image/svg+xml",
+    webp: "image/webp",
+    zip: "application/zip",
+    tar: "application/x-tar",
+    gz: "application/gzip",
+    ics: "text/calendar",
+    vcf: "text/vcard",
   };
   return mimeMap[ext] || "application/octet-stream";
 }
 
 // ============ HELPERS ============
 
-function buildTaskFile(taskId: number, task: SandboxTaskInput, attachmentPaths: string[] = []): string {
+function buildTaskFile(
+  taskId: number,
+  task: SandboxTaskInput,
+  attachmentPaths: string[] = [],
+): string {
   const parts: string[] = [
-    `# ${task.title}`, "", task.description, "",
+    `# ${task.title}`,
+    "",
+    task.description,
+    "",
   ];
 
   if (attachmentPaths.length > 0) {
     parts.push("## Attachment Files", "");
-    parts.push("The following files from the email have been saved to the sandbox:");
+    parts.push(
+      "The following files from the email have been saved to the sandbox:",
+    );
     for (const p of attachmentPaths) {
       parts.push(`- \`${p}\``);
     }
@@ -1033,15 +1356,19 @@ function buildTaskFile(taskId: number, task: SandboxTaskInput, attachmentPaths: 
   }
 
   parts.push(
-    "## Instructions", "",
+    "## Instructions",
+    "",
     "Complete this task. Write your response (what to email back to the user) to:",
-    `\`${USER_HOME}/.mail/outbox/response-${taskId}.md\``, "",
+    `\`${USER_HOME}/.mail/outbox/response-${taskId}.md\``,
+    "",
     "If you create any files the user should receive as email attachments, list their absolute paths in:",
     `\`${USER_HOME}/.mail/outbox/response-${taskId}.files.json\``,
-    "(JSON array of absolute paths)", "",
+    "(JSON array of absolute paths)",
+    "",
     "If you need to schedule future work, write to:",
     `\`${USER_HOME}/.mail/outbox/schedule.json\``,
-    "(JSON array of objects with: title, description, schedule, is_recurring)", "",
+    "(JSON array of objects with: title, description, schedule, is_recurring)",
+    "",
     "If you need to cancel or reschedule existing tasks, write to:",
     `\`${USER_HOME}/.mail/outbox/schedule-manage.json\``,
     '(JSON array of objects with: action ("cancel"|"reschedule"), title; for "reschedule" also include new_schedule and optionally new_is_recurring)',
@@ -1051,5 +1378,6 @@ function buildTaskFile(taskId: number, task: SandboxTaskInput, attachmentPaths: 
 }
 
 function slugify(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50);
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
+    .slice(0, 50);
 }
