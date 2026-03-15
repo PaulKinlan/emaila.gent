@@ -499,7 +499,7 @@ export async function executeSandboxTask(
       console.log(`🚀 Running sandbox task for agent ${agent.id} (${agent.agent_name}, user ${user.id}): "${task.title}" (timeout=${effectiveTimeoutMs / 1000}s, maxTurns=${effectiveMaxTurns})`);
       await sandbox.fs.writeTextFile(
         scriptFile,
-        `cd ${USER_HOME} && node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
+        `cd ${USER_HOME} && AGENT_MAX_TURNS=${effectiveMaxTurns} node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
       );
 
       // Mark as running immediately so cross-isolate SSE knows we're alive

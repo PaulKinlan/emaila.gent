@@ -217,12 +217,15 @@ async function migrateSchema(tx: typeof sql) {
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
 
   // V7: Update all verified accounts with new default timeout (1200s/20min) and max turns (100)
+  // Only update rows that actually need bumping to avoid unnecessary writes
   await tx`
     UPDATE users
     SET execution_timeout_seconds = GREATEST(COALESCE(execution_timeout_seconds, 0), 1200),
         max_turns_per_execution = GREATEST(COALESCE(max_turns_per_execution, 0), 100),
         updated_at = NOW()
     WHERE status = 'verified'
+      AND (COALESCE(execution_timeout_seconds, 0) < 1200
+           OR COALESCE(max_turns_per_execution, 0) < 100)
   `;
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)

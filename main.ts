@@ -858,7 +858,7 @@ ${htmlBody}
     // Dynamic max polls: cover the user's execution timeout + 20% buffer
     const execUserId = execution.user_id as number;
     const execOwner = await getUserV2(execUserId);
-    const userTimeoutSec = execOwner?.execution_timeout_seconds ?? 300;
+    const userTimeoutSec = execOwner?.execution_timeout_seconds ?? 1200;
     const MAX_POLLS = Math.ceil((userTimeoutSec * 1.2) / (POLL_INTERVAL / 1000));
 
     let intervalHandle: ReturnType<typeof setInterval>;
