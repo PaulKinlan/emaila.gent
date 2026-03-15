@@ -609,6 +609,11 @@ export async function executeSandboxTask(
           Math.floor(effectiveTimeoutMs / 1000)
         } node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
       );
+      console.log(
+        `🔧 Command: node agent-loop.mjs (maxTurns=${effectiveMaxTurns}, timeout=${
+          Math.floor(effectiveTimeoutMs / 1000)
+        }s, log=${logFile})`,
+      );
 
       // Mark as running immediately so cross-isolate SSE knows we're alive
       await updateExecutionLog(executionId, "", "running");
@@ -675,6 +680,18 @@ export async function executeSandboxTask(
             agentLog.slice(0, 2000)
           }`,
         );
+        if (exitCode !== 0 && !didTimeout) {
+          const meaning = exitCode === 143
+            ? " (SIGTERM)"
+            : exitCode === 137
+            ? " (SIGKILL/OOM)"
+            : exitCode === 130
+            ? " (SIGINT)"
+            : exitCode === 1
+            ? " (error)"
+            : "";
+          console.log(`⚠️ Non-zero exit code: ${exitCode}${meaning}`);
+        }
       } catch (logErr) {
         const logErrMsg = logErr instanceof Error
           ? logErr.message
@@ -703,11 +720,19 @@ export async function executeSandboxTask(
       }
 
       // Read results (even on timeout — agent may have written some responses)
+      console.log(`📤 Reading outbox results...`);
       const response = await readOutboxResponse(sandbox, taskId);
       const filesCreated = await readOutboxFiles(sandbox, taskId);
       const schedules = await readOutboxSchedules(sandbox);
       const scheduleManages = await readOutboxScheduleManage(sandbox);
       const cycleResult = await readLatestCycleResult(sandbox);
+      console.log(
+        `📤 Outbox: response=${
+          response ? response.length + " chars" : "none"
+        }, files=${filesCreated.length}, schedules=${schedules.length}, manages=${scheduleManages.length}, cycleResult=${
+          cycleResult ? "found" : "missing"
+        }`,
+      );
 
       let fileAttachments: FileAttachment[] = [];
       if (filesCreated.length > 0) {
@@ -1130,13 +1155,27 @@ async function readOutboxResponse(
     const responsePath = `${USER_HOME}/.mail/outbox/response-${taskId}.md`;
     const content = await sandbox.sh`cat ${responsePath} 2>/dev/null || true`
       .text();
-    if (content.trim()) return content;
+    if (content.trim()) {
+      console.log(
+        `📤 Outbox response: response-${taskId}.md (${content.length} chars)`,
+      );
+      return content;
+    }
     // Fallback: try to find any .md response file
     const fallback = await sandbox
       .sh`cat "$(ls -t ${USER_HOME}/.mail/outbox/*.md 2>/dev/null | head -1)" 2>/dev/null || true`
       .text();
-    return fallback.trim() ? fallback : null;
-  } catch {
+    if (fallback.trim()) {
+      console.log(
+        `📤 Outbox response via fallback (${fallback.length} chars)`,
+      );
+      return fallback;
+    }
+    console.log(`📤 No outbox response for task ${taskId}`);
+    return null;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.log(`📤 Outbox response read error: ${errMsg}`);
     return null;
   }
 }
@@ -1149,8 +1188,14 @@ async function readOutboxFiles(
     const filePath = `${USER_HOME}/.mail/outbox/response-${taskId}.files.json`;
     const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
     if (!json.trim()) return [];
-    return JSON.parse(json);
-  } catch {
+    const files = JSON.parse(json);
+    if (Array.isArray(files) && files.length > 0) {
+      console.log(`📤 Outbox files: ${files.length} path(s)`);
+    }
+    return files;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.log(`📤 Outbox files read/parse error: ${errMsg}`);
     return [];
   }
 }
@@ -1164,8 +1209,14 @@ async function readOutboxSchedules(
     if (!json.trim()) return [];
     const schedules = JSON.parse(json);
     await sandbox.sh`rm -f ${filePath}`;
-    return Array.isArray(schedules) ? schedules : [];
-  } catch {
+    const result = Array.isArray(schedules) ? schedules : [];
+    if (result.length > 0) {
+      console.log(`📤 Outbox schedules: ${result.length} schedule(s)`);
+    }
+    return result;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.log(`📤 Outbox schedules read/parse error: ${errMsg}`);
     return [];
   }
 }

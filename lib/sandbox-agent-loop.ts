@@ -166,6 +166,30 @@ const hooks = {
     }
     return {};
   }] }],
+  SubagentStart: [{ hooks: [async (input) => {
+    try {
+      console.log("[" + ts() + "] [subagent_start] id=" + (input.agent_id || "?") + ", type=" + (input.agent_type || "?"));
+    } catch (hookErr) {
+      console.error("[" + ts() + "] [hook_error] SubagentStart: " + (hookErr.message || hookErr));
+    }
+    return {};
+  }] }],
+  SubagentStop: [{ hooks: [async (input) => {
+    try {
+      console.log("[" + ts() + "] [subagent_stop] id=" + (input.agent_id || "?") + ", transcript=" + (input.agent_transcript_path || "?"));
+    } catch (hookErr) {
+      console.error("[" + ts() + "] [hook_error] SubagentStop: " + (hookErr.message || hookErr));
+    }
+    return {};
+  }] }],
+  SessionEnd: [{ hooks: [async (input) => {
+    try {
+      console.log("[" + ts() + "] [session_end] session=" + (input.session_id || "?"));
+    } catch (hookErr) {
+      console.error("[" + ts() + "] [hook_error] SessionEnd: " + (hookErr.message || hookErr));
+    }
+    return {};
+  }] }],
 };
 
 // ============ IDLE TIMEOUT WRAPPER ============
@@ -337,16 +361,16 @@ async function main() {
   // ============ PROCESS SIGNAL HANDLERS ============
 
   process.on("SIGTERM", () => {
-    console.log("[" + ts() + "] Received SIGTERM, shutting down gracefully...");
+    console.log("[" + ts() + "] Received SIGTERM at turn " + currentTurn + " (toolCalls=" + totalToolCalls + ", lastTool=" + (lastToolCall ? lastToolCall.name : "none") + "). Shutting down...");
     shuttingDown = true;
-    writeHeartbeat("interrupted", { turn: currentTurn, totalToolCalls, reason: "SIGTERM" }).catch(() => {});
+    writeHeartbeat("interrupted", { turn: currentTurn, totalToolCalls, reason: "SIGTERM", lastToolCall }).catch(() => {});
     setTimeout(() => process.exit(143), 5000);
   });
 
   process.on("SIGINT", () => {
-    console.log("[" + ts() + "] Received SIGINT, shutting down...");
+    console.log("[" + ts() + "] Received SIGINT at turn " + currentTurn + " (toolCalls=" + totalToolCalls + ", lastTool=" + (lastToolCall ? lastToolCall.name : "none") + "). Shutting down...");
     shuttingDown = true;
-    writeHeartbeat("interrupted", { turn: currentTurn, totalToolCalls, reason: "SIGINT" }).catch(() => {});
+    writeHeartbeat("interrupted", { turn: currentTurn, totalToolCalls, reason: "SIGINT", lastToolCall }).catch(() => {});
     setTimeout(() => process.exit(130), 5000);
   });
 
@@ -354,6 +378,15 @@ async function main() {
     const msg = reason instanceof Error ? reason.message : String(reason);
     console.error("[" + ts() + "] [unhandled_rejection] " + msg);
     // Don't exit — let the retry loop handle the real failure
+  });
+
+  process.on("exit", (code) => {
+    const exitTs = new Date().toISOString().slice(11, 23);
+    console.log("[" + exitTs + "] [process_exit] code=" + code + ", turns=" + currentTurn + ", toolCalls=" + totalToolCalls + ", shuttingDown=" + shuttingDown + (lastToolCall ? ", lastTool=" + lastToolCall.name : ""));
+  });
+
+  process.on("beforeExit", (code) => {
+    console.log("[" + ts() + "] [before_exit] Event loop drained, code=" + code);
   });
 
   console.log("[" + ts() + "] Agent loop starting (model=" + MODEL + ", maxTurns=" + MAX_TURNS + ", idleTimeout=" + Math.round(IDLE_TIMEOUT_MS / 1000) + "s, pid=" + process.pid + ")");
@@ -458,6 +491,8 @@ async function main() {
       // Wrap the generator with idle timeout detection
       const timedGenerator = withIdleTimeout(agentQuery, IDLE_TIMEOUT_MS);
 
+      console.log("[" + ts() + "] [query] Starting SDK generator (attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + ")");
+
       for await (const message of timedGenerator) {
         // Capture session ID from system init message
         if (message.type === "system" && message.subtype === "init" && message.session_id) {
@@ -512,6 +547,8 @@ async function main() {
           }
         }
       }
+
+      console.log("[" + ts() + "] [query] Generator exited (receivedResult=" + receivedResult + ", turns=" + attemptTurns + ", currentTurn=" + currentTurn + ")");
 
       // Log final turn timing for this attempt
       const finalTurnElapsed = Date.now() - turnStartTime;
@@ -606,6 +643,7 @@ async function main() {
     idle_timeout: idleTimedOut,
   });
 
+  console.log("[" + ts() + "] Cycle result saved");
   console.log("[" + ts() + "] Cycle finished: " + elapsed + "ms, " + totalTurns + " turns, " + totalToolCalls + " tool calls, " + queryAttempt + " attempt(s), stop_reason=" + finalStopReason);
 }
 
