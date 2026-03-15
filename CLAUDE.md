@@ -554,9 +554,14 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 
 **IMPORTANT**: Before committing and pushing any changes, review your work against every item below. These are recurring issues found in past pull requests that MUST be checked before submission.
 
+### XSS / HTML Injection
+- **Escape all dynamic values in HTML output**: Every database value, query parameter, user input, email address, agent name, task title, or error message interpolated into HTML (in `lib/pages.ts` or anywhere generating HTML) MUST be escaped. Use a dedicated escape function (e.g., replace `&`, `<`, `>`, `"`, `'` with HTML entities). Never use template literals to inject raw values into HTML strings.
+- **Treat all DB values as untrusted in HTML context**: Even values that were "validated on input" can contain `<script>` tags or event handlers if validation was incomplete or bypassed. Always escape at the point of output, not just at input.
+
 ### Deno Deploy Constraints
 - **No fire-and-forget async work**: Never start detached promises after sending an HTTP response. Deno Deploy isolates can shut down after the response is sent, so background work may never complete. Always either: (a) await execution synchronously before responding, or (b) use a durable mechanism (DB-backed queue, `Deno.cron`, `scheduled_tasks` table) to defer work.
 - **In-memory state is per-isolate only**: Module-level `Map`s, locks, flags, and caches only exist within a single Deno Deploy isolate. Concurrent requests may hit different isolates. Any coordination that must work across isolates (execution locks, reference counting, shared flags) MUST use a database-backed mechanism (e.g., `pg_advisory_xact_lock`, `FOR UPDATE SKIP LOCKED`, status columns).
+- **Module-level mutable state is shared across concurrent requests**: Within a single isolate, `Deno.serve` handles requests concurrently. Module-level mutable variables (Maps, Sets, arrays, counters) are shared across all in-flight requests. Either use per-request local state, or protect shared state with proper synchronization. Never assume sequential execution of concurrent request handlers.
 
 ### Rate Limits & Cost Guards
 - **Every execution path must enforce limits**: Any new code path that triggers `executeSandboxTask()` — including retry endpoints, admin actions, and background jobs — MUST check both `rate_limit_per_hour` and `daily_spend_limit_usd` before executing. Never bypass these checks.
@@ -572,11 +577,19 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - **Respect per-agent locks for all sandbox operations**: Any operation that boots or connects to a sandbox (downloads, SSH, execution) must go through the per-agent acquisition lock to prevent race conditions and orphaned sandboxes.
 - **Avoid re-entrant lock calls**: Never call a function that acquires a lock from within the same lock's callback. This creates a deadlock (promise that never resolves).
 
-### Input Validation & Error Handling
+### Null/Undefined Safety
+- **Guard against undefined before calling string methods**: Never call `.replace()`, `.trim()`, `.toLowerCase()`, `.split()`, etc. on a value that could be `undefined` or `null`. Always check first, use optional chaining (`value?.trim()`), or provide a default (`value ?? ""`). This applies to request body fields, DB query results, parsed JSON, and any external input.
 - **Validate types before calling methods**: Always check `typeof` before calling `.trim()`, `.toLowerCase()`, etc. on request body fields. Untyped input can be `undefined`, `null`, or a non-string, causing TypeErrors that return 500s.
+
+### Input Validation & Error Handling
+- **Validate `parseInt()` / `parseFloat()` results before use**: `parseInt()` returns `NaN` on invalid input. If `NaN` flows into a SQL query, it produces `WHERE id = NaN` which either errors or returns no rows silently. Always check with `Number.isNaN()` immediately after parsing and return a 400 error. This applies to route params (`:id`), query params, and form fields.
 - **Use `e instanceof Error ? e.message : String(e)` in catch blocks**: Thrown values are not always Error objects. Accessing `.message` or `.stack` on a string or null causes a secondary exception that masks the original error.
-- **Use `!= null` (not truthiness) for nullable config values**: Checking `!value` treats `0`, `""`, and `false` as missing. For optional config like timeouts, turn limits, and env vars, use `value == null` or `value === undefined` to allow zero/empty/false as valid values.
+- **Use `!= null` (not truthiness) for nullable config values**: Checking `!value` treats `0`, `""`, and `false` as missing. For optional config like timeouts, turn limits, and env vars, use `value == null` or `value === undefined` to allow zero/empty/false as valid values. Particularly dangerous: `value || defaultValue` drops valid `0` values — use `value ?? defaultValue` instead.
 - **Derive error messages from constants**: When a limit is defined as a constant (e.g., `MAX_ATTACHMENT_SIZE`), reference the constant in error messages rather than hard-coding the number. This prevents documentation drift.
+
+### String Normalization
+- **Normalize case for all comparisons**: Email addresses, domain names, and agent addresses must be compared case-insensitively. Always apply `.toLowerCase()` before comparison or storage. Missing normalization causes duplicate accounts, failed lookups, and bypassed blocklists.
+- **Normalize before storage, not just on read**: If a value is case-insensitive by nature (email, domain), normalize it to lowercase when it enters the system (on insert/update), not just when comparing.
 
 ### Foreign Key & Cascade Safety
 - **Handle all dependent tables on delete**: Before deleting a row that other tables reference via foreign key, either CASCADE the delete or SET NULL on all referencing tables. Check all tables — not just the obvious ones. For example, deleting an agent must also handle `sandbox_executions.agent_id`, not just `scheduled_tasks`.
@@ -589,18 +602,26 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - **Handle SSE reconnect without duplicating output**: If a client reconnects to an SSE stream, the server should not resend data the client already received. Use byte offsets or sequence numbers to resume from the correct position.
 - **Align SSE timeouts with execution timeouts**: SSE stream duration limits must account for the actual maximum execution timeout (e.g., if execution can run 20 min, the SSE timeout must be at least 20 min, not a lower hardcoded fallback).
 
+### Resource Cleanup
+- **Clean up request-scoped state on all exit paths**: If you set request-scoped state (trace IDs, context variables, Maps entries) at the start of a request handler, ensure it is cleared on ALL return paths — including early returns, error returns, and redirects. Use try/finally to guarantee cleanup. Leaked state causes cross-request contamination.
+
 ### Security
 - **Sanitize environment variable names from user input**: When loading user-provided env vars (e.g., from `.env.agent`), block dangerous variable names like `BASH_ENV`, `LD_PRELOAD`, `PROMPT_COMMAND`, `NODE_OPTIONS`, and other shell/runtime injection vectors.
-- **Don't log PII in URL paths**: Request logging should redact or omit URL path segments that contain user email addresses or other personally identifiable information.
+- **Don't log PII to persistent storage**: Never log full email addresses, user names, or other personally identifiable information to console output, database `log_output` columns, or files. Redact or hash PII in log messages. URL path segments containing emails (e.g., `/admin/user/foo@bar.com`) must be sanitized before logging.
 - **Don't expose secrets in workspace snapshots**: When generating directory listings or workspace snapshots, exclude `.env*` files and other sensitive content from the output sent to the agent.
 
 ### UI Consistency
 - **Update client-side state after mutations**: After a successful API call that modifies data (rename, delete, status change), update all related DOM elements — hidden inputs, table rows, labels — or reload the page. Don't leave stale values in the UI.
 - **Use correct HTTP status codes**: Return 409 Conflict or 400 Bad Request for "not in the right state" errors, not 404 Not Found. 404 means the resource doesn't exist.
 
+### Regex Safety
+- **Avoid greedy patterns on multi-value strings**: When parsing headers or other multi-value strings (e.g., `Content-Type; boundary=...`), greedy quantifiers like `.*` can skip valid matches. Use non-greedy (`.*?`), character class exclusions (`[^;]*`), or split-then-match instead.
+- **Test regex against edge cases**: Before committing a regex, verify it handles: empty strings, missing matches, multiple matches, and values containing special characters.
+
 ### Documentation & Code Hygiene
 - **Keep route lists in sync**: If `main.ts` has a comment listing all routes, update it when adding or removing routes.
 - **Keep CLAUDE.md in sync with schema changes**: Already documented above but worth re-emphasizing — every schema change must be reflected here.
+- **Don't document features that don't exist**: README, CLAUDE.md, and code comments must only describe functionality that is actually implemented. Never document planned features as if they exist. When removing a feature, update all documentation referencing it.
 - **Run `deno fmt` before committing**: Ensure all code passes Deno's formatter. Unindented try/catch blocks and inconsistent formatting are common review findings.
 - **Avoid unnecessary memory copies**: When handling large binary data (file downloads, archives), use streaming APIs rather than converting through multiple string/buffer representations (base64 → string → Uint8Array). Each conversion holds a full copy in memory.
 
