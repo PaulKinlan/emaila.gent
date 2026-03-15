@@ -87,12 +87,10 @@ const USER_HOME = "/home/app";
 const AGENT_DIR = "/home/app/agent";
 const VOLUME_REGION = "ord";
 const VOLUME_CAPACITY = "1GB";
-const SANDBOX_LIFETIME = "30m";
-
-/** Default execution timeout in milliseconds (5 minutes). Configurable per-user. */
-const DEFAULT_EXECUTION_TIMEOUT_MS = 5 * 60 * 1000;
+/** Default execution timeout in milliseconds (20 minutes). Configurable per-user. */
+const DEFAULT_EXECUTION_TIMEOUT_MS = 20 * 60 * 1000;
 /** Default max agent turns per execution. Configurable per-user. */
-const DEFAULT_MAX_TURNS = 45;
+const DEFAULT_MAX_TURNS = 100;
 
 const VOLUME_DIRS = [
   ".mail/inbox",
@@ -237,13 +235,25 @@ async function healthCheckSandbox(sandbox: Sandbox): Promise<boolean> {
   }
 }
 
+/**
+ * Compute sandbox lifetime string from execution timeout.
+ * Adds 15-minute buffer beyond the execution timeout, with a minimum of 60 minutes.
+ */
+function computeSandboxLifetime(effectiveTimeoutMs: number): string {
+  const timeoutMinutes = Math.ceil(effectiveTimeoutMs / (60 * 1000));
+  const lifetimeMinutes = Math.max(60, timeoutMinutes + 15);
+  return `${lifetimeMinutes}m`;
+}
+
 async function getOrCreateSandbox(
   user: UserV2,
   agent: AgentV2,
   volumeSlug: string,
   maxTurns?: number,
+  effectiveTimeoutMs?: number,
 ): Promise<{ sandbox: Sandbox; isNew: boolean }> {
   const labels = { "user-id": String(user.id), "agent-id": String(agent.id) };
+  const sandboxLifetime = computeSandboxLifetime(effectiveTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS);
 
   // Strategy 1: Try direct reconnect via stored sandbox_id
   if (agent.sandbox_id) {
@@ -251,7 +261,7 @@ async function getOrCreateSandbox(
       console.log(`🔌 Attempting to reconnect to sandbox ${agent.sandbox_id} for agent ${agent.id} (${agent.agent_name})...`);
       const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
       console.log(`♻️ Reconnected to existing sandbox ${sandbox.id} for agent ${agent.id}`);
-      try { await sandbox.extendTimeout("30m"); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
+      try { await sandbox.extendTimeout(sandboxLifetime); } catch { console.log(`⏱️ Could not extend sandbox timeout`); }
       const healthy = await healthCheckSandbox(sandbox);
       if (!healthy) {
         console.log(`⚠️ Sandbox ${sandbox.id} reconnected but failed health check, killing`);
@@ -272,7 +282,7 @@ async function getOrCreateSandbox(
   console.log(`🆕 Creating new sandbox for agent ${agent.id} (${agent.agent_name}, user ${user.id})...`);
   const sandbox = await Sandbox.create({
     region: VOLUME_REGION,
-    lifetime: SANDBOX_LIFETIME,
+    lifetime: sandboxLifetime,
     labels,
     env: {
       HOME: USER_HOME,
@@ -290,7 +300,7 @@ async function getOrCreateSandbox(
     },
   });
 
-  console.log(`✨ Created new sandbox ${sandbox.id} for agent ${agent.id} (lifetime: ${SANDBOX_LIFETIME})`);
+  console.log(`✨ Created new sandbox ${sandbox.id} for agent ${agent.id} (lifetime: ${sandboxLifetime})`);
   await updateAgentSandboxId(agent.id, sandbox.id);
   return { sandbox, isNew: true };
 }
@@ -412,7 +422,7 @@ export async function executeSandboxTask(
       const freshAgent = await getAgentById(agent.id) ?? agent;
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
-      const { sandbox: sb, isNew } = await getOrCreateSandbox(user, freshAgent, volumeSlug, effectiveMaxTurns);
+      const { sandbox: sb, isNew } = await getOrCreateSandbox(user, freshAgent, volumeSlug, effectiveMaxTurns, effectiveTimeoutMs);
       sandbox = sb;
 
       // Check if workspace needs initialization

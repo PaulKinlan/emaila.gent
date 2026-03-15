@@ -32,13 +32,13 @@ An email-based personal AI agent built on Deno Deploy with PostgreSQL. Users int
 │       │    ├─ Boot sandbox → run agent-loop.mjs                │
 │       │    ├─ Read response, email user                        │
 │       │    └─ Reschedule if recurring                          │
-│       └─ Reset stale running tasks (>30 min)                   │
+│       └─ Reset stale running tasks (>45 min)                   │
 │                                                                │
 │  sandbox-monitor.ts (Deno.cron, every 5 min)                   │
 │       │                                                        │
 │       ├─ Health-check all agents with recorded sandbox_id      │
 │       ├─ Clean up stale sandbox references (404, gone, etc.)   │
-│       ├─ Timeout stuck sandbox_executions (>30 min)            │
+│       ├─ Timeout stuck sandbox_executions (>45 min)            │
 │       ├─ Clean up stale email data (>7 days)                   │
 │       └─ Delete expired tokens and old unverified users        │
 │                                                                │
@@ -99,7 +99,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 6)
+    schema.ts                  — Tables, migrations, query helpers (schema version 7)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -174,14 +174,14 @@ Communication between Deno Deploy and the sandbox is via files:
 - **File attachments**: agent writes `.mail/outbox/response-{id}.files.json`
 
 ### 6. Sandbox Warm-Keep Strategy
-Sandboxes are **not killed** after execution — they are disconnected but kept alive for 30 minutes. Subsequent requests reconnect to the existing sandbox via `Sandbox.connect({ id })`, reducing boot latency. The sandbox monitor cleans up stale references.
+Sandboxes are **not killed** after execution — they are disconnected but kept alive with a dynamic lifetime (execution timeout + 15 min buffer, minimum 60 min). Subsequent requests reconnect to the existing sandbox via `Sandbox.connect({ id })`, reducing boot latency. The sandbox monitor cleans up stale references.
 
 ## Database
 
 Uses **PostgreSQL** via `postgresjs`. Connection string from `DATABASE_URL` env var.
 
 ### Schema Version
-Schema migrations are tracked in the `schema_version` table (current: v6). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
+Schema migrations are tracked in the `schema_version` table (current: v7). Migrations use PostgreSQL advisory locks to prevent concurrent migration races across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
 
 ### Tables
 
@@ -201,8 +201,8 @@ users (
   max_agents INTEGER,             -- per-user agent limit override (NULL = system default of 5)
   rate_limit_per_hour INTEGER,    -- per-user rate limit override (NULL = default 50/hr)
   daily_spend_limit_usd REAL DEFAULT 5.0, -- per-user daily spend limit (NULL = no limit)
-  execution_timeout_seconds INTEGER,     -- per-user execution timeout override (NULL = default 300s)
-  max_turns_per_execution INTEGER,       -- per-user max turns override (NULL = default 45)
+  execution_timeout_seconds INTEGER,     -- per-user execution timeout override (NULL = default 1200s/20min)
+  max_turns_per_execution INTEGER,       -- per-user max turns override (NULL = default 100)
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 )
@@ -299,7 +299,7 @@ scheduled_tasks (
 )
 -- status: 'pending' | 'running' | 'completed'
 -- Atomic claiming via FOR UPDATE SKIP LOCKED prevents duplicate execution.
--- Stale running tasks (>30 min) are automatically reset to pending.
+-- Stale running tasks (>45 min) are automatically reset to pending.
 ```
 
 #### sandbox_executions
@@ -340,7 +340,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 6. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 7. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)
@@ -370,7 +370,7 @@ schema_version (
       - Agent reads CLAUDE.md, reads inbox, processes task
       - Agent writes response to `.mail/outbox/response-{id}.md`
       - Agent optionally writes `schedule.json`, `files.json`
-      - Orchestrator reads outbox, keeps sandbox warm (30m lifetime)
+      - Orchestrator reads outbox, keeps sandbox warm (dynamic lifetime)
    e. **Instant failure retry** — if elapsed <15s, 0 turns, no response: retry with fresh sandbox
    f. Process schedule requests → insert into `scheduled_tasks`
    g. Send response email with threading headers (In-Reply-To, References)
@@ -525,9 +525,9 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 ### Sandbox Conventions
 - Agent volumes are named based on the agent (user + agent address)
 - Volume region: `ord`
-- Sandbox lifetime: 30 min (warm-keep after execution)
-- Agent execution timeout: default 5 min (configurable per-user, 60s–1800s)
-- Agent max turns: default 45 (configurable per-user, 5–200)
+- Sandbox lifetime: dynamic (execution timeout + 15 min buffer, minimum 60 min)
+- Agent execution timeout: default 20 min (configurable per-user, 60s–1800s)
+- Agent max turns: default 100 (configurable per-user, 5–500)
 - Agent model: `claude-sonnet-4-6`
 - Agent loads `.env.agent` from its volume at boot (user-provided secrets)
 - Agent receives a workspace snapshot (directory listing) at the start of each cycle
@@ -538,8 +538,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - Email rate limit: default 50/hour per user (configurable per-user)
 - Daily spend limit: default $5/day per user (configurable per-user, NULL = no limit)
 - Agent limit: default 5 per user (configurable per-user)
-- Execution timeout: default 300s/5min per user (configurable per-user, range 60–1800s)
-- Max turns per execution: default 45 per user (configurable per-user, range 5–200)
+- Execution timeout: default 1200s/20min per user (configurable per-user, range 60–1800s)
+- Max turns per execution: default 100 per user (configurable per-user, range 5–500)
 - Verification token cooldown: 10 minutes
 - Pending email cap: 5 per unverified user
 
