@@ -814,7 +814,8 @@ export async function executeSandboxTask(
       const cycleError = cycleResult?.error;
       const cycleStopReason = cycleResult?.stop_reason;
       const isAgentError = cycleResult?.is_error_result ||
-        cycleResult?.status === "error";
+        cycleResult?.status === "error" ||
+        cycleResult?.status === "premature_exit";
       const lastTool = cycleResult?.last_tool_call;
 
       let errorMsg: string | undefined;

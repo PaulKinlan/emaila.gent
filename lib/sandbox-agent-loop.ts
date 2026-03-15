@@ -198,9 +198,8 @@ async function* withIdleTimeout(generator, idleTimeoutMs) {
     clearInterval(checkInterval);
   }
 
-  // Expose timeout status via a property on the generator
   if (timedOut) {
-    throw new Error("IDLE_TIMEOUT");
+    throw new Error("Idle timeout: no SDK message received for " + Math.round(idleTimeoutMs / 1000) + " seconds");
   }
 }
 
@@ -528,12 +527,15 @@ async function main() {
           console.log("[" + ts() + "] [retry] Waiting " + (backoff / 1000) + "s before retry...");
           await writeHeartbeat("retrying", { turn: currentTurn, queryAttempt, nextRetryMs: backoff });
           await new Promise(r => setTimeout(r, backoff));
+        } else if (!shuttingDown) {
+          // Retries exhausted with no result — treat as failure
+          errorMessage = "Agent exited prematurely without producing a result after " + queryAttempt + " attempt(s) (" + currentTurn + " turns completed)";
         }
       }
 
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      const isIdleTimeout = errMsg === "IDLE_TIMEOUT";
+      const isIdleTimeout = errMsg.startsWith("Idle timeout:");
 
       if (isIdleTimeout) {
         idleTimedOut = true;
@@ -589,7 +591,7 @@ async function main() {
   await saveCycleResult({
     status: errorMessage ? "error" : (receivedResult ? "success" : "premature_exit"),
     turns: totalTurns,
-    cost_usd: totalCostUsd || null,
+    cost_usd: receivedResult ? totalCostUsd : null,
     elapsed_ms: elapsed,
     error: errorMessage,
     result_text: resultText,
