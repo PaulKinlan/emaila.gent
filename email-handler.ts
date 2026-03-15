@@ -40,18 +40,30 @@ import {
 import { type InboundAttachment } from "./lib/email.ts";
 import { parseSchedule } from "./lib/scheduler.ts";
 
-const AGENT_EMAIL = "agent@emaila.gent";
+const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
+const AGENT_EMAIL = `agent@${INBOUND_DOMAIN}`;
 const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
 
 /**
- * Resolve which @emaila.gent agent address was targeted.
- * Picks the first @emaila.gent address from the To: header.
+ * Check if any of the To: addresses target our configured inbound domain.
+ * Returns false if the email is not addressed to us at all.
+ */
+function isEmailForOurDomain(toAddresses: string[]): boolean {
+  if (!toAddresses || toAddresses.length === 0) return false;
+  const domainSuffix = `@${INBOUND_DOMAIN}`;
+  return toAddresses.some((addr) => extractEmail(addr).endsWith(domainSuffix));
+}
+
+/**
+ * Resolve which agent address was targeted.
+ * Picks the first address matching our inbound domain from the To: header.
  */
 function resolveAgentAddress(toAddresses: string[]): string {
   if (!toAddresses || toAddresses.length === 0) return AGENT_EMAIL;
+  const domainSuffix = `@${INBOUND_DOMAIN}`;
   for (const addr of toAddresses) {
     const bare = extractEmail(addr);
-    if (bare.endsWith("@emaila.gent")) return bare;
+    if (bare.endsWith(domainSuffix)) return bare;
   }
   return AGENT_EMAIL;
 }
@@ -317,8 +329,15 @@ export async function handleInboundEmail(email: InboundEmail) {
   console.log(`📧 Email received from: ${email.from}, to: ${email.to?.join(", ")}, subject: ${email.subject}`);
 
   // Guard against self-send loops
-  if (email.from.includes("@emaila.gent")) {
-    console.log("🚫 Ignoring email from @emaila.gent (self-send loop prevention)");
+  const domainSuffix = `@${INBOUND_DOMAIN}`;
+  if (email.from.includes(domainSuffix)) {
+    console.log(`🚫 Ignoring email from ${INBOUND_DOMAIN} (self-send loop prevention)`);
+    return;
+  }
+
+  // Reject emails not addressed to our domain (shared webhook may receive emails for other domains)
+  if (!isEmailForOurDomain(email.to)) {
+    console.log(`🚫 Ignoring email not addressed to ${INBOUND_DOMAIN} (to: ${email.to?.join(", ") || "none"})`);
     return;
   }
 

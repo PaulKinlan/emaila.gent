@@ -493,6 +493,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - **RESEND_API_KEY** — required. Email sending via Resend.
 - **RESEND_WEBHOOK_SECRET** — optional. Webhook signature verification.
 - **EMAIL_FROM** — optional. Sender address (default: `Email Agent <agent@emaila.gent>`).
+- **INBOUND_DOMAIN** — optional. Domain for inbound email validation (default: `emaila.gent`). Webhook rejects emails not addressed to this domain.
 
 ## Dependencies
 
