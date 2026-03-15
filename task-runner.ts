@@ -32,7 +32,7 @@ const AGENT_EMAIL = "agent@emaila.gent";
 export async function runScheduledTasks() {
   console.log(`⏰ Task runner started at ${new Date().toISOString()}`);
 
-  // Reset any tasks stuck in 'running' for more than 30 minutes (crashed executions)
+  // Reset any tasks stuck in 'running' for more than 45 minutes (crashed executions)
   const resetCount = await resetStaleRunningTasks();
   if (resetCount > 0) {
     console.log(`🔄 Reset ${resetCount} stale running task(s) back to pending`);

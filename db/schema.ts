@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -215,6 +215,18 @@ async function migrateSchema(tx: typeof sql) {
   await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_turns_per_execution INTEGER`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
+
+  // V7: Update all verified accounts with new default timeout (1200s/20min) and max turns (100)
+  // Only update rows that actually need bumping to avoid unnecessary writes
+  await tx`
+    UPDATE users
+    SET execution_timeout_seconds = GREATEST(COALESCE(execution_timeout_seconds, 0), 1200),
+        max_turns_per_execution = GREATEST(COALESCE(max_turns_per_execution, 0), 100),
+        updated_at = NOW()
+    WHERE status = 'verified'
+      AND (COALESCE(execution_timeout_seconds, 0) < 1200
+           OR COALESCE(max_turns_per_execution, 0) < 100)
+  `;
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)
   const [{ agent_count }] = await tx`SELECT COUNT(*)::int AS agent_count FROM agents`;
@@ -644,7 +656,7 @@ export async function resetStaleRunningTasks(): Promise<number> {
     SET status = 'pending', updated_at = NOW(),
         next_run_at = NOW() + INTERVAL '15 minutes'
     WHERE status = 'running'
-      AND updated_at < NOW() - INTERVAL '30 minutes'
+      AND updated_at < NOW() - INTERVAL '45 minutes'
       AND NOT EXISTS (
         SELECT 1 FROM sandbox_executions se
         WHERE se.trigger_type = 'scheduled_task'

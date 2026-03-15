@@ -97,14 +97,15 @@ export async function monitorSandboxes() {
     }
   }
 
-  // 3. Bulk-timeout sandbox executions stuck in 'started' or 'running' for >30 min
+  // 3. Bulk-timeout sandbox executions stuck in 'started' or 'running' for >45 min
+  //    (must exceed max configurable execution timeout of 30 min + buffer for sandbox boot/teardown)
   const timedOutExecutions = await sql`
     UPDATE sandbox_executions
     SET status = 'timeout',
         error_message = 'Timed out — marked by sandbox monitor',
         completed_at = NOW()
     WHERE status IN ('started', 'running')
-      AND created_at < NOW() - INTERVAL '30 minutes'
+      AND created_at < NOW() - INTERVAL '45 minutes'
     RETURNING id, user_id, trigger_type, created_at
   `;
 
