@@ -550,6 +550,60 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - Unverified users with no pending emails/tokens: cleaned after 7 days
 - Expired magic tokens and sessions: cleaned hourly
 
+## Pre-Commit Review Checklist
+
+**IMPORTANT**: Before committing and pushing any changes, review your work against every item below. These are recurring issues found in past pull requests that MUST be checked before submission.
+
+### Deno Deploy Constraints
+- **No fire-and-forget async work**: Never start detached promises after sending an HTTP response. Deno Deploy isolates can shut down after the response is sent, so background work may never complete. Always either: (a) await execution synchronously before responding, or (b) use a durable mechanism (DB-backed queue, `Deno.cron`, `scheduled_tasks` table) to defer work.
+- **In-memory state is per-isolate only**: Module-level `Map`s, locks, flags, and caches only exist within a single Deno Deploy isolate. Concurrent requests may hit different isolates. Any coordination that must work across isolates (execution locks, reference counting, shared flags) MUST use a database-backed mechanism (e.g., `pg_advisory_xact_lock`, `FOR UPDATE SKIP LOCKED`, status columns).
+
+### Rate Limits & Cost Guards
+- **Every execution path must enforce limits**: Any new code path that triggers `executeSandboxTask()` — including retry endpoints, admin actions, and background jobs — MUST check both `rate_limit_per_hour` and `daily_spend_limit_usd` before executing. Never bypass these checks.
+- **Use correct trigger types**: When logging to `sandbox_executions`, use the correct `trigger_type` value (`'email'`, `'scheduled_task'`, `'admin'`). Don't reuse `'email'` for retry or admin-triggered executions — it corrupts the audit trail.
+
+### PostgreSQL & Connection Pooling
+- **Session-scoped SQL on pooled connections is unsafe**: Never use `SET` statements, advisory locks, or other session-scoped PostgreSQL operations on a pooled connection outside a transaction. With `postgresjs`, use `sql.begin()` (transaction) or `sql.reserve()` (dedicated connection) to guarantee all statements run on the same connection.
+- **Set state flags after transaction commit, not inside callbacks**: If you set a module-level flag (e.g., `dbInitialized = true`) inside a `sql.begin()` callback, it gets set before the COMMIT. If the commit fails, the flag is wrong. Set flags only after the `await sql.begin(...)` promise resolves.
+- **Idempotent migrations**: Migration UPDATE/INSERT statements that run on every schema bump should be guarded with WHERE clauses to avoid unnecessarily rewriting rows or updating `updated_at` timestamps.
+
+### Concurrency & Race Conditions
+- **Use unique temp file paths**: Never use a fixed file path (e.g., `/tmp/archive.tar.gz`) for concurrent operations. Use unique names (e.g., include agent ID, timestamp, or random suffix) to prevent overwrites.
+- **Respect per-agent locks for all sandbox operations**: Any operation that boots or connects to a sandbox (downloads, SSH, execution) must go through the per-agent acquisition lock to prevent race conditions and orphaned sandboxes.
+- **Avoid re-entrant lock calls**: Never call a function that acquires a lock from within the same lock's callback. This creates a deadlock (promise that never resolves).
+
+### Input Validation & Error Handling
+- **Validate types before calling methods**: Always check `typeof` before calling `.trim()`, `.toLowerCase()`, etc. on request body fields. Untyped input can be `undefined`, `null`, or a non-string, causing TypeErrors that return 500s.
+- **Use `e instanceof Error ? e.message : String(e)` in catch blocks**: Thrown values are not always Error objects. Accessing `.message` or `.stack` on a string or null causes a secondary exception that masks the original error.
+- **Use `!= null` (not truthiness) for nullable config values**: Checking `!value` treats `0`, `""`, and `false` as missing. For optional config like timeouts, turn limits, and env vars, use `value == null` or `value === undefined` to allow zero/empty/false as valid values.
+- **Derive error messages from constants**: When a limit is defined as a constant (e.g., `MAX_ATTACHMENT_SIZE`), reference the constant in error messages rather than hard-coding the number. This prevents documentation drift.
+
+### Foreign Key & Cascade Safety
+- **Handle all dependent tables on delete**: Before deleting a row that other tables reference via foreign key, either CASCADE the delete or SET NULL on all referencing tables. Check all tables — not just the obvious ones. For example, deleting an agent must also handle `sandbox_executions.agent_id`, not just `scheduled_tasks`.
+
+### Warm Sandbox State
+- **Apply config on reconnect, not just creation**: When reconnecting to a warm (already-running) sandbox, environment variables and configuration (e.g., `AGENT_MAX_TURNS`, `AGENT_EXECUTION_TIMEOUT`) set only at creation time will be stale. Either re-apply config on reconnect or document the limitation.
+
+### SSE & Streaming
+- **Maintain keepalive on all streaming paths**: SSE connections must send periodic keepalive comments (`: keepalive\n\n`) on ALL code paths, including in-memory fast paths. Proxies and load balancers will timeout idle connections.
+- **Handle SSE reconnect without duplicating output**: If a client reconnects to an SSE stream, the server should not resend data the client already received. Use byte offsets or sequence numbers to resume from the correct position.
+- **Align SSE timeouts with execution timeouts**: SSE stream duration limits must account for the actual maximum execution timeout (e.g., if execution can run 20 min, the SSE timeout must be at least 20 min, not a lower hardcoded fallback).
+
+### Security
+- **Sanitize environment variable names from user input**: When loading user-provided env vars (e.g., from `.env.agent`), block dangerous variable names like `BASH_ENV`, `LD_PRELOAD`, `PROMPT_COMMAND`, `NODE_OPTIONS`, and other shell/runtime injection vectors.
+- **Don't log PII in URL paths**: Request logging should redact or omit URL path segments that contain user email addresses or other personally identifiable information.
+- **Don't expose secrets in workspace snapshots**: When generating directory listings or workspace snapshots, exclude `.env*` files and other sensitive content from the output sent to the agent.
+
+### UI Consistency
+- **Update client-side state after mutations**: After a successful API call that modifies data (rename, delete, status change), update all related DOM elements — hidden inputs, table rows, labels — or reload the page. Don't leave stale values in the UI.
+- **Use correct HTTP status codes**: Return 409 Conflict or 400 Bad Request for "not in the right state" errors, not 404 Not Found. 404 means the resource doesn't exist.
+
+### Documentation & Code Hygiene
+- **Keep route lists in sync**: If `main.ts` has a comment listing all routes, update it when adding or removing routes.
+- **Keep CLAUDE.md in sync with schema changes**: Already documented above but worth re-emphasizing — every schema change must be reflected here.
+- **Run `deno fmt` before committing**: Ensure all code passes Deno's formatter. Unindented try/catch blocks and inconsistent formatting are common review findings.
+- **Avoid unnecessary memory copies**: When handling large binary data (file downloads, archives), use streaming APIs rather than converting through multiple string/buffer representations (base64 → string → Uint8Array). Each conversion holds a full copy in memory.
+
 ## Running Locally
 
 ```bash
