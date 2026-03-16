@@ -263,7 +263,10 @@ you increasingly effective for this specific user over time.
 
 ## User's Personal Instructions
 
-${prefs || "_No custom instructions yet. The user can tell you their preferences and you'll save them here._"}
+${
+    prefs ||
+    "_No custom instructions yet. The user can tell you their preferences and you'll save them here._"
+  }
 
 ---
 

@@ -22,6 +22,7 @@
  *   POST   /api/execution/:id/retry — Retry a failed/timed-out execution
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
+ *   POST /internal/sandbox-callback — Sandbox worker callback
  *   POST /webhook/email       — Resend inbound email webhook
  *   GET  /healthz             — Health check
  *
@@ -31,60 +32,69 @@
 
 import sql from "./db/client.ts";
 import {
-  initDatabase,
-  verifyEmailToken,
-  verifyUser,
-  getUserV2,
-  getUserAgents,
+  deleteAgent,
+  deleteScheduledTask,
   getAgentById,
+  getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
-  deleteScheduledTask,
+  getUserAgents,
+  getUserV2,
+  initDatabase,
+  MAX_AGENTS_PER_USER,
   retryScheduledTask,
   updateAgentName,
-  deleteAgent,
-  getOrCreateAgent,
-  updateUserMaxAgents,
-  MAX_AGENTS_PER_USER,
-  updateUserRateLimit,
   updateUserDailySpendLimit,
   updateUserExecutionTimeout,
+  updateUserMaxAgents,
   updateUserMaxTurns,
+  updateUserRateLimit,
+  verifyEmailToken,
+  verifyUser,
 } from "./db/schema.ts";
 import {
-  sendMagicLink,
-  verifyMagicToken,
-  getSessionUser,
-  createSession,
-  sessionCookie,
-  clearSessionCookie,
   cleanupExpiredAuth,
+  clearSessionCookie,
+  createSession,
+  getSessionUser,
+  sendMagicLink,
+  sessionCookie,
+  verifyMagicToken,
 } from "./lib/auth.ts";
 import {
-  homePage,
-  loginPage,
-  magicLinkSentPage,
-  authErrorPage,
-  dashboardContent,
   adminDashboardContent,
   adminUserDetailContent,
+  authErrorPage,
+  dashboardContent,
   executionDetailPage,
-  jsonResponse,
+  homePage,
   htmlResponse,
+  jsonResponse,
+  loginPage,
+  magicLinkSentPage,
   redirect,
   streamingHtmlResponse,
 } from "./lib/pages.ts";
 import {
-  isExecutionRunning,
-  readRunningExecutionLog,
-  exposeSandboxSsh,
   downloadAgentVolume,
   executeSandboxTask,
+  exposeSandboxSsh,
+  isExecutionRunning,
   preCreateExecution,
+  readRunningExecutionLog,
 } from "./lib/sandbox-orchestrator.ts";
-import { parseInboundWebhook, verifyWebhookSignature, retrieveReceivedEmail, sendEmail } from "./lib/email.ts";
+import {
+  parseInboundWebhook,
+  retrieveReceivedEmail,
+  sendEmail,
+  verifyWebhookSignature,
+} from "./lib/email.ts";
 import { marked } from "marked";
-import { handleInboundEmail, processPendingEmailsForUser } from "./email-handler.ts";
+import {
+  handleInboundEmail,
+  handleSandboxCallback,
+  processPendingEmailsForUser,
+} from "./email-handler.ts";
 import { runScheduledTasks } from "./task-runner.ts";
 import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
 import { monitorSandboxes } from "./sandbox-monitor.ts";
@@ -100,7 +110,10 @@ try {
   await initDatabase();
   console.log(`✅ Database initialized in ${Date.now() - dbInitStart}ms`);
 } catch (err) {
-  console.error(`💥 Database initialization FAILED after ${Date.now() - dbInitStart}ms:`, err);
+  console.error(
+    `💥 Database initialization FAILED after ${Date.now() - dbInitStart}ms:`,
+    err,
+  );
   throw err; // Re-throw so Deno Deploy sees the boot failure
 }
 
@@ -154,313 +167,401 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
   }
 
   try {
+    // Auth cleanup moved to hourly cron — see cleanup-expired-auth cron registration above.
 
-  // Auth cleanup moved to hourly cron — see cleanup-expired-auth cron registration above.
+    // ============ HEALTH CHECK ============
 
-  // ============ HEALTH CHECK ============
+    if (path === "/healthz") {
+      return new Response("ok", { status: 200 });
+    }
 
-  if (path === "/healthz") {
-    return new Response("ok", { status: 200 });
-  }
+    // ============ INTERNAL: Sandbox callback ============
 
-  // ============ WEBHOOK: Resend inbound email ============
-
-  if (url.pathname === "/webhook/email" && req.method === "POST") {
-    try {
-      const body = await req.text();
-
-      // Verify webhook signature (if secret is configured)
-      const isValid = await verifyWebhookSignature(body, req.headers);
-      if (!isValid) {
-        console.warn("⚠️ Webhook signature verification failed");
-        return new Response("Unauthorized", { status: 401 });
-      }
-
-      const payload = JSON.parse(body);
-      const email = parseInboundWebhook(payload);
-
-      if (!email) {
-        console.warn("⚠️ Could not parse inbound email webhook payload");
-        return new Response("Bad Request", { status: 400 });
-      }
-
-      // Retrieve full email content and process synchronously.
-      // We must await the full processing (including sending the reply email)
-      // before returning a response, because on Deno Deploy the isolate can be
-      // shut down once the response is sent — any pending background work
-      // (like sendEmail) would be killed. Deduplication via email_dedup table
-      // protects against Resend retrying on slow responses.
-      //
-      // The webhook payload does NOT include the email body (html/text) or
-      // attachment content — we must call the Retrieve Received Email API.
+    if (
+      url.pathname === "/internal/sandbox-callback" && req.method === "POST"
+    ) {
       try {
-        let emailToProcess = email;
-        if (email.emailId) {
-          try {
-            const fullEmail = await retrieveReceivedEmail(email.emailId, email.attachments?.length);
-            emailToProcess = {
-              ...email,
-              html: fullEmail.html ?? email.html,
-              text: fullEmail.text ?? email.text,
-              messageId: fullEmail.messageId,
-              headers: fullEmail.headers,
-              attachments:
-                fullEmail.attachments && fullEmail.attachments.length > 0
-                  ? fullEmail.attachments
-                  : email.attachments,
-            };
-            console.log(`📨 Retrieved full email content for ${email.emailId}`);
-          } catch (err) {
-            console.error(
-              `⚠️ Failed to retrieve email content (id: ${email.emailId}), proceeding with webhook data:`,
-              err,
+        const expectedSecret = Deno.env.get("SANDBOX_CALLBACK_SECRET");
+        const providedSecret = req.headers.get("x-sandbox-secret");
+        if (!expectedSecret || providedSecret !== expectedSecret) {
+          console.error("🚫 Sandbox callback: secret mismatch");
+          return new Response("Unauthorized", { status: 401 });
+        }
+
+        const payload = await req.json();
+        await handleSandboxCallback(payload);
+        return new Response("OK", { status: 200 });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Sandbox callback error: ${errMsg}`);
+        return new Response("Internal Server Error", { status: 500 });
+      }
+    }
+
+    // ============ WEBHOOK: Resend inbound email ============
+
+    if (url.pathname === "/webhook/email" && req.method === "POST") {
+      try {
+        const body = await req.text();
+
+        // Verify webhook signature (if secret is configured)
+        const isValid = await verifyWebhookSignature(body, req.headers);
+        if (!isValid) {
+          console.warn("⚠️ Webhook signature verification failed");
+          return new Response("Unauthorized", { status: 401 });
+        }
+
+        const payload = JSON.parse(body);
+        const email = parseInboundWebhook(payload);
+
+        if (!email) {
+          console.warn("⚠️ Could not parse inbound email webhook payload");
+          return new Response("Bad Request", { status: 400 });
+        }
+
+        // Retrieve full email content and process synchronously.
+        // We must await the full processing (including sending the reply email)
+        // before returning a response, because on Deno Deploy the isolate can be
+        // shut down once the response is sent — any pending background work
+        // (like sendEmail) would be killed. Deduplication via email_dedup table
+        // protects against Resend retrying on slow responses.
+        //
+        // The webhook payload does NOT include the email body (html/text) or
+        // attachment content — we must call the Retrieve Received Email API.
+        try {
+          let emailToProcess = email;
+          if (email.emailId) {
+            try {
+              const fullEmail = await retrieveReceivedEmail(
+                email.emailId,
+                email.attachments?.length,
+              );
+              emailToProcess = {
+                ...email,
+                html: fullEmail.html ?? email.html,
+                text: fullEmail.text ?? email.text,
+                messageId: fullEmail.messageId,
+                headers: fullEmail.headers,
+                attachments:
+                  fullEmail.attachments && fullEmail.attachments.length > 0
+                    ? fullEmail.attachments
+                    : email.attachments,
+              };
+              console.log(
+                `📨 Retrieved full email content for ${email.emailId}`,
+              );
+            } catch (err) {
+              console.error(
+                `⚠️ Failed to retrieve email content (id: ${email.emailId}), proceeding with webhook data:`,
+                err,
+              );
+            }
+          } else {
+            console.warn(
+              "⚠️ No email_id in webhook payload, using webhook data directly",
             );
           }
-        } else {
-          console.warn("⚠️ No email_id in webhook payload, using webhook data directly");
+          await handleInboundEmail(emailToProcess);
+        } catch (err) {
+          console.error("❌ Email handler error:", err);
         }
-        await handleInboundEmail(emailToProcess);
+
+        return new Response("OK", { status: 200 });
       } catch (err) {
-        console.error("❌ Email handler error:", err);
-      }
-
-      return new Response("OK", { status: 200 });
-    } catch (err) {
-      console.error("❌ Webhook error:", err);
-      return new Response("Internal Server Error", { status: 500 });
-    }
-  }
-
-  // ============ PUBLIC ROUTES ============
-
-  if (url.pathname === "/") {
-    const user = await getSessionUser(req);
-    const cacheHeaders = user
-      ? { "Cache-Control": "private, no-store" }
-      : { "Cache-Control": "public, max-age=300", "Vary": "Cookie" };
-    return htmlResponse(homePage(user), 200, cacheHeaders);
-  }
-
-  if (url.pathname === "/login") {
-    return htmlResponse(loginPage(), 200, { "Cache-Control": "public, max-age=300" });
-  }
-
-  if (url.pathname === "/auth/send-link" && req.method === "POST") {
-    const formData = await req.formData();
-    const email = (formData.get("email") as string || "").trim().toLowerCase();
-
-    if (!email || !email.includes("@")) {
-      return htmlResponse(loginPage(undefined, "Please enter a valid email address."));
-    }
-
-    const result = await sendMagicLink(email, baseUrl);
-    if (!result.success) {
-      return htmlResponse(loginPage(undefined, result.error || "Something went wrong."));
-    }
-
-    return htmlResponse(magicLinkSentPage(email));
-  }
-
-  if (url.pathname === "/auth/verify") {
-    const token = url.searchParams.get("token") || "";
-    if (!token) {
-      return htmlResponse(authErrorPage("No token provided."), 400);
-    }
-
-    const result = await verifyMagicToken(token);
-    if (!result) {
-      return htmlResponse(
-        authErrorPage("This link has expired or has already been used. Please request a new one."),
-        401,
-      );
-    }
-
-    return redirect("/dashboard", {
-      "Set-Cookie": sessionCookie(result.sessionToken),
-    });
-  }
-
-  if (url.pathname === "/auth/logout") {
-    return redirect("/", {
-      "Set-Cookie": clearSessionCookie(),
-    });
-  }
-
-  // ============ EMAIL VERIFICATION ============
-
-  if (url.pathname === "/verify-email") {
-    const token = url.searchParams.get("token") || "";
-    if (!token) {
-      return htmlResponse(authErrorPage("No verification token provided."), 400);
-    }
-
-    const userId = await verifyEmailToken(token);
-    if (userId === null) {
-      return htmlResponse(
-        authErrorPage(`This verification link has expired or has already been used. Send another email to ${AGENT_EMAIL} and you'll receive a new link.`),
-        401,
-      );
-    }
-
-    await verifyUser(userId);
-    const user = await getUserV2(userId);
-    console.log(`✅ User ${user?.email} verified their email address`);
-
-    // Auto-login: create a session and redirect to dashboard
-    const sessionToken = await createSession(userId);
-
-    // Process pending emails AFTER creating the session but BEFORE returning
-    // the redirect. Same as the webhook fix: on Deno Deploy the isolate can be
-    // shut down once the response is sent, so we must await this work.
-    if (user) {
-      try {
-        await processPendingEmailsForUser({ ...user, status: "verified" });
-      } catch (err) {
-        console.error(`Failed to process pending emails for ${user.email}:`, err);
-      }
-
-      // Seed default daily proactive suggestions cron for the user's default agent
-      try {
-        const { agent } = await getOrCreateAgent(user.id, "agent@emaila.gent");
-        await seedProactiveSuggestionsTask(user.id, agent.id);
-      } catch (err) {
-        console.error(`Failed to seed proactive suggestions for ${user.email}:`, err);
+        console.error("❌ Webhook error:", err);
+        return new Response("Internal Server Error", { status: 500 });
       }
     }
 
-    return redirect("/dashboard", {
-      "Set-Cookie": sessionCookie(sessionToken),
-    });
-  }
+    // ============ PUBLIC ROUTES ============
 
-  // ============ AUTHENTICATED ROUTES ============
+    if (url.pathname === "/") {
+      const user = await getSessionUser(req);
+      const cacheHeaders = user
+        ? { "Cache-Control": "private, no-store" }
+        : { "Cache-Control": "public, max-age=300", "Vary": "Cookie" };
+      return htmlResponse(homePage(user), 200, cacheHeaders);
+    }
 
-  if (url.pathname === "/dashboard") {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
+    if (url.pathname === "/login") {
+      return htmlResponse(loginPage(), 200, {
+        "Cache-Control": "public, max-age=300",
+      });
+    }
 
-    return streamingHtmlResponse("Dashboard", user, async () => {
-      const [executions, scheduledTasks, statsResult, agents] =
-        await Promise.all([
-          sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
+    if (url.pathname === "/auth/send-link" && req.method === "POST") {
+      const formData = await req.formData();
+      const email = (formData.get("email") as string || "").trim()
+        .toLowerCase();
+
+      if (!email || !email.includes("@")) {
+        return htmlResponse(
+          loginPage(undefined, "Please enter a valid email address."),
+        );
+      }
+
+      const result = await sendMagicLink(email, baseUrl);
+      if (!result.success) {
+        return htmlResponse(
+          loginPage(undefined, result.error || "Something went wrong."),
+        );
+      }
+
+      return htmlResponse(magicLinkSentPage(email));
+    }
+
+    if (url.pathname === "/auth/verify") {
+      const token = url.searchParams.get("token") || "";
+      if (!token) {
+        return htmlResponse(authErrorPage("No token provided."), 400);
+      }
+
+      const result = await verifyMagicToken(token);
+      if (!result) {
+        return htmlResponse(
+          authErrorPage(
+            "This link has expired or has already been used. Please request a new one.",
+          ),
+          401,
+        );
+      }
+
+      return redirect("/dashboard", {
+        "Set-Cookie": sessionCookie(result.sessionToken),
+      });
+    }
+
+    if (url.pathname === "/auth/logout") {
+      return redirect("/", {
+        "Set-Cookie": clearSessionCookie(),
+      });
+    }
+
+    // ============ EMAIL VERIFICATION ============
+
+    if (url.pathname === "/verify-email") {
+      const token = url.searchParams.get("token") || "";
+      if (!token) {
+        return htmlResponse(
+          authErrorPage("No verification token provided."),
+          400,
+        );
+      }
+
+      const userId = await verifyEmailToken(token);
+      if (userId === null) {
+        return htmlResponse(
+          authErrorPage(
+            `This verification link has expired or has already been used. Send another email to ${AGENT_EMAIL} and you'll receive a new link.`,
+          ),
+          401,
+        );
+      }
+
+      await verifyUser(userId);
+      const user = await getUserV2(userId);
+      console.log(`✅ User ${user?.email} verified their email address`);
+
+      // Auto-login: create a session and redirect to dashboard
+      const sessionToken = await createSession(userId);
+
+      // Process pending emails AFTER creating the session but BEFORE returning
+      // the redirect. Same as the webhook fix: on Deno Deploy the isolate can be
+      // shut down once the response is sent, so we must await this work.
+      if (user) {
+        try {
+          await processPendingEmailsForUser({ ...user, status: "verified" });
+        } catch (err) {
+          console.error(
+            `Failed to process pending emails for ${user.email}:`,
+            err,
+          );
+        }
+
+        // Seed default daily proactive suggestions cron for the user's default agent
+        try {
+          const { agent } = await getOrCreateAgent(
+            user.id,
+            "agent@emaila.gent",
+          );
+          await seedProactiveSuggestionsTask(user.id, agent.id);
+        } catch (err) {
+          console.error(
+            `Failed to seed proactive suggestions for ${user.email}:`,
+            err,
+          );
+        }
+      }
+
+      return redirect("/dashboard", {
+        "Set-Cookie": sessionCookie(sessionToken),
+      });
+    }
+
+    // ============ AUTHENTICATED ROUTES ============
+
+    if (url.pathname === "/dashboard") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      return streamingHtmlResponse("Dashboard", user, async () => {
+        const [executions, scheduledTasks, statsResult, agents] = await Promise
+          .all([
+            sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
               LEFT JOIN agents a ON se.agent_id = a.id
               WHERE se.user_id = ${user.id} ORDER BY se.created_at DESC LIMIT 50`,
-          sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
+            sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
               LEFT JOIN agents a ON st.agent_id = a.id
               WHERE st.user_id = ${user.id}
               ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
-          sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${user.id}`,
-          getUserAgents(user.id),
-        ]);
+            sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${user.id}`,
+            getUserAgents(user.id),
+          ]);
 
-      return dashboardContent({
-        user,
-        agents,
-        executions: executions as unknown as Record<string, unknown>[],
-        scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
-        totalExecutions: Number(statsResult[0].count),
-        totalCost: Number(statsResult[0].total),
+        return dashboardContent({
+          user,
+          agents,
+          executions: executions as unknown as Record<string, unknown>[],
+          scheduledTasks: scheduledTasks as unknown as Record<
+            string,
+            unknown
+          >[],
+          totalExecutions: Number(statsResult[0].count),
+          totalCost: Number(statsResult[0].total),
+        });
       });
-    });
-  }
-
-  // ============ DELETE SCHEDULED TASK ============
-
-  const deleteTaskMatch = url.pathname.match(/^\/api\/scheduled-tasks\/(\d+)$/);
-  if (deleteTaskMatch && req.method === "DELETE") {
-    const user = await getSessionUser(req);
-    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-    const taskId = Number(deleteTaskMatch[1]);
-    const deleted = await deleteScheduledTask(taskId, user.id);
-    if (!deleted) return jsonResponse({ error: "Task not found" }, 404);
-
-    console.log(`🗑️ User ${user.email} deleted scheduled task ${taskId}`);
-    return jsonResponse({ ok: true });
-  }
-
-  // ============ RETRY SCHEDULED TASK ============
-
-  const retryTaskMatch = url.pathname.match(/^\/api\/scheduled-tasks\/(\d+)\/retry$/);
-  if (retryTaskMatch && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-    const taskId = Number(retryTaskMatch[1]);
-    const result = await retryScheduledTask(taskId, user.id);
-    if (result === "not_found") return jsonResponse({ error: "Task not found" }, 404);
-    if (result === "not_retryable") return jsonResponse({ error: "Task is not in a retryable state (must be failed or completed)" }, 409);
-
-    console.log(`🔄 User ${user.email} retried scheduled task ${taskId}`);
-    return jsonResponse({ ok: true });
-  }
-
-  // ============ RETRY EXECUTION ============
-
-  const retryExecMatch = url.pathname.match(/^\/api\/execution\/(\d+)\/retry$/);
-  if (retryExecMatch && req.method === "POST") {
-    const sessionUser = await getSessionUser(req);
-    if (!sessionUser) return jsonResponse({ error: "Unauthorized" }, 401);
-
-    const executionId = Number(retryExecMatch[1]);
-
-    // Load execution — admins can retry any, users only their own
-    let execution: Record<string, unknown> | null;
-    if (sessionUser.is_admin) {
-      execution = await getSandboxExecutionAdmin(executionId);
-    } else {
-      execution = await getSandboxExecution(executionId, sessionUser.id);
-    }
-    if (!execution) return jsonResponse({ error: "Execution not found" }, 404);
-
-    const execStatus = execution.status as string;
-    if (execStatus !== "failure" && execStatus !== "timeout") {
-      return jsonResponse({ error: "Only failed or timed-out executions can be retried" }, 409);
     }
 
-    const taskTitle = (execution.task_title as string) || null;
-    const taskDescription = (execution.task_description as string) || null;
-    if (!taskTitle && !taskDescription) {
-      return jsonResponse({ error: "Cannot retry: no task input recorded for this execution" }, 409);
+    // ============ DELETE SCHEDULED TASK ============
+
+    const deleteTaskMatch = url.pathname.match(
+      /^\/api\/scheduled-tasks\/(\d+)$/,
+    );
+    if (deleteTaskMatch && req.method === "DELETE") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const taskId = Number(deleteTaskMatch[1]);
+      const deleted = await deleteScheduledTask(taskId, user.id);
+      if (!deleted) return jsonResponse({ error: "Task not found" }, 404);
+
+      console.log(`🗑️ User ${user.email} deleted scheduled task ${taskId}`);
+      return jsonResponse({ ok: true });
     }
 
-    const agentId = execution.agent_id as number | null;
-    if (!agentId) {
-      return jsonResponse({ error: "Cannot retry: no agent associated with this execution" }, 409);
+    // ============ RETRY SCHEDULED TASK ============
+
+    const retryTaskMatch = url.pathname.match(
+      /^\/api\/scheduled-tasks\/(\d+)\/retry$/,
+    );
+    if (retryTaskMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const taskId = Number(retryTaskMatch[1]);
+      const result = await retryScheduledTask(taskId, user.id);
+      if (result === "not_found") {
+        return jsonResponse({ error: "Task not found" }, 404);
+      }
+      if (result === "not_retryable") {
+        return jsonResponse({
+          error:
+            "Task is not in a retryable state (must be failed or completed)",
+        }, 409);
+      }
+
+      console.log(`🔄 User ${user.email} retried scheduled task ${taskId}`);
+      return jsonResponse({ ok: true });
     }
 
-    // Look up the owning user (for admin retries, the execution owner may differ from admin)
-    const execUserId = execution.user_id as number;
-    const execUser = await getUserV2(execUserId);
-    if (!execUser) return jsonResponse({ error: "Execution owner not found" }, 404);
+    // ============ RETRY EXECUTION ============
 
-    const agent = await getAgentById(agentId);
-    if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+    const retryExecMatch = url.pathname.match(
+      /^\/api\/execution\/(\d+)\/retry$/,
+    );
+    if (retryExecMatch && req.method === "POST") {
+      const sessionUser = await getSessionUser(req);
+      if (!sessionUser) return jsonResponse({ error: "Unauthorized" }, 401);
 
-    console.log(`🔄 ${sessionUser.email} retrying execution #${executionId} for agent ${agent.agent_name}`);
+      const executionId = Number(retryExecMatch[1]);
 
-    // Pre-create execution record so we can return the ID immediately
-    const retryTask = { title: taskTitle || "(retry)", description: taskDescription || "" };
-    const retryTrigger = { type: "email" as const };
-    const newExecutionId = await preCreateExecution(execUser, agent, retryTask, retryTrigger);
+      // Load execution — admins can retry any, users only their own
+      let execution: Record<string, unknown> | null;
+      if (sessionUser.is_admin) {
+        execution = await getSandboxExecutionAdmin(executionId);
+      } else {
+        execution = await getSandboxExecution(executionId, sessionUser.id);
+      }
+      if (!execution) {
+        return jsonResponse({ error: "Execution not found" }, 404);
+      }
 
-    // Fire and forget — run in background so the API responds immediately
-    (async () => {
-      try {
-        const result = await executeSandboxTask(
-          execUser,
-          agent,
-          retryTask,
-          retryTrigger,
-          0,
-          newExecutionId,
-        );
+      const execStatus = execution.status as string;
+      if (execStatus !== "failure" && execStatus !== "timeout") {
+        return jsonResponse({
+          error: "Only failed or timed-out executions can be retried",
+        }, 409);
+      }
 
-        // Send result email to execution owner
-        if (result.response) {
-          const fromAddr = `${agent.agent_name} <${agent.agent_address}>`;
-          const htmlBody = await marked.parse(result.response);
-          const htmlWrapped = `<!DOCTYPE html>
+      const taskTitle = (execution.task_title as string) || null;
+      const taskDescription = (execution.task_description as string) || null;
+      if (!taskTitle && !taskDescription) {
+        return jsonResponse({
+          error: "Cannot retry: no task input recorded for this execution",
+        }, 409);
+      }
+
+      const agentId = execution.agent_id as number | null;
+      if (!agentId) {
+        return jsonResponse({
+          error: "Cannot retry: no agent associated with this execution",
+        }, 409);
+      }
+
+      // Look up the owning user (for admin retries, the execution owner may differ from admin)
+      const execUserId = execution.user_id as number;
+      const execUser = await getUserV2(execUserId);
+      if (!execUser) {
+        return jsonResponse({ error: "Execution owner not found" }, 404);
+      }
+
+      const agent = await getAgentById(agentId);
+      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+
+      console.log(
+        `🔄 ${sessionUser.email} retrying execution #${executionId} for agent ${agent.agent_name}`,
+      );
+
+      // Pre-create execution record so we can return the ID immediately
+      const retryTask = {
+        title: taskTitle || "(retry)",
+        description: taskDescription || "",
+      };
+      const retryTrigger = { type: "email" as const };
+      const newExecutionId = await preCreateExecution(
+        execUser,
+        agent,
+        retryTask,
+        retryTrigger,
+      );
+
+      // Fire and forget — run in background so the API responds immediately
+      (async () => {
+        try {
+          const result = await executeSandboxTask(
+            execUser,
+            agent,
+            retryTask,
+            retryTrigger,
+            0,
+            newExecutionId,
+          );
+
+          // Send result email to execution owner
+          if (result.response) {
+            const fromAddr = `${agent.agent_name} <${agent.agent_address}>`;
+            const htmlBody = await marked.parse(result.response);
+            const htmlWrapped = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 680px; margin: 0 auto; padding: 16px;">
 <style>
@@ -472,83 +573,103 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 </style>
 ${htmlBody}
 </body></html>`;
-          await sendEmail({
-            from: fromAddr,
-            to: execUser.email,
-            subject: `Re: ${taskTitle || "(retry)"}`,
-            text: result.response,
-            html: htmlWrapped,
-            replyTo: agent.agent_address,
-          });
+            await sendEmail({
+              from: fromAddr,
+              to: execUser.email,
+              subject: `Re: ${taskTitle || "(retry)"}`,
+              text: result.response,
+              html: htmlWrapped,
+              replyTo: agent.agent_address,
+            });
+          }
+          console.log(
+            `✅ Retry of execution #${executionId} completed: success=${result.success}`,
+          );
+        } catch (err) {
+          console.error(`❌ Retry of execution #${executionId} failed:`, err);
         }
-        console.log(`✅ Retry of execution #${executionId} completed: success=${result.success}`);
-      } catch (err) {
-        console.error(`❌ Retry of execution #${executionId} failed:`, err);
+      })();
+
+      return jsonResponse({
+        ok: true,
+        message: "Retry started",
+        executionId: newExecutionId,
+      });
+    }
+
+    // ============ AGENT MANAGEMENT API ============
+
+    const agentApiMatch = url.pathname.match(/^\/api\/agents\/(\d+)$/);
+
+    if (agentApiMatch && req.method === "PATCH") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const agentId = parseInt(agentApiMatch[1], 10);
+      let body: { name?: string };
+      try {
+        body = await req.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON" }, 400);
       }
-    })();
 
-    return jsonResponse({ ok: true, message: "Retry started", executionId: newExecutionId });
-  }
+      if (typeof body.name !== "string") {
+        return jsonResponse({ error: "Name must be a string" }, 400);
+      }
+      const newName = body.name.trim();
+      if (!newName || newName.length === 0) {
+        return jsonResponse({ error: "Name cannot be empty" }, 400);
+      }
+      if (newName.length > 50) {
+        return jsonResponse(
+          { error: "Name too long (max 50 characters)" },
+          400,
+        );
+      }
 
-  // ============ AGENT MANAGEMENT API ============
+      const updated = await updateAgentName(agentId, user.id, newName);
+      if (!updated) return jsonResponse({ error: "Agent not found" }, 404);
 
-  const agentApiMatch = url.pathname.match(/^\/api\/agents\/(\d+)$/);
-
-  if (agentApiMatch && req.method === "PATCH") {
-    const user = await getSessionUser(req);
-    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-    const agentId = parseInt(agentApiMatch[1], 10);
-    let body: { name?: string };
-    try {
-      body = await req.json();
-    } catch {
-      return jsonResponse({ error: "Invalid JSON" }, 400);
+      console.log(
+        `✏️ User ${user.email} renamed agent ${agentId} to "${newName}"`,
+      );
+      return jsonResponse({ ok: true, name: newName });
     }
 
-    if (typeof body.name !== "string") {
-      return jsonResponse({ error: "Name must be a string" }, 400);
-    }
-    const newName = body.name.trim();
-    if (!newName || newName.length === 0) {
-      return jsonResponse({ error: "Name cannot be empty" }, 400);
-    }
-    if (newName.length > 50) {
-      return jsonResponse({ error: "Name too long (max 50 characters)" }, 400);
-    }
+    if (agentApiMatch && req.method === "DELETE") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
 
-    const updated = await updateAgentName(agentId, user.id, newName);
-    if (!updated) return jsonResponse({ error: "Agent not found" }, 404);
+      const agentId = parseInt(agentApiMatch[1], 10);
+      const result = await deleteAgent(agentId, user.id);
 
-    console.log(`✏️ User ${user.email} renamed agent ${agentId} to "${newName}"`);
-    return jsonResponse({ ok: true, name: newName });
-  }
+      if (!result.deleted) {
+        const status = result.error === "Cannot delete the default agent"
+          ? 400
+          : 404;
+        return jsonResponse({ error: result.error }, status);
+      }
 
-  if (agentApiMatch && req.method === "DELETE") {
-    const user = await getSessionUser(req);
-    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-    const agentId = parseInt(agentApiMatch[1], 10);
-    const result = await deleteAgent(agentId, user.id);
-
-    if (!result.deleted) {
-      const status = result.error === "Cannot delete the default agent" ? 400 : 404;
-      return jsonResponse({ error: result.error }, status);
+      return jsonResponse({ ok: true });
     }
 
-    return jsonResponse({ ok: true });
-  }
+    // ============ ADMIN ROUTES ============
 
-  // ============ ADMIN ROUTES ============
+    if (url.pathname === "/admin") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
-  if (url.pathname === "/admin") {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
-
-    return streamingHtmlResponse("Admin", user, async () => {
-      const [allUsers, totalUsersResult, execStatsResult, costPerUser, pendingVerifResult, pendingTasksResult, recentExecutions] =
-        await Promise.all([
+      return streamingHtmlResponse("Admin", user, async () => {
+        const [
+          allUsers,
+          totalUsersResult,
+          execStatsResult,
+          costPerUser,
+          pendingVerifResult,
+          pendingTasksResult,
+          recentExecutions,
+        ] = await Promise.all([
           sql`SELECT * FROM users ORDER BY created_at DESC`,
           sql`SELECT COUNT(*) as count FROM users`,
           sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions`,
@@ -563,201 +684,308 @@ ${htmlBody}
               ORDER BY se.created_at DESC LIMIT 100`,
         ]);
 
-      return adminDashboardContent({
-        currentUser: user,
-        allUsers: allUsers as unknown as Record<string, unknown>[],
-        recentExecutions: recentExecutions as unknown as Record<string, unknown>[],
-        totalUsers: Number(totalUsersResult[0].count),
-        totalExecutions: Number(execStatsResult[0].count),
-        totalCost: Number(execStatsResult[0].total),
-        costPerUser: costPerUser as unknown as Record<string, unknown>[],
-        pendingVerifications: Number(pendingVerifResult[0].count),
-        pendingTasks: Number(pendingTasksResult[0].count),
+        return adminDashboardContent({
+          currentUser: user,
+          allUsers: allUsers as unknown as Record<string, unknown>[],
+          recentExecutions: recentExecutions as unknown as Record<
+            string,
+            unknown
+          >[],
+          totalUsers: Number(totalUsersResult[0].count),
+          totalExecutions: Number(execStatsResult[0].count),
+          totalCost: Number(execStatsResult[0].total),
+          costPerUser: costPerUser as unknown as Record<string, unknown>[],
+          pendingVerifications: Number(pendingVerifResult[0].count),
+          pendingTasks: Number(pendingTasksResult[0].count),
+        });
       });
-    });
-  }
-
-  // ============ ADMIN: UPDATE USER MAX AGENTS ============
-
-  if (url.pathname === "/admin/update-max-agents" && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
-
-    const formData = await req.formData();
-    const targetUserId = parseInt(formData.get("user_id") as string, 10);
-    const maxAgentsRaw = (formData.get("max_agents") as string || "").trim();
-    const targetEmail = formData.get("user_email") as string || "";
-
-    if (isNaN(targetUserId)) {
-      return htmlResponse("<h1>400 Bad Request</h1>", 400);
     }
 
-    // Empty string = reset to system default (NULL)
-    const maxAgents = maxAgentsRaw === "" ? null : parseInt(maxAgentsRaw, 10);
-    if (maxAgents !== null && (isNaN(maxAgents) || maxAgents < 1 || maxAgents > 100)) {
-      return htmlResponse("<h1>400 — max_agents must be between 1 and 100 (or blank for default)</h1>", 400);
-    }
+    // ============ ADMIN: UPDATE USER MAX AGENTS ============
 
-    await updateUserMaxAgents(targetUserId, maxAgents);
-    console.log(`🔧 Admin ${user.email} set max_agents=${maxAgents ?? "default"} for user ${targetUserId}`);
+    if (url.pathname === "/admin/update-max-agents" && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
-    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
-  }
+      const formData = await req.formData();
+      const targetUserId = parseInt(formData.get("user_id") as string, 10);
+      const maxAgentsRaw = (formData.get("max_agents") as string || "").trim();
+      const targetEmail = formData.get("user_email") as string || "";
 
-  // ============ ADMIN: Update user rate limit ============
+      if (isNaN(targetUserId)) {
+        return htmlResponse("<h1>400 Bad Request</h1>", 400);
+      }
 
-  if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/rate-limit") && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+      // Empty string = reset to system default (NULL)
+      const maxAgents = maxAgentsRaw === "" ? null : parseInt(maxAgentsRaw, 10);
+      if (
+        maxAgents !== null &&
+        (isNaN(maxAgents) || maxAgents < 1 || maxAgents > 100)
+      ) {
+        return htmlResponse(
+          "<h1>400 — max_agents must be between 1 and 100 (or blank for default)</h1>",
+          400,
+        );
+      }
 
-    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", "").replace("/rate-limit", ""));
-    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
-    if (targetUserResult.length === 0) return htmlResponse("<h1>User not found</h1>", 404);
+      await updateUserMaxAgents(targetUserId, maxAgents);
+      console.log(
+        `🔧 Admin ${user.email} set max_agents=${
+          maxAgents ?? "default"
+        } for user ${targetUserId}`,
+      );
 
-    const targetUserId = targetUserResult[0].id as number;
-    const formData = await req.formData();
-    const rawValue = (formData.get("rate_limit_per_hour") as string || "").trim();
-    const rateLimitPerHour = rawValue === "" ? null : parseInt(rawValue, 10);
-
-    if (rateLimitPerHour !== null && (isNaN(rateLimitPerHour) || rateLimitPerHour < 0 || rateLimitPerHour > 10000)) {
       return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
     }
 
-    await updateUserRateLimit(targetUserId, rateLimitPerHour);
-    console.log(`⚙️ Admin ${user.email} set rate limit for ${targetEmail} to ${rateLimitPerHour ?? "default"}/hour`);
+    // ============ ADMIN: Update user rate limit ============
 
-    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
-  }
+    if (
+      url.pathname.startsWith("/admin/user/") &&
+      url.pathname.endsWith("/rate-limit") && req.method === "POST"
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
-  // ============ ADMIN: Update user daily spend limit ============
+      const targetEmail = decodeURIComponent(
+        url.pathname.replace("/admin/user/", "").replace("/rate-limit", ""),
+      );
+      const targetUserResult =
+        await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+      if (targetUserResult.length === 0) {
+        return htmlResponse("<h1>User not found</h1>", 404);
+      }
 
-  if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/daily-spend-limit") && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+      const targetUserId = targetUserResult[0].id as number;
+      const formData = await req.formData();
+      const rawValue = (formData.get("rate_limit_per_hour") as string || "")
+        .trim();
+      const rateLimitPerHour = rawValue === "" ? null : parseInt(rawValue, 10);
 
-    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", "").replace("/daily-spend-limit", ""));
-    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
-    if (targetUserResult.length === 0) return htmlResponse("<h1>User not found</h1>", 404);
+      if (
+        rateLimitPerHour !== null &&
+        (isNaN(rateLimitPerHour) || rateLimitPerHour < 0 ||
+          rateLimitPerHour > 10000)
+      ) {
+        return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+      }
 
-    const targetUserId = targetUserResult[0].id as number;
-    const formData = await req.formData();
-    const rawValue = (formData.get("daily_spend_limit_usd") as string || "").trim();
-    const dailySpendLimit = rawValue === "" ? null : parseFloat(rawValue);
+      await updateUserRateLimit(targetUserId, rateLimitPerHour);
+      console.log(
+        `⚙️ Admin ${user.email} set rate limit for ${targetEmail} to ${
+          rateLimitPerHour ?? "default"
+        }/hour`,
+      );
 
-    if (dailySpendLimit !== null && (isNaN(dailySpendLimit) || dailySpendLimit < 0 || dailySpendLimit > 10000)) {
       return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
     }
 
-    await updateUserDailySpendLimit(targetUserId, dailySpendLimit);
-    console.log(`💰 Admin ${user.email} set daily spend limit for ${targetEmail} to $${dailySpendLimit ?? "no limit"}/24h`);
+    // ============ ADMIN: Update user daily spend limit ============
 
-    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
-  }
+    if (
+      url.pathname.startsWith("/admin/user/") &&
+      url.pathname.endsWith("/daily-spend-limit") && req.method === "POST"
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
-  // ============ ADMIN: Update user execution timeout ============
+      const targetEmail = decodeURIComponent(
+        url.pathname.replace("/admin/user/", "").replace(
+          "/daily-spend-limit",
+          "",
+        ),
+      );
+      const targetUserResult =
+        await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+      if (targetUserResult.length === 0) {
+        return htmlResponse("<h1>User not found</h1>", 404);
+      }
 
-  if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/execution-timeout") && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+      const targetUserId = targetUserResult[0].id as number;
+      const formData = await req.formData();
+      const rawValue = (formData.get("daily_spend_limit_usd") as string || "")
+        .trim();
+      const dailySpendLimit = rawValue === "" ? null : parseFloat(rawValue);
 
-    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", "").replace("/execution-timeout", ""));
-    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
-    if (targetUserResult.length === 0) return htmlResponse("<h1>User not found</h1>", 404);
+      if (
+        dailySpendLimit !== null &&
+        (isNaN(dailySpendLimit) || dailySpendLimit < 0 ||
+          dailySpendLimit > 10000)
+      ) {
+        return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+      }
 
-    const targetUserId = targetUserResult[0].id as number;
-    const formData = await req.formData();
-    const rawValue = (formData.get("execution_timeout_seconds") as string || "").trim();
-    const timeoutSeconds = rawValue === "" ? null : parseInt(rawValue, 10);
+      await updateUserDailySpendLimit(targetUserId, dailySpendLimit);
+      console.log(
+        `💰 Admin ${user.email} set daily spend limit for ${targetEmail} to $${
+          dailySpendLimit ?? "no limit"
+        }/24h`,
+      );
 
-    if (timeoutSeconds !== null && (isNaN(timeoutSeconds) || timeoutSeconds < 60 || timeoutSeconds > 1800)) {
       return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
     }
 
-    await updateUserExecutionTimeout(targetUserId, timeoutSeconds);
-    console.log(`⏱️ Admin ${user.email} set execution timeout for ${targetEmail} to ${timeoutSeconds ?? "default"}s`);
+    // ============ ADMIN: Update user execution timeout ============
 
-    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
-  }
+    if (
+      url.pathname.startsWith("/admin/user/") &&
+      url.pathname.endsWith("/execution-timeout") && req.method === "POST"
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
-  // ============ ADMIN: Update user max turns per execution ============
+      const targetEmail = decodeURIComponent(
+        url.pathname.replace("/admin/user/", "").replace(
+          "/execution-timeout",
+          "",
+        ),
+      );
+      const targetUserResult =
+        await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+      if (targetUserResult.length === 0) {
+        return htmlResponse("<h1>User not found</h1>", 404);
+      }
 
-  if (url.pathname.startsWith("/admin/user/") && url.pathname.endsWith("/max-turns") && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+      const targetUserId = targetUserResult[0].id as number;
+      const formData = await req.formData();
+      const rawValue =
+        (formData.get("execution_timeout_seconds") as string || "").trim();
+      const timeoutSeconds = rawValue === "" ? null : parseInt(rawValue, 10);
 
-    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", "").replace("/max-turns", ""));
-    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
-    if (targetUserResult.length === 0) return htmlResponse("<h1>User not found</h1>", 404);
+      if (
+        timeoutSeconds !== null &&
+        (isNaN(timeoutSeconds) || timeoutSeconds < 60 || timeoutSeconds > 1800)
+      ) {
+        return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+      }
 
-    const targetUserId = targetUserResult[0].id as number;
-    const formData = await req.formData();
-    const rawValue = (formData.get("max_turns_per_execution") as string || "").trim();
-    const maxTurns = rawValue === "" ? null : parseInt(rawValue, 10);
+      await updateUserExecutionTimeout(targetUserId, timeoutSeconds);
+      console.log(
+        `⏱️ Admin ${user.email} set execution timeout for ${targetEmail} to ${
+          timeoutSeconds ?? "default"
+        }s`,
+      );
 
-    if (maxTurns !== null && (isNaN(maxTurns) || maxTurns < 5 || maxTurns > 500)) {
       return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
     }
 
-    await updateUserMaxTurns(targetUserId, maxTurns);
-    console.log(`🔄 Admin ${user.email} set max turns for ${targetEmail} to ${maxTurns ?? "default"}`);
+    // ============ ADMIN: Update user max turns per execution ============
 
-    return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
-  }
+    if (
+      url.pathname.startsWith("/admin/user/") &&
+      url.pathname.endsWith("/max-turns") && req.method === "POST"
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
-  // ============ ADMIN: Backfill proactive suggestions for all verified users ============
+      const targetEmail = decodeURIComponent(
+        url.pathname.replace("/admin/user/", "").replace("/max-turns", ""),
+      );
+      const targetUserResult =
+        await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+      if (targetUserResult.length === 0) {
+        return htmlResponse("<h1>User not found</h1>", 404);
+      }
 
-  if (url.pathname === "/admin/backfill-proactive" && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+      const targetUserId = targetUserResult[0].id as number;
+      const formData = await req.formData();
+      const rawValue = (formData.get("max_turns_per_execution") as string || "")
+        .trim();
+      const maxTurns = rawValue === "" ? null : parseInt(rawValue, 10);
 
-    const rows = await sql`
+      if (
+        maxTurns !== null && (isNaN(maxTurns) || maxTurns < 5 || maxTurns > 500)
+      ) {
+        return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+      }
+
+      await updateUserMaxTurns(targetUserId, maxTurns);
+      console.log(
+        `🔄 Admin ${user.email} set max turns for ${targetEmail} to ${
+          maxTurns ?? "default"
+        }`,
+      );
+
+      return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+    }
+
+    // ============ ADMIN: Backfill proactive suggestions for all verified users ============
+
+    if (url.pathname === "/admin/backfill-proactive" && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+      const rows = await sql`
       SELECT id AS user_id FROM users WHERE status = 'verified'
     `;
 
-    let seeded = 0;
-    for (const row of rows) {
-      try {
-        const { agent } = await getOrCreateAgent(row.user_id as number, "agent@emaila.gent");
-        const created = await seedProactiveSuggestionsTask(
-          row.user_id as number,
-          agent.id,
-        );
-        if (created) seeded++;
-      } catch (err) {
-        console.error(`Failed to seed proactive task for user ${row.user_id}:`, err);
+      let seeded = 0;
+      for (const row of rows) {
+        try {
+          const { agent } = await getOrCreateAgent(
+            row.user_id as number,
+            "agent@emaila.gent",
+          );
+          const created = await seedProactiveSuggestionsTask(
+            row.user_id as number,
+            agent.id,
+          );
+          if (created) seeded++;
+        } catch (err) {
+          console.error(
+            `Failed to seed proactive task for user ${row.user_id}:`,
+            err,
+          );
+        }
       }
+
+      console.log(
+        `🌅 Admin ${user.email} backfilled proactive suggestions: ${seeded} new task(s) for ${rows.length} verified user(s)`,
+      );
+      return jsonResponse({
+        ok: true,
+        verified_users: rows.length,
+        tasks_seeded: seeded,
+      });
     }
 
-    console.log(`🌅 Admin ${user.email} backfilled proactive suggestions: ${seeded} new task(s) for ${rows.length} verified user(s)`);
-    return jsonResponse({ ok: true, verified_users: rows.length, tasks_seeded: seeded });
-  }
+    // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
 
-  // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
+    if (url.pathname.startsWith("/admin/user/")) {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
 
-  if (url.pathname.startsWith("/admin/user/")) {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+      const targetEmail = decodeURIComponent(
+        url.pathname.replace("/admin/user/", ""),
+      );
 
-    const targetEmail = decodeURIComponent(url.pathname.replace("/admin/user/", ""));
+      const targetUserResult =
+        await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+      if (targetUserResult.length === 0) {
+        return htmlResponse("<h1>User not found</h1>", 404);
+      }
 
-    const targetUserResult = await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
-    if (targetUserResult.length === 0) {
-      return htmlResponse("<h1>User not found</h1>", 404);
-    }
+      const targetUser = targetUserResult[0] as unknown as Record<
+        string,
+        unknown
+      >;
+      const targetUserId = targetUser.id as number;
 
-    const targetUser = targetUserResult[0] as unknown as Record<string, unknown>;
-    const targetUserId = targetUser.id as number;
-
-    return streamingHtmlResponse(`User: ${targetEmail}`, user, async () => {
-      const [executions, scheduledTasks, statsResult, pendingEmailResult, agents] =
-        await Promise.all([
+      return streamingHtmlResponse(`User: ${targetEmail}`, user, async () => {
+        const [
+          executions,
+          scheduledTasks,
+          statsResult,
+          pendingEmailResult,
+          agents,
+        ] = await Promise.all([
           sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
               LEFT JOIN agents a ON se.agent_id = a.id
               WHERE se.user_id = ${targetUserId} ORDER BY se.created_at DESC LIMIT 50`,
@@ -770,299 +998,363 @@ ${htmlBody}
           getUserAgents(targetUserId),
         ]);
 
-      return adminUserDetailContent({
-        currentUser: user,
-        targetUser,
-        agents,
-        executions: executions as unknown as Record<string, unknown>[],
-        scheduledTasks: scheduledTasks as unknown as Record<string, unknown>[],
-        totalExecutions: Number(statsResult[0].count),
-        totalCost: Number(statsResult[0].total),
-        pendingEmails: Number(pendingEmailResult[0].count),
+        return adminUserDetailContent({
+          currentUser: user,
+          targetUser,
+          agents,
+          executions: executions as unknown as Record<string, unknown>[],
+          scheduledTasks: scheduledTasks as unknown as Record<
+            string,
+            unknown
+          >[],
+          totalExecutions: Number(statsResult[0].count),
+          totalCost: Number(statsResult[0].total),
+          pendingEmails: Number(pendingEmailResult[0].count),
+        });
       });
-    });
-  }
-
-  // ============ EXECUTION DETAIL (user) ============
-
-  if (url.pathname.match(/^\/execution\/\d+$/)) {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-
-    const executionId = parseInt(url.pathname.split("/")[2], 10);
-    const execution = await getSandboxExecution(executionId, user.id);
-    if (!execution) return htmlResponse("<h1>404 — Execution not found</h1>", 404);
-
-    const isLive = execution.status === "started" || execution.status === "running";
-    return htmlResponse(executionDetailPage({ execution, isLive, isAdmin: false, backUrl: "/dashboard" }, user));
-  }
-
-  // ============ EXECUTION DETAIL (admin) ============
-
-  if (url.pathname.match(/^\/admin\/execution\/\d+$/)) {
-    const user = await getSessionUser(req);
-    if (!user) return redirect("/login");
-    if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
-
-    const executionId = parseInt(url.pathname.split("/")[3], 10);
-    const execution = await getSandboxExecutionAdmin(executionId);
-    if (!execution) return htmlResponse("<h1>404 — Execution not found</h1>", 404);
-
-    const isLive = execution.status === "started" || execution.status === "running";
-    return htmlResponse(executionDetailPage({ execution, isLive, isAdmin: true, backUrl: "/admin" }, user));
-  }
-
-  // ============ SSE: Execution log stream ============
-
-  if (url.pathname.match(/^\/api\/execution\/\d+\/stream$/)) {
-    const user = await getSessionUser(req);
-    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-    const executionId = parseInt(url.pathname.split("/")[3], 10);
-
-    // Check access: user owns it, or is admin
-    let execution: Record<string, unknown> | null;
-    if (user.is_admin) {
-      execution = await getSandboxExecutionAdmin(executionId);
-    } else {
-      execution = await getSandboxExecution(executionId, user.id);
     }
-    if (!execution) return jsonResponse({ error: "Not found" }, 404);
 
-    const status = execution.status as string;
+    // ============ EXECUTION DETAIL (user) ============
 
-    // Completed execution: send stored log and close
-    if (status === "success" || status === "failure" || status === "timeout") {
-      const logOutput = (execution.log_output as string) || "No log output available.";
+    if (url.pathname.match(/^\/execution\/\d+$/)) {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const executionId = parseInt(url.pathname.split("/")[2], 10);
+      const execution = await getSandboxExecution(executionId, user.id);
+      if (!execution) {
+        return htmlResponse("<h1>404 — Execution not found</h1>", 404);
+      }
+
+      const isLive = execution.status === "queued" ||
+        execution.status === "started" || execution.status === "running";
+      return htmlResponse(
+        executionDetailPage({
+          execution,
+          isLive,
+          isAdmin: false,
+          backUrl: "/dashboard",
+        }, user),
+      );
+    }
+
+    // ============ EXECUTION DETAIL (admin) ============
+
+    if (url.pathname.match(/^\/admin\/execution\/\d+$/)) {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+      const executionId = parseInt(url.pathname.split("/")[3], 10);
+      const execution = await getSandboxExecutionAdmin(executionId);
+      if (!execution) {
+        return htmlResponse("<h1>404 — Execution not found</h1>", 404);
+      }
+
+      const isLive = execution.status === "queued" ||
+        execution.status === "started" || execution.status === "running";
+      return htmlResponse(
+        executionDetailPage({
+          execution,
+          isLive,
+          isAdmin: true,
+          backUrl: "/admin",
+        }, user),
+      );
+    }
+
+    // ============ SSE: Execution log stream ============
+
+    if (url.pathname.match(/^\/api\/execution\/\d+\/stream$/)) {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const executionId = parseInt(url.pathname.split("/")[3], 10);
+
+      // Check access: user owns it, or is admin
+      let execution: Record<string, unknown> | null;
+      if (user.is_admin) {
+        execution = await getSandboxExecutionAdmin(executionId);
+      } else {
+        execution = await getSandboxExecution(executionId, user.id);
+      }
+      if (!execution) return jsonResponse({ error: "Not found" }, 404);
+
+      const status = execution.status as string;
+
+      // Completed execution: send stored log and close
+      if (
+        status === "success" || status === "failure" || status === "timeout"
+      ) {
+        const logOutput = (execution.log_output as string) ||
+          "No log output available.";
+        const body = new ReadableStream({
+          start(controller) {
+            const data = JSON.stringify({
+              text: logOutput,
+              done: true,
+              status,
+            });
+            controller.enqueue(
+              new TextEncoder().encode(`event: log\ndata: ${data}\n\n`),
+            );
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          headers: {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+          },
+        });
+      }
+
+      // Running execution: stream live logs
+      // Fast path: if execution is in this isolate's memory, read from sandbox filesystem
+      // Fallback: poll the database for log_output updates (cross-isolate support)
+      // Support client-provided offset for reconnection (avoids duplicate log content)
+      const offsetParam = url.searchParams.get("offset");
+      let bytesSent = offsetParam ? parseInt(offsetParam, 10) || 0 : 0;
+      let pollCount = 0;
+      const POLL_INTERVAL = 2000;
+
+      // Dynamic max polls: cover the user's execution timeout + 20% buffer
+      const execUserId = execution.user_id as number;
+      const execOwner = await getUserV2(execUserId);
+      const userTimeoutSec = execOwner?.execution_timeout_seconds ?? 1200;
+      const MAX_POLLS = Math.ceil(
+        (userTimeoutSec * 1.2) / (POLL_INTERVAL / 1000),
+      );
+
+      let intervalHandle: ReturnType<typeof setInterval>;
       const body = new ReadableStream({
         start(controller) {
-          const data = JSON.stringify({ text: logOutput, done: true, status });
-          controller.enqueue(new TextEncoder().encode(`event: log\ndata: ${data}\n\n`));
-          controller.close();
-        },
-      });
-      return new Response(body, {
-        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" },
-      });
-    }
+          const encoder = new TextEncoder();
+          const send = (text: string, done: boolean, status?: string) => {
+            const data = JSON.stringify({
+              text,
+              done,
+              status: status ?? undefined,
+            });
+            controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
+          };
 
-    // Running execution: stream live logs
-    // Fast path: if execution is in this isolate's memory, read from sandbox filesystem
-    // Fallback: poll the database for log_output updates (cross-isolate support)
-    // Support client-provided offset for reconnection (avoids duplicate log content)
-    const offsetParam = url.searchParams.get("offset");
-    let bytesSent = offsetParam ? parseInt(offsetParam, 10) || 0 : 0;
-    let pollCount = 0;
-    const POLL_INTERVAL = 2000;
+          // Send a keepalive comment immediately so the connection is established
+          controller.enqueue(encoder.encode(`:ok\n\n`));
 
-    // Dynamic max polls: cover the user's execution timeout + 20% buffer
-    const execUserId = execution.user_id as number;
-    const execOwner = await getUserV2(execUserId);
-    const userTimeoutSec = execOwner?.execution_timeout_seconds ?? 1200;
-    const MAX_POLLS = Math.ceil((userTimeoutSec * 1.2) / (POLL_INTERVAL / 1000));
+          intervalHandle = setInterval(async () => {
+            pollCount++;
+            try {
+              // Try in-memory fast path first (same isolate)
+              const stillInMemory = isExecutionRunning(executionId);
 
-    let intervalHandle: ReturnType<typeof setInterval>;
-    const body = new ReadableStream({
-      start(controller) {
-        const encoder = new TextEncoder();
-        const send = (text: string, done: boolean, status?: string) => {
-          const data = JSON.stringify({ text, done, status: status ?? undefined });
-          controller.enqueue(encoder.encode(`event: log\ndata: ${data}\n\n`));
-        };
-
-        // Send a keepalive comment immediately so the connection is established
-        controller.enqueue(encoder.encode(`:ok\n\n`));
-
-        intervalHandle = setInterval(async () => {
-          pollCount++;
-          try {
-            // Try in-memory fast path first (same isolate)
-            const stillInMemory = isExecutionRunning(executionId);
-
-            if (stillInMemory) {
-              // Fast path: read directly from sandbox filesystem
-              const log = await readRunningExecutionLog(executionId);
-              if (log && log.length > bytesSent) {
-                send(log.slice(bytesSent), false);
-                bytesSent = log.length;
+              if (stillInMemory) {
+                // Fast path: read directly from sandbox filesystem
+                const log = await readRunningExecutionLog(executionId);
+                if (log && log.length > bytesSent) {
+                  send(log.slice(bytesSent), false);
+                  bytesSent = log.length;
+                }
+                // Send keepalive on in-memory path too (proxies don't care which path we're on)
+                if (pollCount % 10 === 0) {
+                  controller.enqueue(encoder.encode(`:keepalive\n\n`));
+                }
+                return;
               }
-              // Send keepalive on in-memory path too (proxies don't care which path we're on)
+
+              // DB fallback: poll database for log_output updates (cross-isolate)
+              const current = user.is_admin
+                ? await getSandboxExecutionAdmin(executionId)
+                : await getSandboxExecution(executionId, user.id);
+              if (!current) {
+                clearInterval(intervalHandle);
+                send("", true, "unknown");
+                controller.close();
+                return;
+              }
+              const currentStatus = current.status as string;
+              const currentLog = (current.log_output as string) || "";
+
+              // Send any new log content
+              if (currentLog.length > bytesSent) {
+                send(currentLog.slice(bytesSent), false);
+                bytesSent = currentLog.length;
+              }
+
+              // Check if execution reached a terminal state
+              if (
+                currentStatus === "success" || currentStatus === "failure" ||
+                currentStatus === "timeout"
+              ) {
+                clearInterval(intervalHandle);
+                send("", true, currentStatus);
+                controller.close();
+                return;
+              }
+
+              // Still running — send a keepalive comment every 10 polls (~20s) to prevent proxy timeouts
               if (pollCount % 10 === 0) {
                 controller.enqueue(encoder.encode(`:keepalive\n\n`));
               }
-              return;
-            }
 
-            // DB fallback: poll database for log_output updates (cross-isolate)
-            const current = user.is_admin
-              ? await getSandboxExecutionAdmin(executionId)
-              : await getSandboxExecution(executionId, user.id);
-            if (!current) {
-              clearInterval(intervalHandle);
-              send("", true, "unknown");
-              controller.close();
-              return;
-            }
-            const currentStatus = current.status as string;
-            const currentLog = (current.log_output as string) || "";
-
-            // Send any new log content
-            if (currentLog.length > bytesSent) {
-              send(currentLog.slice(bytesSent), false);
-              bytesSent = currentLog.length;
-            }
-
-            // Check if execution reached a terminal state
-            if (currentStatus === "success" || currentStatus === "failure" || currentStatus === "timeout") {
-              clearInterval(intervalHandle);
-              send("", true, currentStatus);
-              controller.close();
-              return;
-            }
-
-            // Still running — send a keepalive comment every 10 polls (~20s) to prevent proxy timeouts
-            if (pollCount % 10 === 0) {
-              controller.enqueue(encoder.encode(`:keepalive\n\n`));
-            }
-
-            // Give up if we've exceeded max polls
-            if (pollCount >= MAX_POLLS) {
-              clearInterval(intervalHandle);
-              // One final DB check for terminal state
-              const final = user.is_admin
-                ? await getSandboxExecutionAdmin(executionId)
-                : await getSandboxExecution(executionId, user.id);
-              const finalLog = (final?.log_output as string) || "";
-              const rawStatus = (final?.status as string) || "timeout";
-              // Map non-terminal statuses to "timeout" — if we hit MAX_POLLS the execution
-              // is either stuck or still running beyond our streaming budget
-              const finalStatus = (rawStatus === "success" || rawStatus === "failure" || rawStatus === "timeout")
-                ? rawStatus : "timeout";
-              if (finalLog.length > bytesSent) {
-                send(finalLog.slice(bytesSent), false);
+              // Give up if we've exceeded max polls
+              if (pollCount >= MAX_POLLS) {
+                clearInterval(intervalHandle);
+                // One final DB check for terminal state
+                const final = user.is_admin
+                  ? await getSandboxExecutionAdmin(executionId)
+                  : await getSandboxExecution(executionId, user.id);
+                const finalLog = (final?.log_output as string) || "";
+                const rawStatus = (final?.status as string) || "timeout";
+                // Map non-terminal statuses to "timeout" — if we hit MAX_POLLS the execution
+                // is either stuck or still running beyond our streaming budget
+                const finalStatus =
+                  (rawStatus === "success" || rawStatus === "failure" ||
+                      rawStatus === "timeout")
+                    ? rawStatus
+                    : "timeout";
+                if (finalLog.length > bytesSent) {
+                  send(finalLog.slice(bytesSent), false);
+                }
+                send("", true, finalStatus);
+                controller.close();
+                return;
               }
-              send("", true, finalStatus);
-              controller.close();
-              return;
+            } catch {
+              clearInterval(intervalHandle);
+              try {
+                send("", true, "error");
+                controller.close();
+              } catch { /* stream already closed */ }
             }
-          } catch {
-            clearInterval(intervalHandle);
-            try {
-              send("", true, "error");
-              controller.close();
-            } catch { /* stream already closed */ }
-          }
-        }, POLL_INTERVAL);
-      },
-      cancel() {
-        clearInterval(intervalHandle);
-      },
-    });
-
-    return new Response(body, {
-      headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" },
-    });
-  }
-
-  // ============ SSH API ============
-
-  const sshPathMatch = url.pathname.match(/^\/api\/ssh\/(\d+)$/) ;
-  if (sshPathMatch && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-    const agentId = parseInt(sshPathMatch[1], 10);
-
-    const agent = await getAgentById(agentId);
-    if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
-    if (agent.user_id !== user.id) return jsonResponse({ error: "Forbidden" }, 403);
-
-    try {
-      const sshInfo = await exposeSandboxSsh(user, agent);
-      return jsonResponse(sshInfo);
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      console.error(`❌ SSH expose error for agent ${agentId}:`, errMsg);
-      return jsonResponse({ error: "Failed to expose SSH", code: "SSH_EXPOSE_FAILED" }, 500);
-    }
-  }
-
-  // ============ VOLUME DOWNLOAD API ============
-
-  const downloadPathMatch = url.pathname.match(/^\/api\/download\/(\d+)$/);
-  if (downloadPathMatch && req.method === "POST") {
-    const user = await getSessionUser(req);
-    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-    const agentId = parseInt(downloadPathMatch[1], 10);
-
-    const agent = await getAgentById(agentId);
-    if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
-    if (agent.user_id !== user.id) return jsonResponse({ error: "Forbidden" }, 403);
-
-    try {
-      const result = await downloadAgentVolume(user, agent);
-      return new Response(result.data, {
-        headers: {
-          "Content-Type": "application/gzip",
-          "Content-Disposition": `attachment; filename="${result.filename}"`,
-          "Content-Length": String(result.data.byteLength),
-          "Cache-Control": "no-store",
+          }, POLL_INTERVAL);
+        },
+        cancel() {
+          clearInterval(intervalHandle);
         },
       });
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      console.error(`❌ Volume download error for agent ${agentId}:`, errMsg);
-      if (errMsg.includes("100MB limit")) {
-        return jsonResponse({ error: errMsg }, 413);
+
+      return new Response(body, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          "Connection": "keep-alive",
+        },
+      });
+    }
+
+    // ============ SSH API ============
+
+    const sshPathMatch = url.pathname.match(/^\/api\/ssh\/(\d+)$/);
+    if (sshPathMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const agentId = parseInt(sshPathMatch[1], 10);
+
+      const agent = await getAgentById(agentId);
+      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+      if (agent.user_id !== user.id) {
+        return jsonResponse({ error: "Forbidden" }, 403);
       }
-      return jsonResponse({ error: "Failed to create volume archive", code: "DOWNLOAD_FAILED" }, 500);
-    }
-  }
 
-  // ============ JSON API ============
-
-  if (url.pathname === "/api/stats") {
-    const user = await getSessionUser(req);
-    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-    if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
-
-    const [users, scheduledTasks, executions] = await Promise.all([
-      sql`SELECT COUNT(*) as count FROM users`,
-      sql`SELECT status, COUNT(*) as count FROM scheduled_tasks GROUP BY status ORDER BY count DESC`,
-      sql`SELECT COUNT(*) as count FROM sandbox_executions`,
-    ]);
-
-    const tasksByStatus: Record<string, number> = {};
-    for (const row of scheduledTasks) {
-      tasksByStatus[row.status as string] = Number(row.count);
+      try {
+        const sshInfo = await exposeSandboxSsh(user, agent);
+        return jsonResponse(sshInfo);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ SSH expose error for agent ${agentId}:`, errMsg);
+        return jsonResponse({
+          error: "Failed to expose SSH",
+          code: "SSH_EXPOSE_FAILED",
+        }, 500);
+      }
     }
 
-    return jsonResponse({
-      name: "emaila.gent",
-      version: "v2 (Deno Deploy + PostgreSQL)",
-      status: "running",
-      stats: {
-        users: Number(users[0].count),
-        total_executions: Number(executions[0].count),
-        scheduled_tasks_by_status: tasksByStatus,
-      },
-      email: AGENT_EMAIL,
-    });
-  }
+    // ============ VOLUME DOWNLOAD API ============
 
-  // 404
-  console.log(`🔍 404 — no route matched: ${method} ${path}`);
-  return htmlResponse(
-    `<div style="text-align:center; padding: 60px; font-family: sans-serif;">
+    const downloadPathMatch = url.pathname.match(/^\/api\/download\/(\d+)$/);
+    if (downloadPathMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const agentId = parseInt(downloadPathMatch[1], 10);
+
+      const agent = await getAgentById(agentId);
+      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+      if (agent.user_id !== user.id) {
+        return jsonResponse({ error: "Forbidden" }, 403);
+      }
+
+      try {
+        const result = await downloadAgentVolume(user, agent);
+        return new Response(result.data, {
+          headers: {
+            "Content-Type": "application/gzip",
+            "Content-Disposition": `attachment; filename="${result.filename}"`,
+            "Content-Length": String(result.data.byteLength),
+            "Cache-Control": "no-store",
+          },
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Volume download error for agent ${agentId}:`, errMsg);
+        if (errMsg.includes("100MB limit")) {
+          return jsonResponse({ error: errMsg }, 413);
+        }
+        return jsonResponse({
+          error: "Failed to create volume archive",
+          code: "DOWNLOAD_FAILED",
+        }, 500);
+      }
+    }
+
+    // ============ JSON API ============
+
+    if (url.pathname === "/api/stats") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const [users, scheduledTasks, executions] = await Promise.all([
+        sql`SELECT COUNT(*) as count FROM users`,
+        sql`SELECT status, COUNT(*) as count FROM scheduled_tasks GROUP BY status ORDER BY count DESC`,
+        sql`SELECT COUNT(*) as count FROM sandbox_executions`,
+      ]);
+
+      const tasksByStatus: Record<string, number> = {};
+      for (const row of scheduledTasks) {
+        tasksByStatus[row.status as string] = Number(row.count);
+      }
+
+      return jsonResponse({
+        name: "emaila.gent",
+        version: "v2 (Deno Deploy + PostgreSQL)",
+        status: "running",
+        stats: {
+          users: Number(users[0].count),
+          total_executions: Number(executions[0].count),
+          scheduled_tasks_by_status: tasksByStatus,
+        },
+        email: AGENT_EMAIL,
+      });
+    }
+
+    // 404
+    console.log(`🔍 404 — no route matched: ${method} ${path}`);
+    return htmlResponse(
+      `<div style="text-align:center; padding: 60px; font-family: sans-serif;">
       <h1>404</h1><p>Page not found.</p><a href="/">← Home</a>
     </div>`,
-    404,
-  );
-
+      404,
+    );
   } catch (err) {
     const elapsed = Date.now() - requestStart;
-    console.error(`💥 Unhandled error in ${method} ${path} (${elapsed}ms):`, err);
+    console.error(
+      `💥 Unhandled error in ${method} ${path} (${elapsed}ms):`,
+      err,
+    );
     return new Response("Internal Server Error", { status: 500 });
   } finally {
     if (path !== "/healthz") {

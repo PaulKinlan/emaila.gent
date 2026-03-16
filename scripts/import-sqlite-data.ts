@@ -47,7 +47,9 @@ function parseSqliteInsert(line: string): ParsedInsert | null {
 
   while (i < rawValues.length) {
     // Skip whitespace and commas
-    while (i < rawValues.length && (rawValues[i] === " " || rawValues[i] === ",")) i++;
+    while (
+      i < rawValues.length && (rawValues[i] === " " || rawValues[i] === ",")
+    ) i++;
     if (i >= rawValues.length) break;
 
     if (rawValues.substring(i, i + 4).toUpperCase() === "NULL") {
@@ -74,7 +76,10 @@ function parseSqliteInsert(line: string): ParsedInsert | null {
       // Handle: replace(replace('...','\r',char(13)),'\n',char(10))
       // Find the inner string
       const replStart = rawValues.indexOf("'", i);
-      if (replStart === -1) { i++; continue; }
+      if (replStart === -1) {
+        i++;
+        continue;
+      }
       let j = replStart + 1;
       let innerStr = "";
       while (j < rawValues.length) {
@@ -98,19 +103,26 @@ function parseSqliteInsert(line: string): ParsedInsert | null {
         if (rawValues[i] === "(") depth++;
         if (rawValues[i] === ")") {
           depth--;
-          if (depth <= 0) { i++; break; }
+          if (depth <= 0) {
+            i++;
+            break;
+          }
         }
         i++;
       }
     } else {
       // Number (integer or float)
       let numStr = "";
-      while (i < rawValues.length && rawValues[i] !== "," && rawValues[i] !== ")") {
+      while (
+        i < rawValues.length && rawValues[i] !== "," && rawValues[i] !== ")"
+      ) {
         numStr += rawValues[i];
         i++;
       }
       numStr = numStr.trim();
-      const num = numStr.includes(".") ? parseFloat(numStr) : parseInt(numStr, 10);
+      const num = numStr.includes(".")
+        ? parseFloat(numStr)
+        : parseInt(numStr, 10);
       values.push(isNaN(num) ? numStr : num);
     }
   }
@@ -125,24 +137,70 @@ function parseSqliteInsert(line: string): ParsedInsert | null {
 // Column names in the order they appear in the SQLite CREATE TABLE / INSERT VALUES
 const TABLE_COLUMNS: Record<string, string[]> = {
   users: [
-    "id", "email", "name", "created_at", "updated_at", "system_prompt",
-    "volume_id", "volume_region", "sandbox_snapshot", "volume_slug",
-    "sandbox_id", "status", "is_admin",
+    "id",
+    "email",
+    "name",
+    "created_at",
+    "updated_at",
+    "system_prompt",
+    "volume_id",
+    "volume_region",
+    "sandbox_snapshot",
+    "volume_slug",
+    "sandbox_id",
+    "status",
+    "is_admin",
   ],
   scheduled_tasks: [
-    "id", "user_id", "title", "description", "next_run_at",
-    "schedule_description", "is_recurring", "status", "created_at", "updated_at",
+    "id",
+    "user_id",
+    "title",
+    "description",
+    "next_run_at",
+    "schedule_description",
+    "is_recurring",
+    "status",
+    "created_at",
+    "updated_at",
   ],
   sandbox_executions: [
-    "id", "user_id", "trigger_type", "trigger_id", "status",
-    "turns", "cost_usd", "elapsed_ms", "error_message", "created_at", "completed_at",
+    "id",
+    "user_id",
+    "trigger_type",
+    "trigger_id",
+    "status",
+    "turns",
+    "cost_usd",
+    "elapsed_ms",
+    "error_message",
+    "created_at",
+    "completed_at",
   ],
   email_dedup: ["fingerprint", "created_at", "status"],
-  magic_tokens: ["id", "user_id", "token", "expires_at", "used_at", "created_at"],
+  magic_tokens: [
+    "id",
+    "user_id",
+    "token",
+    "expires_at",
+    "used_at",
+    "created_at",
+  ],
   sessions: ["id", "user_id", "token", "expires_at", "created_at"],
-  pending_emails: ["id", "user_id", "subject", "body", "attachments_json", "created_at"],
+  pending_emails: [
+    "id",
+    "user_id",
+    "subject",
+    "body",
+    "attachments_json",
+    "created_at",
+  ],
   email_verification_tokens: [
-    "id", "user_id", "token", "expires_at", "used_at", "created_at",
+    "id",
+    "user_id",
+    "token",
+    "expires_at",
+    "used_at",
+    "created_at",
   ],
 };
 
@@ -166,8 +224,13 @@ const CONFLICT_COLUMNS: Record<string, string> = {
 
 // Tables with SERIAL primary keys that need sequence resets
 const SERIAL_TABLES = [
-  "users", "scheduled_tasks", "sandbox_executions",
-  "magic_tokens", "sessions", "pending_emails", "email_verification_tokens",
+  "users",
+  "scheduled_tasks",
+  "sandbox_executions",
+  "magic_tokens",
+  "sessions",
+  "pending_emails",
+  "email_verification_tokens",
 ];
 
 // ---------------------------------------------------------------------------
@@ -254,11 +317,17 @@ async function importData(filePath: string) {
 
           // Convert SQLite INTEGER booleans to PostgreSQL BOOLEAN
           if (BOOLEAN_COLUMNS.has(col)) {
-            val = val === 1 || val === "1" ? true as unknown as number : false as unknown as number;
+            val = val === 1 || val === "1"
+              ? true as unknown as number
+              : false as unknown as number;
           }
 
           // Convert empty string to null for nullable fields
-          if (val === "" && (col === "volume_id" || col === "volume_slug" || col === "sandbox_id")) {
+          if (
+            val === "" &&
+            (col === "volume_id" || col === "volume_slug" ||
+              col === "sandbox_id")
+          ) {
             val = null;
           }
 
@@ -279,7 +348,8 @@ async function importData(filePath: string) {
             .filter((c) => c !== conflictCol)
             .map((c) => `"${c}" = EXCLUDED."${c}"`)
             .join(", ");
-          query = `INSERT INTO ${table} (${colNames}) VALUES (${placeholders}) ON CONFLICT ("${conflictCol}") DO UPDATE SET ${updateCols}`;
+          query =
+            `INSERT INTO ${table} (${colNames}) VALUES (${placeholders}) ON CONFLICT ("${conflictCol}") DO UPDATE SET ${updateCols}`;
         } else {
           query = `INSERT INTO ${table} (${colNames}) VALUES (${placeholders})`;
         }
@@ -317,7 +387,8 @@ async function importData(filePath: string) {
 // Main
 // ---------------------------------------------------------------------------
 
-const filePath = Deno.args[0] || new URL("./data.sql", import.meta.url).pathname;
+const filePath = Deno.args[0] ||
+  new URL("./data.sql", import.meta.url).pathname;
 
 try {
   await importData(filePath);

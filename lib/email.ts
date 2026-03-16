@@ -14,7 +14,9 @@
 
 const RESEND_API_URL = "https://api.resend.com";
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
-const MAX_ATTACHMENT_SIZE_MB = `${(MAX_ATTACHMENT_SIZE / 1024 / 1024).toFixed(0)}MB`;
+const MAX_ATTACHMENT_SIZE_MB = `${
+  (MAX_ATTACHMENT_SIZE / 1024 / 1024).toFixed(0)
+}MB`;
 
 export interface SendEmailOptions {
   from?: string;
@@ -34,13 +36,16 @@ export interface SendEmailOptions {
 /**
  * Send an email via the Resend API.
  */
-export async function sendEmail(opts: SendEmailOptions): Promise<{ id: string }> {
+export async function sendEmail(
+  opts: SendEmailOptions,
+): Promise<{ id: string }> {
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) {
     throw new Error("RESEND_API_KEY environment variable is not set");
   }
 
-  const fromAddress = opts.from || Deno.env.get("EMAIL_FROM") || "Email Agent <agent@emaila.gent>";
+  const fromAddress = opts.from || Deno.env.get("EMAIL_FROM") ||
+    "Email Agent <agent@emaila.gent>";
 
   const body: Record<string, unknown> = {
     from: fromAddress,
@@ -51,7 +56,9 @@ export async function sendEmail(opts: SendEmailOptions): Promise<{ id: string }>
   if (opts.text) body.text = opts.text;
   if (opts.html) body.html = opts.html;
   if (opts.replyTo) body.reply_to = opts.replyTo;
-  if (opts.headers && Object.keys(opts.headers).length > 0) body.headers = opts.headers;
+  if (opts.headers && Object.keys(opts.headers).length > 0) {
+    body.headers = opts.headers;
+  }
 
   if (opts.attachments && opts.attachments.length > 0) {
     body.attachments = opts.attachments.map((a) => ({
@@ -126,7 +133,9 @@ export interface InboundAttachment {
  *   }
  * }
  */
-export function parseInboundWebhook(payload: Record<string, unknown>): InboundEmail | null {
+export function parseInboundWebhook(
+  payload: Record<string, unknown>,
+): InboundEmail | null {
   // Handle both direct data and wrapped event
   const data = (payload.data as Record<string, unknown>) || payload;
 
@@ -138,7 +147,8 @@ export function parseInboundWebhook(payload: Record<string, unknown>): InboundEm
       const a = att as Record<string, unknown>;
       attachments.push({
         name: (a.filename as string) || (a.name as string) || "attachment",
-        type: (a.content_type as string) || (a.type as string) || "application/octet-stream",
+        type: (a.content_type as string) || (a.type as string) ||
+          "application/octet-stream",
         size: (a.size as number) || 0,
         content: (a.content as string) || "",
       });
@@ -174,7 +184,9 @@ async function downloadAttachmentContent(
   );
   if (!metaResp.ok) {
     const errText = await metaResp.text();
-    throw new Error(`Attachment metadata fetch failed (${metaResp.status}): ${errText}`);
+    throw new Error(
+      `Attachment metadata fetch failed (${metaResp.status}): ${errText}`,
+    );
   }
   const meta = await metaResp.json();
 
@@ -185,7 +197,11 @@ async function downloadAttachmentContent(
   // Pre-download size check using metadata size when available
   const metaSize = Number(meta.size);
   if (Number.isFinite(metaSize) && metaSize > MAX_ATTACHMENT_SIZE) {
-    throw new Error(`Attachment too large (${(metaSize / 1024 / 1024).toFixed(1)}MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`);
+    throw new Error(
+      `Attachment too large (${
+        (metaSize / 1024 / 1024).toFixed(1)
+      }MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`,
+    );
   }
 
   const contentResp = await fetch(meta.download_url);
@@ -197,7 +213,11 @@ async function downloadAttachmentContent(
   const declaredSize = Number(contentResp.headers.get("content-length"));
   if (Number.isFinite(declaredSize) && declaredSize > MAX_ATTACHMENT_SIZE) {
     await contentResp.body?.cancel();
-    throw new Error(`Attachment too large (${(declaredSize / 1024 / 1024).toFixed(1)}MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`);
+    throw new Error(
+      `Attachment too large (${
+        (declaredSize / 1024 / 1024).toFixed(1)
+      }MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`,
+    );
   }
 
   const buffer = await contentResp.arrayBuffer();
@@ -205,7 +225,11 @@ async function downloadAttachmentContent(
 
   // Final size check after download (in case metadata/headers were missing or inaccurate)
   if (bytes.length > MAX_ATTACHMENT_SIZE) {
-    throw new Error(`Attachment too large (${(bytes.length / 1024 / 1024).toFixed(1)}MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`);
+    throw new Error(
+      `Attachment too large (${
+        (bytes.length / 1024 / 1024).toFixed(1)
+      }MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`,
+    );
   }
 
   return base64Encode(bytes);
@@ -269,10 +293,15 @@ async function extractBodyFromRawEmail(downloadUrl: string): Promise<{
         for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
         body = new TextDecoder(charset).decode(bytes);
       } catch { /* leave as-is */ }
-    } else if (headers.includes("content-transfer-encoding: quoted-printable")) {
+    } else if (
+      headers.includes("content-transfer-encoding: quoted-printable")
+    ) {
       const decoded = body
         .replace(/=\r?\n/g, "")
-        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+        .replace(
+          /=([0-9A-Fa-f]{2})/g,
+          (_, hex: string) => String.fromCharCode(parseInt(hex, 16)),
+        );
       const bytes = new Uint8Array(decoded.length);
       for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
       body = new TextDecoder(charset).decode(bytes);
@@ -289,7 +318,9 @@ async function extractBodyFromRawEmail(downloadUrl: string): Promise<{
  * Extract attachments from a raw MIME email.
  * Used as a fallback when the Resend Attachments API fails to provide content.
  */
-async function extractAttachmentsFromRawEmail(downloadUrl: string): Promise<InboundAttachment[]> {
+async function extractAttachmentsFromRawEmail(
+  downloadUrl: string,
+): Promise<InboundAttachment[]> {
   const resp = await fetch(downloadUrl);
   if (!resp.ok) throw new Error(`Raw email download failed (${resp.status})`);
   const rawEmail = await resp.text();
@@ -297,7 +328,10 @@ async function extractAttachmentsFromRawEmail(downloadUrl: string): Promise<Inbo
   return extractAttachmentsFromMimeParts(rawEmail, 0);
 }
 
-function extractAttachmentsFromMimeParts(mimeContent: string, depth: number): InboundAttachment[] {
+function extractAttachmentsFromMimeParts(
+  mimeContent: string,
+  depth: number,
+): InboundAttachment[] {
   if (depth > 3) return []; // Prevent infinite recursion
   const attachments: InboundAttachment[] = [];
 
@@ -320,17 +354,24 @@ function extractAttachmentsFromMimeParts(mimeContent: string, depth: number): In
 
     const headersStr = part.slice(0, headerEnd);
     const headersLower = headersStr.toLowerCase();
-    const body = part.slice(headerEnd + bodyOffset).replace(/--\s*$/, "").trim();
+    const body = part.slice(headerEnd + bodyOffset).replace(/--\s*$/, "")
+      .trim();
 
     // Recurse into nested multipart (e.g., multipart/mixed containing attachments)
     if (headersLower.includes("content-type: multipart/")) {
-      attachments.push(...extractAttachmentsFromMimeParts(headersStr + "\n\n" + body, depth + 1));
+      attachments.push(
+        ...extractAttachmentsFromMimeParts(
+          headersStr + "\n\n" + body,
+          depth + 1,
+        ),
+      );
       continue;
     }
 
     // Check if this part is an attachment
-    const isAttachment = headersLower.includes("content-disposition: attachment") ||
-      headersLower.includes('content-disposition: inline; filename');
+    const isAttachment =
+      headersLower.includes("content-disposition: attachment") ||
+      headersLower.includes("content-disposition: inline; filename");
     const filenameMatch = headersStr.match(/filename="?([^"\r\n;]+)"?/i) ||
       headersStr.match(/name="?([^"\r\n;]+)"?/i);
 
@@ -338,7 +379,9 @@ function extractAttachmentsFromMimeParts(mimeContent: string, depth: number): In
 
     const filename = filenameMatch ? filenameMatch[1].trim() : "attachment";
     const contentTypeMatch = headersStr.match(/content-type:\s*([^\r\n;]+)/i);
-    const contentType = contentTypeMatch ? contentTypeMatch[1].trim() : "application/octet-stream";
+    const contentType = contentTypeMatch
+      ? contentTypeMatch[1].trim()
+      : "application/octet-stream";
 
     let content: string;
     let estimatedSize: number;
@@ -347,10 +390,15 @@ function extractAttachmentsFromMimeParts(mimeContent: string, depth: number): In
       // Already base64 — strip whitespace and use directly
       content = body.replace(/\s/g, "");
       estimatedSize = Math.floor(content.length * 3 / 4);
-    } else if (headersLower.includes("content-transfer-encoding: quoted-printable")) {
+    } else if (
+      headersLower.includes("content-transfer-encoding: quoted-printable")
+    ) {
       const decoded = body
         .replace(/=\r?\n/g, "")
-        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+        .replace(
+          /=([0-9A-Fa-f]{2})/g,
+          (_, hex: string) => String.fromCharCode(parseInt(hex, 16)),
+        );
       const bytes = new Uint8Array(decoded.length);
       for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
       content = base64Encode(bytes);
@@ -364,12 +412,26 @@ function extractAttachmentsFromMimeParts(mimeContent: string, depth: number): In
     }
 
     if (estimatedSize > MAX_ATTACHMENT_SIZE) {
-      console.log(`📎 Skipping raw MIME attachment "${filename}" (${(estimatedSize / 1024 / 1024).toFixed(1)}MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`);
-      attachments.push({ name: filename, type: contentType, size: estimatedSize, content: "" });
+      console.log(
+        `📎 Skipping raw MIME attachment "${filename}" (${
+          (estimatedSize / 1024 / 1024).toFixed(1)
+        }MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`,
+      );
+      attachments.push({
+        name: filename,
+        type: contentType,
+        size: estimatedSize,
+        content: "",
+      });
       continue;
     }
 
-    attachments.push({ name: filename, type: contentType, size: estimatedSize, content });
+    attachments.push({
+      name: filename,
+      type: contentType,
+      size: estimatedSize,
+      content,
+    });
   }
 
   return attachments;
@@ -384,7 +446,10 @@ function extractAttachmentsFromMimeParts(mimeContent: string, depth: number): In
  *
  * See: https://resend.com/docs/api-reference/emails/retrieve-received-email
  */
-export async function retrieveReceivedEmail(emailId: string, expectedAttachmentCount?: number): Promise<{
+export async function retrieveReceivedEmail(
+  emailId: string,
+  expectedAttachmentCount?: number,
+): Promise<{
   html: string | null;
   text: string | null;
   messageId: string | null;
@@ -396,18 +461,25 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
     throw new Error("RESEND_API_KEY environment variable is not set");
   }
 
-  console.log(`📨 Retrieving received email content from Resend API (id: ${emailId})`);
+  console.log(
+    `📨 Retrieving received email content from Resend API (id: ${emailId})`,
+  );
 
-  const response = await fetch(`${RESEND_API_URL}/emails/receiving/${emailId}`, {
-    method: "GET",
-    headers: {
-      "Authorization": `Bearer ${apiKey}`,
+  const response = await fetch(
+    `${RESEND_API_URL}/emails/receiving/${emailId}`,
+    {
+      method: "GET",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+      },
     },
-  });
+  );
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`Resend Retrieve Received Email API error (${response.status}): ${errorText}`);
+    throw new Error(
+      `Resend Retrieve Received Email API error (${response.status}): ${errorText}`,
+    );
   }
 
   const data = await response.json();
@@ -415,11 +487,26 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
   // Diagnostic logging (enable with EMAIL_DEBUG=1 env var)
   if (Deno.env.get("EMAIL_DEBUG")) {
     console.log(`📨 Resend API response keys: ${Object.keys(data).join(", ")}`);
-    console.log(`📨 html length: ${data.html?.length ?? "null"}, text length: ${data.text?.length ?? "null"}`);
-    console.log(`📨 raw: ${data.raw ? JSON.stringify({ download_url: "present", expires_at: data.raw.expires_at }) : "null"}`);
+    console.log(
+      `📨 html length: ${data.html?.length ?? "null"}, text length: ${
+        data.text?.length ?? "null"
+      }`,
+    );
+    console.log(
+      `📨 raw: ${
+        data.raw
+          ? JSON.stringify({
+            download_url: "present",
+            expires_at: data.raw.expires_at,
+          })
+          : "null"
+      }`,
+    );
     console.log(`📨 attachments count: ${data.attachments?.length ?? 0}`);
     if (data.attachments?.length > 0) {
-      console.log(`📨 attachment[0] keys: ${Object.keys(data.attachments[0]).join(", ")}`);
+      console.log(
+        `📨 attachment[0] keys: ${Object.keys(data.attachments[0]).join(", ")}`,
+      );
     }
   }
 
@@ -460,7 +547,9 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
 
   if (needsListFetch) {
     try {
-      console.log(`📎 Fetching attachment download URLs via list-attachments API...`);
+      console.log(
+        `📎 Fetching attachment download URLs via list-attachments API...`,
+      );
       const listResp = await fetch(
         `${RESEND_API_URL}/emails/receiving/${emailId}/attachments`,
         { headers: { "Authorization": `Bearer ${apiKey}` } },
@@ -469,10 +558,15 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
         const listData = await listResp.json();
         if (Array.isArray(listData.data) && listData.data.length > 0) {
           attachmentList = listData.data;
-          console.log(`📎 Got ${attachmentList.length} attachment(s) from list-attachments API`);
+          console.log(
+            `📎 Got ${attachmentList.length} attachment(s) from list-attachments API`,
+          );
         }
       } else {
-        console.error(`⚠️ List-attachments API failed (${listResp.status}): ${await listResp.text()}`);
+        console.error(
+          `⚠️ List-attachments API failed (${listResp.status}): ${await listResp
+            .text()}`,
+        );
       }
     } catch (err) {
       console.error(`⚠️ Failed to fetch attachment list:`, err);
@@ -485,7 +579,11 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
     const type = att.content_type || att.type || "application/octet-stream";
 
     if (size > MAX_ATTACHMENT_SIZE) {
-      console.log(`📎 Skipping attachment "${name}" (${(size / 1024 / 1024).toFixed(1)}MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`);
+      console.log(
+        `📎 Skipping attachment "${name}" (${
+          (size / 1024 / 1024).toFixed(1)
+        }MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`,
+      );
       attachments.push({ name, type, size, content: "" });
       continue;
     }
@@ -496,38 +594,64 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
     // Try download_url first (from list-attachments API), then fall back to ID-based fetch
     if (!content && att.download_url) {
       try {
-        console.log(`📎 Downloading attachment "${name}" via download_url (${(size / 1024).toFixed(1)}KB)...`);
+        console.log(
+          `📎 Downloading attachment "${name}" via download_url (${
+            (size / 1024).toFixed(1)
+          }KB)...`,
+        );
         const contentResp = await fetch(att.download_url);
         if (!contentResp.ok) {
           throw new Error(`Download failed (${contentResp.status})`);
         }
         // Pre-download size check using Content-Length header
         const declaredSize = Number(contentResp.headers.get("content-length"));
-        if (Number.isFinite(declaredSize) && declaredSize > MAX_ATTACHMENT_SIZE) {
+        if (
+          Number.isFinite(declaredSize) && declaredSize > MAX_ATTACHMENT_SIZE
+        ) {
           await contentResp.body?.cancel();
           oversizeDetected = true;
-          throw new Error(`Attachment too large (${(declaredSize / 1024 / 1024).toFixed(1)}MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`);
+          throw new Error(
+            `Attachment too large (${
+              (declaredSize / 1024 / 1024).toFixed(1)
+            }MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`,
+          );
         }
         const buffer = await contentResp.arrayBuffer();
         const bytes = new Uint8Array(buffer);
         if (bytes.length > MAX_ATTACHMENT_SIZE) {
           oversizeDetected = true;
-          throw new Error(`Attachment too large (${(bytes.length / 1024 / 1024).toFixed(1)}MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`);
+          throw new Error(
+            `Attachment too large (${
+              (bytes.length / 1024 / 1024).toFixed(1)
+            }MB exceeds ${MAX_ATTACHMENT_SIZE_MB} limit)`,
+          );
         }
         content = base64Encode(bytes);
-        console.log(`📎 Downloaded attachment "${name}" successfully (${bytes.length} bytes)`);
+        console.log(
+          `📎 Downloaded attachment "${name}" successfully (${bytes.length} bytes)`,
+        );
       } catch (err) {
-        console.error(`⚠️ Failed to download attachment "${name}" via download_url:`, err);
+        console.error(
+          `⚠️ Failed to download attachment "${name}" via download_url:`,
+          err,
+        );
       }
     }
 
     if (!content && !oversizeDetected && att.id) {
       try {
-        console.log(`📎 Downloading attachment "${name}" (id: ${att.id}, ${(size / 1024).toFixed(1)}KB)...`);
+        console.log(
+          `📎 Downloading attachment "${name}" (id: ${att.id}, ${
+            (size / 1024).toFixed(1)
+          }KB)...`,
+        );
         content = await downloadAttachmentContent(apiKey, emailId, att.id);
         console.log(`📎 Downloaded attachment "${name}" successfully`);
       } catch (err) {
-        console.error(`⚠️ Failed to download attachment "${name}" (id: ${att.id}):`, err);
+        console.error(
+          `⚠️ Failed to download attachment "${name}" (id: ${att.id}):`,
+          err,
+        );
       }
     }
 
@@ -537,17 +661,27 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
   // Attachment summary logging
   const withContent = attachments.filter((a) => a.content).length;
   const withoutContent = attachments.length - withContent;
-  if (attachments.length > 0 || (expectedAttachmentCount && expectedAttachmentCount > 0)) {
-    console.log(`📎 Attachment summary: ${attachments.length} from API (${withContent} with content, ${withoutContent} empty), webhook expected ${expectedAttachmentCount ?? "unknown"}`);
+  if (
+    attachments.length > 0 ||
+    (expectedAttachmentCount && expectedAttachmentCount > 0)
+  ) {
+    console.log(
+      `📎 Attachment summary: ${attachments.length} from API (${withContent} with content, ${withoutContent} empty), webhook expected ${
+        expectedAttachmentCount ?? "unknown"
+      }`,
+    );
   }
 
   // Fallback: extract attachments from raw MIME when API-based download failed
   const hasEmptyContent = attachments.some((a) => !a.content);
-  const apiMissingAttachments = attachmentList.length === 0 && expectedAttachmentCount && expectedAttachmentCount > 0;
+  const apiMissingAttachments = attachmentList.length === 0 &&
+    expectedAttachmentCount && expectedAttachmentCount > 0;
   if ((hasEmptyContent || apiMissingAttachments) && data.raw?.download_url) {
     try {
       console.log(`📎 Attempting raw MIME fallback for attachment content...`);
-      const rawAttachments = await extractAttachmentsFromRawEmail(data.raw.download_url);
+      const rawAttachments = await extractAttachmentsFromRawEmail(
+        data.raw.download_url,
+      );
       if (rawAttachments.length > 0) {
         if (attachments.length > 0) {
           // Fill in missing content by matching filename
@@ -557,14 +691,18 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
               if (match && match.content) {
                 att.content = match.content;
                 att.size = match.size;
-                console.log(`📎 Filled attachment "${att.name}" from raw MIME (${match.size} bytes)`);
+                console.log(
+                  `📎 Filled attachment "${att.name}" from raw MIME (${match.size} bytes)`,
+                );
               }
             }
           }
         } else {
           // No API attachments at all — use raw MIME attachments directly
           attachments.push(...rawAttachments);
-          console.log(`📎 Got ${rawAttachments.length} attachment(s) from raw MIME fallback`);
+          console.log(
+            `📎 Got ${rawAttachments.length} attachment(s) from raw MIME fallback`,
+          );
         }
       }
     } catch (err) {
@@ -577,12 +715,18 @@ export async function retrieveReceivedEmail(emailId: string, expectedAttachmentC
   let text = data.text || null;
 
   if (!html && !text && data.raw?.download_url) {
-    console.log(`📨 text and html both empty, falling back to raw email download`);
+    console.log(
+      `📨 text and html both empty, falling back to raw email download`,
+    );
     try {
       const rawBody = await extractBodyFromRawEmail(data.raw.download_url);
       html = rawBody.html;
       text = rawBody.text;
-      console.log(`📨 Extracted from raw email: text=${text?.length ?? 0} chars, html=${html?.length ?? 0} chars`);
+      console.log(
+        `📨 Extracted from raw email: text=${text?.length ?? 0} chars, html=${
+          html?.length ?? 0
+        } chars`,
+      );
     } catch (err) {
       console.error(`⚠️ Failed to extract body from raw email:`, err);
     }
@@ -651,7 +795,11 @@ export async function verifyWebhookSignature(
     false,
     ["sign"],
   );
-  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signedContent));
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(signedContent),
+  );
   const expected = base64Encode(new Uint8Array(signature));
 
   // Compare against all provided signatures (comma-separated)

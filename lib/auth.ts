@@ -13,7 +13,7 @@
 
 import sql from "../db/client.ts";
 import { sendEmail } from "./email.ts";
-import { type UserV2, getUserByEmailV2, extractEmail } from "../db/schema.ts";
+import { extractEmail, getUserByEmailV2, type UserV2 } from "../db/schema.ts";
 
 /** Generate a random hex token */
 function generateToken(bytes = 32): string {
@@ -42,12 +42,14 @@ export async function sendMagicLink(
         id: row.id as number,
         email: row.email as string,
         name: (row.name as string) || null,
-        status: (row.status as "pending_verification" | "verified") || "verified",
+        status: (row.status as "pending_verification" | "verified") ||
+          "verified",
         is_admin: row.is_admin === true,
         volume_slug: (row.volume_slug as string) || null,
         volume_id: (row.volume_id as string) || null,
         volume_region: (row.volume_region as string) || "ord",
-        sandbox_snapshot: (row.sandbox_snapshot as string) || "agent-toolchain-v1",
+        sandbox_snapshot: (row.sandbox_snapshot as string) ||
+          "agent-toolchain-v1",
         sandbox_id: (row.sandbox_id as string) || null,
         created_at: String(row.created_at),
         updated_at: String(row.updated_at),
@@ -76,7 +78,8 @@ export async function sendMagicLink(
       to: bareEmail,
       subject: "Sign in to Email Agent",
       replyTo,
-      text: `Click here to sign in to your Email Agent dashboard:\n\n${magicUrl}\n\nThis link expires in 15 minutes.\n\nIf you didn't request this, just ignore this email.`,
+      text:
+        `Click here to sign in to your Email Agent dashboard:\n\n${magicUrl}\n\nThis link expires in 15 minutes.\n\nIf you didn't request this, just ignore this email.`,
       html: `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"></head>
@@ -158,7 +161,9 @@ const MAX_CACHE_SIZE = 500;
 function pruneSessionCache() {
   const now = Date.now();
   for (const [key, entry] of sessionCache) {
-    if (now > entry.expiresAt || (now - entry.cachedAt) >= SESSION_CACHE_TTL_MS) {
+    if (
+      now > entry.expiresAt || (now - entry.cachedAt) >= SESSION_CACHE_TTL_MS
+    ) {
       sessionCache.delete(key);
     }
   }
@@ -238,7 +243,8 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
 /** Create a session for a user and return the session token. */
 export async function createSession(userId: number): Promise<string> {
   const sessionToken = generateToken();
-  const sessionExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const sessionExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    .toISOString();
 
   await sql`
     INSERT INTO sessions (user_id, token, expires_at)
@@ -250,7 +256,9 @@ export async function createSession(userId: number): Promise<string> {
 
 /** Create a Set-Cookie header value for a session token. */
 export function sessionCookie(token: string, maxAgeDays = 30): string {
-  return `session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeDays * 86400}`;
+  return `session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${
+    maxAgeDays * 86400
+  }`;
 }
 
 /** Create a Set-Cookie header that clears the session. */

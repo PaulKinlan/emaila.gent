@@ -16,13 +16,19 @@
 import { Client, Sandbox } from "jsr:@deno/sandbox";
 import {
   type AgentV2,
+  appendExecutionLog,
+  clearAgentWorkerState,
   completeSandboxExecution,
   getAgentById,
   hasActiveExecutionsForAgent,
   logSandboxExecution,
+  logSandboxExecutionWithStatus,
   updateAgentSandboxId,
   updateAgentVolume,
+  updateAgentWorkerState,
+  updateExecutionLiveState,
   updateExecutionLog,
+  updateExecutionSandboxId,
   type UserV2,
 } from "../db/schema.ts";
 import {
@@ -33,6 +39,7 @@ import { type InboundAttachment } from "./email.ts";
 import {
   AGENT_LOOP_PACKAGE_JSON,
   AGENT_LOOP_SOURCE,
+  QUEUE_WORKER_SOURCE,
 } from "./sandbox-agent-loop.ts";
 
 // ============ RUNNING SANDBOX REGISTRY ============
@@ -1003,6 +1010,434 @@ export async function executeSandboxTask(
     return executeSandboxTask(user, agent, task, trigger, retryCount + 1);
   }
   return lockResult;
+}
+
+// ============ WORKER-BASED DISPATCH ============
+
+/** Track active worker sandboxes per agent (in-memory, per-isolate). */
+const runningWorkers = new Map<number, { sandbox: Sandbox }>();
+
+/** Heartbeat must be within this window to consider worker alive. */
+const WORKER_HEARTBEAT_STALE_MS = 30_000;
+
+/** Default worker idle timeout in ms. */
+const WORKER_IDLE_TIMEOUT_MS = 60_000;
+
+/** Queue item written to volume for the worker to pick up. */
+export interface QueueTaskItem {
+  executionId: number;
+  agentId: number;
+  userId: number;
+  triggerType: "email" | "scheduled_task" | "admin";
+  triggerId: string | null;
+  title: string;
+  description: string;
+  senderEmail: string;
+  subject: string;
+  replyMessageId: string | null;
+  enqueuedAt: string;
+  scheduledTaskId: number | null;
+  attachments: Array<{ filename: string; content: string }>;
+}
+
+/** Result returned from dispatchSandboxTask. */
+export interface SandboxDispatchResult {
+  executionId: number;
+  sandboxId: string;
+}
+
+function hasFreshWorkerLease(agent: AgentV2): boolean {
+  if (
+    agent.worker_status !== "starting" &&
+    agent.worker_status !== "running"
+  ) {
+    return false;
+  }
+  if (!agent.sandbox_id || !agent.worker_last_heartbeat_at) return false;
+  const heartbeatAt = Date.parse(agent.worker_last_heartbeat_at);
+  if (!Number.isFinite(heartbeatAt)) return false;
+  return Date.now() - heartbeatAt <= WORKER_HEARTBEAT_STALE_MS;
+}
+
+async function enqueueTaskFile(
+  sandbox: Sandbox,
+  item: QueueTaskItem,
+): Promise<string> {
+  const filename = `${Date.now()}-${item.executionId}.json`;
+  const queuePath = `${USER_HOME}/queue/pending/${filename}`;
+  await sandbox.fs.writeTextFile(queuePath, JSON.stringify(item, null, 2));
+  return queuePath;
+}
+
+async function ensureWorkerDirectories(sandbox: Sandbox): Promise<void> {
+  await sandbox
+    .sh`mkdir -p ${USER_HOME}/queue/pending ${USER_HOME}/queue/processing`;
+}
+
+async function connectOrCreateWorkerSandbox(
+  user: UserV2,
+  agent: AgentV2,
+  volumeSlug: string,
+): Promise<{ sandbox: Sandbox; reused: boolean }> {
+  if (agent.sandbox_id) {
+    try {
+      const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
+      return { sandbox, reused: true };
+    } catch (error) {
+      console.error(
+        `🔌 Failed to reconnect worker sandbox ${agent.sandbox_id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      await clearAgentWorkerState(agent.id);
+      await updateAgentSandboxId(agent.id, null);
+    }
+  }
+
+  // Create new sandbox
+  const effectiveTimeoutMs = user.execution_timeout_seconds
+    ? user.execution_timeout_seconds * 1000
+    : DEFAULT_EXECUTION_TIMEOUT_MS;
+  const sandboxLifetime = computeSandboxLifetime(effectiveTimeoutMs);
+
+  const sandbox = await Sandbox.create({
+    region: VOLUME_REGION,
+    lifetime: sandboxLifetime,
+    labels: {
+      "user-id": String(user.id),
+      "agent-id": String(agent.id),
+    },
+    env: {
+      HOME: USER_HOME,
+    },
+    secrets: {
+      ANTHROPIC_API_KEY: {
+        hosts: ["api.anthropic.com"],
+        value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+      },
+    },
+    volumes: {
+      [USER_HOME]: volumeSlug,
+    },
+  });
+
+  console.log(
+    `✨ Created worker sandbox ${sandbox.id} for agent ${agent.id} (${agent.agent_name})`,
+  );
+  await updateAgentSandboxId(agent.id, sandbox.id);
+  return { sandbox, reused: false };
+}
+
+export async function closeAgentWorkerSandbox(
+  agentId: number,
+  sandboxId?: string | null,
+): Promise<void> {
+  const entry = runningWorkers.get(agentId);
+  if (entry) {
+    runningWorkers.delete(agentId);
+    try {
+      await entry.sandbox.kill();
+      return;
+    } catch (error) {
+      console.error(
+        `🔌 Failed to kill tracked worker sandbox for agent ${agentId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  if (!sandboxId) return;
+
+  try {
+    const sandbox = await Sandbox.connect({ id: sandboxId });
+    await sandbox.kill();
+  } catch (error) {
+    console.error(
+      `🔌 Failed to reconnect/kill worker sandbox ${sandboxId} for agent ${agentId}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+}
+
+/**
+ * Recover queue items stuck in processing/ (from a crashed worker).
+ * Moves them back to pending/ so the next worker picks them up.
+ */
+export async function recoverProcessingQueueFiles(
+  agent: AgentV2,
+): Promise<number[]> {
+  if (!agent.volume_slug) return [];
+  let sandbox: Sandbox | null = null;
+  try {
+    sandbox = await Sandbox.create({
+      region: VOLUME_REGION,
+      timeout: "2m",
+      volumes: {
+        [USER_HOME]: agent.volume_slug,
+      },
+    });
+    const executionIds: number[] = [];
+    const processingDir = `${USER_HOME}/queue/processing`;
+    const pendingDir = `${USER_HOME}/queue/pending`;
+
+    // Ensure dirs exist
+    await sandbox.sh`mkdir -p ${processingDir} ${pendingDir}`;
+
+    const files = await sandbox
+      .sh`ls ${processingDir}/*.json 2>/dev/null || true`.text();
+    for (const line of files.trim().split("\n")) {
+      if (!line.trim() || !line.endsWith(".json")) continue;
+      const fromPath = line.trim();
+      const filename = fromPath.split("/").pop()!;
+      const toPath = `${pendingDir}/${Date.now()}-${filename}`;
+      try {
+        await sandbox.sh`mv ${fromPath} ${toPath}`;
+        const idMatch = filename.match(/^(\d+)\.json$/);
+        if (idMatch) executionIds.push(Number(idMatch[1]));
+      } catch (error) {
+        console.error(
+          `⚠️ Failed to recover processing file ${fromPath}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    return executionIds;
+  } finally {
+    if (sandbox) {
+      try {
+        await sandbox.close();
+      } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * Dispatch a task to an agent's worker queue.
+ * Creates the execution record, enqueues the task, starts a worker if needed.
+ * Returns immediately — results come back via callbacks.
+ */
+export async function dispatchSandboxTask(
+  user: UserV2,
+  agent: AgentV2,
+  task: SandboxTaskInput,
+  trigger: {
+    type: "email" | "scheduled_task" | "admin";
+    triggerId?: string | null;
+  },
+  baseUrl: string,
+): Promise<SandboxDispatchResult> {
+  const executionId = await logSandboxExecutionWithStatus({
+    userId: user.id,
+    triggerType: trigger.type,
+    triggerId: trigger.triggerId ?? undefined,
+    agentId: agent.id,
+    taskTitle: task.title,
+    taskDescription: task.description,
+    status: "queued",
+  });
+
+  const tid = `dispatch-${executionId}`;
+
+  // Serialize sandbox operations per agent
+  return await withSandboxAcquisitionLock(agent.id, async () => {
+    let sandbox: Sandbox | null = null;
+
+    try {
+      const freshAgent = (await getAgentById(agent.id)) ?? agent;
+      const client = new Client();
+      const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
+
+      // Check for stale worker lease
+      if (freshAgent.sandbox_id && !hasFreshWorkerLease(freshAgent)) {
+        console.log(
+          `[${tid}] Stale worker lease for agent ${agent.id}, resetting`,
+        );
+        await closeAgentWorkerSandbox(freshAgent.id, freshAgent.sandbox_id);
+        await clearAgentWorkerState(freshAgent.id);
+        await updateAgentSandboxId(freshAgent.id, null);
+      }
+
+      const { sandbox: workerSandbox, reused } =
+        await connectOrCreateWorkerSandbox(user, freshAgent, volumeSlug);
+      sandbox = workerSandbox;
+      runningWorkers.set(freshAgent.id, { sandbox });
+
+      // Ensure workspace is initialized
+      let needsInit = false;
+      try {
+        await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+      } catch {
+        needsInit = true;
+      }
+
+      await ensureDirectories(sandbox);
+      await ensureWorkerDirectories(sandbox);
+
+      if (needsInit) {
+        await initializeVolume(sandbox, user, agent);
+      } else {
+        await ensureAgentLoop(sandbox, agent.id, !reused);
+      }
+
+      // Also write the queue-worker.mjs script
+      await sandbox.fs.writeTextFile(
+        `${AGENT_DIR}/queue-worker.mjs`,
+        QUEUE_WORKER_SOURCE,
+      );
+
+      // Build queue item
+      const queueItem: QueueTaskItem = {
+        executionId,
+        agentId: freshAgent.id,
+        userId: user.id,
+        triggerType: trigger.type,
+        triggerId: trigger.triggerId ?? null,
+        title: task.title,
+        description: task.description,
+        senderEmail: task.context || user.email,
+        subject: task.title,
+        replyMessageId: trigger.type === "email"
+          ? (trigger.triggerId ?? null)
+          : null,
+        enqueuedAt: new Date().toISOString(),
+        scheduledTaskId: trigger.type === "scheduled_task" &&
+            trigger.triggerId &&
+            /^\d+$/.test(trigger.triggerId)
+          ? Number(trigger.triggerId)
+          : null,
+        attachments: [], // TODO: handle inbound attachments
+      };
+
+      const queuePath = await enqueueTaskFile(sandbox, queueItem);
+      await updateExecutionLiveState(executionId, {
+        status: "queued",
+        logOutput: `[${
+          new Date().toISOString()
+        }] Queued in sandbox ${sandbox.id}\n`,
+      });
+      await updateExecutionSandboxId(executionId, sandbox.id);
+
+      // If worker is already running with fresh heartbeat, just enqueue
+      const healthyWorker = reused && hasFreshWorkerLease(freshAgent);
+      if (healthyWorker) {
+        console.log(
+          `[${tid}] Reusing active worker for agent ${agent.id}: sandbox=${sandbox.id}`,
+        );
+        return { executionId, sandboxId: sandbox.id };
+      }
+
+      // Start a new worker
+      const callbackUrl = `${baseUrl}/internal/sandbox-callback`;
+      const callbackSecret = Deno.env.get("SANDBOX_CALLBACK_SECRET") || "";
+      const effectiveMaxTurns = user.max_turns_per_execution ??
+        DEFAULT_MAX_TURNS;
+      const effectiveTimeoutS = user.execution_timeout_seconds ?? Math.floor(
+        DEFAULT_EXECUTION_TIMEOUT_MS / 1000,
+      );
+
+      await updateAgentWorkerState(freshAgent.id, {
+        sandboxId: sandbox.id,
+        workerStatus: "starting",
+        workerLastHeartbeatAt: new Date().toISOString(),
+      });
+
+      const workerChild = await sandbox.spawn("bash", {
+        args: [
+          "-lc",
+          `cd ${USER_HOME} && node ${AGENT_DIR}/queue-worker.mjs`,
+        ],
+        cwd: USER_HOME,
+        env: {
+          HOME: USER_HOME,
+          PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          EMAILAGENT_CALLBACK_URL: callbackUrl,
+          EMAILAGENT_CALLBACK_SECRET: callbackSecret,
+          EMAILAGENT_SANDBOX_ID: sandbox.id,
+          EMAILAGENT_AGENT_ID: String(freshAgent.id),
+          EMAILAGENT_WORKER_IDLE_TIMEOUT_MS: String(WORKER_IDLE_TIMEOUT_MS),
+          AGENT_MODEL: "claude-sonnet-4-6",
+          AGENT_MAX_TURNS: String(effectiveMaxTurns),
+          AGENT_EXECUTION_TIMEOUT: String(effectiveTimeoutS),
+        },
+        stdout: "piped",
+        stderr: "piped",
+      });
+
+      await updateAgentWorkerState(freshAgent.id, {
+        sandboxId: sandbox.id,
+        workerPid: workerChild.pid,
+        workerStatus: "starting",
+        workerStartedAt: new Date().toISOString(),
+        workerLastHeartbeatAt: new Date().toISOString(),
+      });
+
+      console.log(
+        `[${tid}] Worker spawned: pid=${workerChild.pid} sandbox=${sandbox.id}`,
+      );
+
+      // Fire-and-forget: monitor worker exit (logging only)
+      void workerChild.status
+        .then(
+          (status: { code: number; success: boolean }) => {
+            console.log(
+              `[${tid}] Worker exited: agent=${freshAgent.id} pid=${workerChild.pid} code=${status.code}`,
+            );
+          },
+        )
+        .catch((error: unknown) => {
+          console.error(
+            `[${tid}] Worker status error: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        });
+
+      return { executionId, sandboxId: sandbox.id };
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      if (sandbox) {
+        try {
+          await sandbox.kill();
+        } catch { /* ignore */ }
+      }
+      await updateExecutionSandboxId(executionId, null);
+      await completeSandboxExecution(executionId, {
+        status: "failure",
+        errorMessage: errMsg.slice(0, 10000),
+        stopReason: "error",
+      });
+      throw error;
+    }
+  });
+}
+
+/**
+ * Force-stop a worker sandbox for an agent.
+ * Kills the sandbox, clears worker state, marks running execution as force-stopped.
+ */
+export async function forceStopWorker(
+  agentId: number,
+  executionId?: number,
+): Promise<boolean> {
+  const agent = await getAgentById(agentId);
+  if (!agent) return false;
+
+  const sandboxId = agent.sandbox_id;
+  if (sandboxId) {
+    await closeAgentWorkerSandbox(agentId, sandboxId);
+  }
+  await clearAgentWorkerState(agentId);
+  await updateAgentSandboxId(agentId, null);
+
+  if (executionId) {
+    const { forceStopExecution } = await import("../db/schema.ts");
+    return await forceStopExecution(executionId);
+  }
+
+  return !!sandboxId;
 }
 
 // ============ SSH ACCESS ============

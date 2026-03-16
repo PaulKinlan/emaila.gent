@@ -31,19 +31,36 @@ function trySimpleParse(
     else if (unit.startsWith("h")) ms = amount * 60 * 60 * 1000;
     else if (unit.startsWith("d")) ms = amount * 24 * 60 * 60 * 1000;
     const target = new Date(now + ms);
-    return { nextRunAt: toIsoUtc(target), isRecurring: false, interpreted: `In ${amount} ${unit} (${toIsoUtc(target)})` };
+    return {
+      nextRunAt: toIsoUtc(target),
+      isRecurring: false,
+      interpreted: `In ${amount} ${unit} (${toIsoUtc(target)})`,
+    };
   }
 
-  if (lower === "in half an hour" || lower === "in 30 minutes" || lower === "in 30 mins") {
+  if (
+    lower === "in half an hour" || lower === "in 30 minutes" ||
+    lower === "in 30 mins"
+  ) {
     const target = new Date(now + 30 * 60 * 1000);
-    return { nextRunAt: toIsoUtc(target), isRecurring: false, interpreted: `In 30 minutes (${toIsoUtc(target)})` };
+    return {
+      nextRunAt: toIsoUtc(target),
+      isRecurring: false,
+      interpreted: `In 30 minutes (${toIsoUtc(target)})`,
+    };
   }
   if (lower === "in an hour" || lower === "in 1 hour") {
     const target = new Date(now + 60 * 60 * 1000);
-    return { nextRunAt: toIsoUtc(target), isRecurring: false, interpreted: `In 1 hour (${toIsoUtc(target)})` };
+    return {
+      nextRunAt: toIsoUtc(target),
+      isRecurring: false,
+      interpreted: `In 1 hour (${toIsoUtc(target)})`,
+    };
   }
 
-  const tomorrowMatch = lower.match(/^tomorrow(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$/);
+  const tomorrowMatch = lower.match(
+    /^tomorrow(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$/,
+  );
   if (tomorrowMatch) {
     const target = new Date(now);
     target.setUTCDate(target.getUTCDate() + 1);
@@ -53,13 +70,20 @@ function trySimpleParse(
     if (ampm === "pm" && hours < 12) hours += 12;
     if (ampm === "am" && hours === 12) hours = 0;
     target.setUTCHours(hours, minutes, 0, 0);
-    return { nextRunAt: toIsoUtc(target), isRecurring: false, interpreted: `Tomorrow at ${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")} UTC` };
+    return {
+      nextRunAt: toIsoUtc(target),
+      isRecurring: false,
+      interpreted: `Tomorrow at ${hours.toString().padStart(2, "0")}:${
+        minutes.toString().padStart(2, "0")
+      } UTC`,
+    };
   }
 
   return null;
 }
 
-const SCHEDULE_PROMPT = `You are a scheduling assistant. Given a natural language time expression and the current UTC datetime, return the next occurrence.
+const SCHEDULE_PROMPT =
+  `You are a scheduling assistant. Given a natural language time expression and the current UTC datetime, return the next occurrence.
 
 Rules:
 - If no time is specified, default to 09:00 UTC
@@ -80,7 +104,9 @@ export async function parseSchedule(
 ): Promise<{ nextRunAt: string; isRecurring: boolean; interpreted: string }> {
   const simple = trySimpleParse(scheduleText);
   if (simple) {
-    console.log(`⏰ Schedule parsed locally: "${scheduleText}" → ${simple.nextRunAt}`);
+    console.log(
+      `⏰ Schedule parsed locally: "${scheduleText}" → ${simple.nextRunAt}`,
+    );
     return simple;
   }
 
@@ -92,16 +118,26 @@ export async function parseSchedule(
     model: "claude-sonnet-4-6",
     max_tokens: 256,
     system: SCHEDULE_PROMPT,
-    messages: [{ role: "user", content: `Current UTC time: ${now}\nSchedule expression: "${scheduleText}"` }],
+    messages: [{
+      role: "user",
+      content:
+        `Current UTC time: ${now}\nSchedule expression: "${scheduleText}"`,
+    }],
   });
 
-  const text = response.content[0].type === "text" ? response.content[0].text : "";
+  const text = response.content[0].type === "text"
+    ? response.content[0].text
+    : "";
   const jsonMatch = text.match(/\{[\s\S]*\}/);
 
   if (!jsonMatch) {
     const fallback = toIsoUtc(new Date(Date.now() + 60 * 60 * 1000));
     console.warn(`⏰ Schedule parse failed, falling back to +1hr: ${fallback}`);
-    return { nextRunAt: fallback, isRecurring: false, interpreted: scheduleText };
+    return {
+      nextRunAt: fallback,
+      isRecurring: false,
+      interpreted: scheduleText,
+    };
   }
 
   try {
@@ -113,12 +149,20 @@ export async function parseSchedule(
     };
   } catch {
     const fallback = toIsoUtc(new Date(Date.now() + 60 * 60 * 1000));
-    console.warn(`⏰ Schedule JSON parse failed, falling back to +1hr: ${fallback}`);
-    return { nextRunAt: fallback, isRecurring: false, interpreted: scheduleText };
+    console.warn(
+      `⏰ Schedule JSON parse failed, falling back to +1hr: ${fallback}`,
+    );
+    return {
+      nextRunAt: fallback,
+      isRecurring: false,
+      interpreted: scheduleText,
+    };
   }
 }
 
-export async function getNextRecurrence(scheduleDescription: string): Promise<string> {
+export async function getNextRecurrence(
+  scheduleDescription: string,
+): Promise<string> {
   const result = await parseSchedule(scheduleDescription);
 
   // Validate that the returned date is in the future.
@@ -127,18 +171,22 @@ export async function getNextRecurrence(scheduleDescription: string): Promise<st
   const now = new Date();
 
   if (nextDate <= now) {
-    console.warn(`⚠️ getNextRecurrence for "${scheduleDescription}" returned past date ${result.nextRunAt}, retrying with explicit hint`);
+    console.warn(
+      `⚠️ getNextRecurrence for "${scheduleDescription}" returned past date ${result.nextRunAt}, retrying with explicit hint`,
+    );
 
     // Retry once with a stronger hint to Claude
     const retryResult = await parseSchedule(
-      `${scheduleDescription} (IMPORTANT: the next occurrence must be AFTER ${now.toISOString()}, not before)`
+      `${scheduleDescription} (IMPORTANT: the next occurrence must be AFTER ${now.toISOString()}, not before)`,
     );
     const retryDate = new Date(retryResult.nextRunAt);
 
     if (retryDate <= now) {
       // Still in the past — fall back to 1 hour from now
       const fallback = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-      console.warn(`⚠️ getNextRecurrence retry also returned past date, falling back to +1hr: ${fallback}`);
+      console.warn(
+        `⚠️ getNextRecurrence retry also returned past date, falling back to +1hr: ${fallback}`,
+      );
       return fallback;
     }
 

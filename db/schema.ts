@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -31,12 +31,19 @@ export async function initDatabase() {
       applied_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
-  console.log(`💾 initDatabase: schema_version table ensured in ${Date.now() - schemaStart}ms`);
+  console.log(
+    `💾 initDatabase: schema_version table ensured in ${
+      Date.now() - schemaStart
+    }ms`,
+  );
 
   // Check current version — skip full migration if already up to date.
-  const [row] = await sql`SELECT MAX(version) AS current_version FROM schema_version`;
+  const [row] =
+    await sql`SELECT MAX(version) AS current_version FROM schema_version`;
   const currentVersion = row?.current_version as number | null;
-  console.log(`💾 initDatabase: current schema version=${currentVersion}, target=${SCHEMA_VERSION}`);
+  console.log(
+    `💾 initDatabase: current schema version=${currentVersion}, target=${SCHEMA_VERSION}`,
+  );
 
   if (currentVersion !== null && currentVersion >= SCHEMA_VERSION) {
     dbInitialized = true;
@@ -55,7 +62,8 @@ export async function initDatabase() {
     await tx`SELECT pg_advisory_xact_lock(8675309)`;
 
     // Re-check after acquiring lock (another instance may have already migrated).
-    const [recheck] = await tx`SELECT MAX(version) AS current_version FROM schema_version`;
+    const [recheck] =
+      await tx`SELECT MAX(version) AS current_version FROM schema_version`;
     const recheckedVersion = recheck?.current_version as number | null;
     if (recheckedVersion !== null && recheckedVersion >= SCHEMA_VERSION) {
       dbInitialized = true;
@@ -75,7 +83,10 @@ export async function initDatabase() {
       ON CONFLICT (version) DO NOTHING
     `;
 
-    console.log("💾 Database schema initialized (PostgreSQL) — version", SCHEMA_VERSION);
+    console.log(
+      "💾 Database schema initialized (PostgreSQL) — version",
+      SCHEMA_VERSION,
+    );
     dbInitialized = true;
   });
 }
@@ -216,6 +227,19 @@ async function migrateSchema(tx: typeof sql) {
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
 
+  // V8: Worker state columns on agents table
+  await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS worker_pid INTEGER`;
+  await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS worker_status TEXT DEFAULT 'idle'`;
+  await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS worker_session_id TEXT`;
+  await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS worker_started_at TIMESTAMPTZ`;
+  await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS worker_last_heartbeat_at TIMESTAMPTZ`;
+  // V8: Execution tracking columns
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS sandbox_id TEXT`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS stop_reason TEXT`;
+
+  // Backfill worker_status for existing agents
+  await tx`UPDATE agents SET worker_status = 'idle' WHERE worker_status IS NULL`;
+
   // V7: Update all verified accounts with new default timeout (1200s/20min) and max turns (100)
   // Only update rows that actually need bumping to avoid unnecessary writes
   await tx`
@@ -229,7 +253,8 @@ async function migrateSchema(tx: typeof sql) {
   `;
 
   // Migrate existing user volume/sandbox data into agents table (only when needed)
-  const [{ agent_count }] = await tx`SELECT COUNT(*)::int AS agent_count FROM agents`;
+  const [{ agent_count }] =
+    await tx`SELECT COUNT(*)::int AS agent_count FROM agents`;
   if (agent_count === 0) {
     await migrateUsersToAgents(tx);
   }
@@ -246,6 +271,8 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_user ON sandbox_executions(user_id, created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_address ON agents(agent_address)`,
+    `CREATE INDEX IF NOT EXISTS idx_agents_worker_status ON agents(worker_status) WHERE worker_status IN ('starting', 'running', 'stopping')`,
+    `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_active ON sandbox_executions(status) WHERE status IN ('queued', 'started', 'running')`,
   ];
 
   for (const idx of indexes) {
@@ -347,10 +374,18 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
     max_agents: row.max_agents != null ? Number(row.max_agents) : null,
-    rate_limit_per_hour: row.rate_limit_per_hour != null ? Number(row.rate_limit_per_hour) : null,
-    daily_spend_limit_usd: row.daily_spend_limit_usd != null ? Number(row.daily_spend_limit_usd) : null,
-    execution_timeout_seconds: row.execution_timeout_seconds != null ? Number(row.execution_timeout_seconds) : null,
-    max_turns_per_execution: row.max_turns_per_execution != null ? Number(row.max_turns_per_execution) : null,
+    rate_limit_per_hour: row.rate_limit_per_hour != null
+      ? Number(row.rate_limit_per_hour)
+      : null,
+    daily_spend_limit_usd: row.daily_spend_limit_usd != null
+      ? Number(row.daily_spend_limit_usd)
+      : null,
+    execution_timeout_seconds: row.execution_timeout_seconds != null
+      ? Number(row.execution_timeout_seconds)
+      : null,
+    max_turns_per_execution: row.max_turns_per_execution != null
+      ? Number(row.max_turns_per_execution)
+      : null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -400,8 +435,11 @@ export async function getUserV2(userId: number): Promise<UserV2 | undefined> {
   return rowToUser(result[0]);
 }
 
-export async function getUserByEmailV2(email: string): Promise<UserV2 | undefined> {
-  const result = await sql`SELECT * FROM users WHERE email = ${email.toLowerCase()}`;
+export async function getUserByEmailV2(
+  email: string,
+): Promise<UserV2 | undefined> {
+  const result =
+    await sql`SELECT * FROM users WHERE email = ${email.toLowerCase()}`;
   if (result.length === 0) return undefined;
   return rowToUser(result[0]);
 }
@@ -409,7 +447,10 @@ export async function getUserByEmailV2(email: string): Promise<UserV2 | undefine
 /**
  * Update a user's per-hour email rate limit. Pass null to reset to default.
  */
-export async function updateUserRateLimit(userId: number, rateLimitPerHour: number | null) {
+export async function updateUserRateLimit(
+  userId: number,
+  rateLimitPerHour: number | null,
+) {
   await sql`
     UPDATE users SET rate_limit_per_hour = ${rateLimitPerHour}, updated_at = NOW()
     WHERE id = ${userId}
@@ -442,7 +483,10 @@ export async function updateUserSandboxId(
 /**
  * Update a user's daily spend limit in USD. Pass null to remove the limit.
  */
-export async function updateUserDailySpendLimit(userId: number, dailySpendLimitUsd: number | null) {
+export async function updateUserDailySpendLimit(
+  userId: number,
+  dailySpendLimitUsd: number | null,
+) {
   await sql`
     UPDATE users SET daily_spend_limit_usd = ${dailySpendLimitUsd}, updated_at = NOW()
     WHERE id = ${userId}
@@ -452,7 +496,10 @@ export async function updateUserDailySpendLimit(userId: number, dailySpendLimitU
 /**
  * Update a user's execution timeout in seconds. Pass null to reset to default.
  */
-export async function updateUserExecutionTimeout(userId: number, timeoutSeconds: number | null) {
+export async function updateUserExecutionTimeout(
+  userId: number,
+  timeoutSeconds: number | null,
+) {
   await sql`
     UPDATE users SET execution_timeout_seconds = ${timeoutSeconds}, updated_at = NOW()
     WHERE id = ${userId}
@@ -462,7 +509,10 @@ export async function updateUserExecutionTimeout(userId: number, timeoutSeconds:
 /**
  * Update a user's max turns per execution. Pass null to reset to default.
  */
-export async function updateUserMaxTurns(userId: number, maxTurns: number | null) {
+export async function updateUserMaxTurns(
+  userId: number,
+  maxTurns: number | null,
+) {
   await sql`
     UPDATE users SET max_turns_per_execution = ${maxTurns}, updated_at = NOW()
     WHERE id = ${userId}
@@ -482,7 +532,9 @@ export async function updateUserMaxAgents(
  * Get the effective agent limit for a user.
  * Returns the per-user override if set, otherwise the system default.
  */
-export function getEffectiveMaxAgents(user: { max_agents: number | null }): number {
+export function getEffectiveMaxAgents(
+  user: { max_agents: number | null },
+): number {
   return user.max_agents ?? MAX_AGENTS_PER_USER;
 }
 
@@ -507,13 +559,17 @@ export async function storePendingEmail(opts: {
 }): Promise<number> {
   const result = await sql`
     INSERT INTO pending_emails (user_id, subject, body, attachments_json, agent_address)
-    VALUES (${opts.userId}, ${opts.subject}, ${opts.body}, ${opts.attachmentsJson || null}, ${opts.agentAddress || 'agent@emaila.gent'})
+    VALUES (${opts.userId}, ${opts.subject}, ${opts.body}, ${
+    opts.attachmentsJson || null
+  }, ${opts.agentAddress || "agent@emaila.gent"})
     RETURNING id
   `;
   return result[0].id as number;
 }
 
-export async function getPendingEmails(userId: number): Promise<PendingEmail[]> {
+export async function getPendingEmails(
+  userId: number,
+): Promise<PendingEmail[]> {
   const rows = await sql`
     SELECT * FROM pending_emails WHERE user_id = ${userId} ORDER BY created_at ASC
   `;
@@ -534,10 +590,14 @@ export async function deletePendingEmails(userId: number) {
 
 // ============ EMAIL VERIFICATION TOKEN QUERIES ============
 
-export async function createEmailVerificationToken(userId: number): Promise<string> {
+export async function createEmailVerificationToken(
+  userId: number,
+): Promise<string> {
   const arr = new Uint8Array(32);
   crypto.getRandomValues(arr);
-  const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+  const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join(
+    "",
+  );
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
   await sql`
@@ -592,14 +652,23 @@ export async function addScheduledTask(opts: {
   const result = await sql`
     INSERT INTO scheduled_tasks (user_id, title, description, next_run_at, schedule_description, is_recurring, agent_id)
     VALUES (${opts.userId}, ${opts.title}, ${opts.description}, ${opts.nextRunAt},
-            ${opts.scheduleDescription || null}, ${opts.isRecurring ?? false}, ${opts.agentId ?? null})
+            ${opts.scheduleDescription || null}, ${
+    opts.isRecurring ?? false
+  }, ${opts.agentId ?? null})
     RETURNING id
   `;
   return result[0].id as number;
 }
 
 export async function getScheduledTasksDue(): Promise<
-  (ScheduledTask & { user_email: string; user_name: string | null; volume_slug: string | null; agent_id: number | null; agent_address: string | null; agent_name: string | null })[]
+  (ScheduledTask & {
+    user_email: string;
+    user_name: string | null;
+    volume_slug: string | null;
+    agent_id: number | null;
+    agent_address: string | null;
+    agent_name: string | null;
+  })[]
 > {
   // Atomically claim due tasks by setting status to 'running' in a single query.
   // This prevents concurrent cron invocations from picking up the same tasks.
@@ -640,7 +709,10 @@ export async function getScheduledTasksDue(): Promise<
   }));
 }
 
-export async function updateScheduledTaskStatus(taskId: number, status: string) {
+export async function updateScheduledTaskStatus(
+  taskId: number,
+  status: string,
+) {
   await sql`UPDATE scheduled_tasks SET status = ${status}, updated_at = NOW() WHERE id = ${taskId}`;
 }
 
@@ -668,19 +740,27 @@ export async function resetStaleRunningTasks(): Promise<number> {
   return result.length;
 }
 
-export async function deleteScheduledTask(taskId: number, userId: number): Promise<boolean> {
+export async function deleteScheduledTask(
+  taskId: number,
+  userId: number,
+): Promise<boolean> {
   const result = await sql`
     DELETE FROM scheduled_tasks WHERE id = ${taskId} AND user_id = ${userId} RETURNING id
   `;
   return result.length > 0;
 }
 
-export async function retryScheduledTask(taskId: number, userId: number): Promise<"retried" | "not_retryable" | "not_found"> {
+export async function retryScheduledTask(
+  taskId: number,
+  userId: number,
+): Promise<"retried" | "not_retryable" | "not_found"> {
   const task = await sql`
     SELECT id, status FROM scheduled_tasks WHERE id = ${taskId} AND user_id = ${userId}
   `;
   if (task.length === 0) return "not_found";
-  if (task[0].status !== "failed" && task[0].status !== "completed") return "not_retryable";
+  if (task[0].status !== "failed" && task[0].status !== "completed") {
+    return "not_retryable";
+  }
   await sql`
     UPDATE scheduled_tasks
     SET status = 'pending', next_run_at = NOW(), updated_at = NOW()
@@ -699,7 +779,9 @@ export async function rescheduleTask(taskId: number, nextRunAt: string) {
 
   const safeNextRunAt = nextDate > minDate ? nextRunAt : minDate.toISOString();
   if (safeNextRunAt !== nextRunAt) {
-    console.log(`⚠️ Adjusted next_run_at for task ${taskId}: ${nextRunAt} → ${safeNextRunAt} (was in the past or too soon)`);
+    console.log(
+      `⚠️ Adjusted next_run_at for task ${taskId}: ${nextRunAt} → ${safeNextRunAt} (was in the past or too soon)`,
+    );
   }
 
   await sql`
@@ -743,13 +825,17 @@ export async function updateScheduledTaskByTitle(
   const MIN_FUTURE_MS = 15 * 60 * 1000;
   const nextDate = new Date(nextRunAt);
   if (isNaN(nextDate.getTime())) {
-    console.warn(`⚠️ Invalid nextRunAt timestamp for task "${title}": ${nextRunAt}, rejecting`);
+    console.warn(
+      `⚠️ Invalid nextRunAt timestamp for task "${title}": ${nextRunAt}, rejecting`,
+    );
     return false;
   }
   const minDate = new Date(Date.now() + MIN_FUTURE_MS);
   const safeNextRunAt = nextDate > minDate ? nextRunAt : minDate.toISOString();
   if (safeNextRunAt !== nextRunAt) {
-    console.log(`⚠️ Adjusted next_run_at for task "${title}": ${nextRunAt} → ${safeNextRunAt} (was in the past or too soon)`);
+    console.log(
+      `⚠️ Adjusted next_run_at for task "${title}": ${nextRunAt} → ${safeNextRunAt} (was in the past or too soon)`,
+    );
   }
 
   const result = await sql`
@@ -778,11 +864,17 @@ export async function logSandboxExecution(opts: {
   taskTitle?: string;
   taskDescription?: string;
 }): Promise<number> {
-  const truncatedTaskTitle = opts.taskTitle ? opts.taskTitle.slice(0, 1_000) : null;
-  const truncatedTaskDescription = opts.taskDescription ? opts.taskDescription.slice(0, 50_000) : null;
+  const truncatedTaskTitle = opts.taskTitle
+    ? opts.taskTitle.slice(0, 1_000)
+    : null;
+  const truncatedTaskDescription = opts.taskDescription
+    ? opts.taskDescription.slice(0, 50_000)
+    : null;
   const result = await sql`
     INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description)
-    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${opts.agentId ?? null}, ${truncatedTaskTitle}, ${truncatedTaskDescription})
+    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${
+    opts.agentId ?? null
+  }, ${truncatedTaskTitle}, ${truncatedTaskDescription})
     RETURNING id
   `;
   return result[0].id as number;
@@ -797,10 +889,13 @@ export async function completeSandboxExecution(
     elapsedMs?: number;
     errorMessage?: string;
     logOutput?: string;
+    stopReason?: string;
   },
 ) {
   // Truncate log output to 1MB to avoid bloating the database
-  const logOutput = result.logOutput ? result.logOutput.slice(0, 1_000_000) : null;
+  const logOutput = result.logOutput
+    ? result.logOutput.slice(0, 1_000_000)
+    : null;
   await sql`
     UPDATE sandbox_executions
     SET status = ${result.status},
@@ -809,6 +904,7 @@ export async function completeSandboxExecution(
         elapsed_ms = ${result.elapsedMs ?? null},
         error_message = ${result.errorMessage ?? null},
         log_output = ${logOutput},
+        stop_reason = ${result.stopReason ?? null},
         completed_at = NOW()
     WHERE id = ${executionId}
   `;
@@ -888,7 +984,9 @@ export async function getSandboxExecutionAdmin(
  * Check/claim a fingerprint for deduplication.
  * Returns true if this email should be processed (first time seen).
  */
-export async function claimEmailProcessing(fingerprint: string): Promise<boolean> {
+export async function claimEmailProcessing(
+  fingerprint: string,
+): Promise<boolean> {
   // Clean up old entries (older than 1 hour)
   await sql`DELETE FROM email_dedup WHERE created_at < NOW() - INTERVAL '1 hour'`;
 
@@ -898,7 +996,10 @@ export async function claimEmailProcessing(fingerprint: string): Promise<boolean
     return true;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    if (errMsg.includes("unique") || errMsg.includes("duplicate") || errMsg.includes("23505")) {
+    if (
+      errMsg.includes("unique") || errMsg.includes("duplicate") ||
+      errMsg.includes("23505")
+    ) {
       return false;
     }
     console.warn(`⚠️ Dedup check error (allowing processing): ${errMsg}`);
@@ -919,6 +1020,11 @@ export interface AgentV2 {
   volume_region: string;
   sandbox_snapshot: string;
   sandbox_id: string | null;
+  worker_pid: number | null;
+  worker_status: "idle" | "starting" | "running" | "stopping";
+  worker_session_id: string | null;
+  worker_started_at: string | null;
+  worker_last_heartbeat_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -935,6 +1041,15 @@ function rowToAgent(row: Record<string, unknown>): AgentV2 {
     volume_region: (row.volume_region as string) || "ord",
     sandbox_snapshot: (row.sandbox_snapshot as string) || "agent-toolchain-v1",
     sandbox_id: (row.sandbox_id as string) || null,
+    worker_pid: row.worker_pid != null ? Number(row.worker_pid) : null,
+    worker_status: (row.worker_status as AgentV2["worker_status"]) || "idle",
+    worker_session_id: (row.worker_session_id as string) || null,
+    worker_started_at: row.worker_started_at
+      ? String(row.worker_started_at)
+      : null,
+    worker_last_heartbeat_at: row.worker_last_heartbeat_at
+      ? String(row.worker_last_heartbeat_at)
+      : null,
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
@@ -1004,13 +1119,18 @@ export async function getOrCreateAgent(
 
     // Default agent is always allowed — skip limit check
     if (!isDefault) {
-      const [userRow] = await tx`SELECT max_agents FROM users WHERE id = ${userId}`;
-      const effectiveLimit = getEffectiveMaxAgents({ max_agents: userRow?.max_agents ?? null });
+      const [userRow] =
+        await tx`SELECT max_agents FROM users WHERE id = ${userId}`;
+      const effectiveLimit = getEffectiveMaxAgents({
+        max_agents: userRow?.max_agents ?? null,
+      });
       const [countRow] = await tx`
         SELECT COUNT(*)::int AS agent_count FROM agents WHERE user_id = ${userId}
       `;
       if (countRow.agent_count >= effectiveLimit) {
-        console.log(`🚫 User ${userId} hit agent limit (${countRow.agent_count}/${effectiveLimit}), rejecting ${addr}`);
+        console.log(
+          `🚫 User ${userId} hit agent limit (${countRow.agent_count}/${effectiveLimit}), rejecting ${addr}`,
+        );
         throw new AgentLimitError(userId, effectiveLimit);
       }
     }
@@ -1023,7 +1143,9 @@ export async function getOrCreateAgent(
     `;
 
     if (insertResult.length > 0) {
-      console.log(`🤖 Created new agent "${agentName}" (${addr}) for user ${userId}`);
+      console.log(
+        `🤖 Created new agent "${agentName}" (${addr}) for user ${userId}`,
+      );
       return { agent: rowToAgent(insertResult[0]), isNew: true };
     }
 
@@ -1032,7 +1154,9 @@ export async function getOrCreateAgent(
       SELECT * FROM agents WHERE user_id = ${userId} AND agent_address = ${addr}
     `;
     if (raced.length === 0) {
-      throw new Error(`Agent record for user_id=${userId}, agent_address=${addr} not found after conflict`);
+      throw new Error(
+        `Agent record for user_id=${userId}, agent_address=${addr} not found after conflict`,
+      );
     }
     return { agent: rowToAgent(raced[0]), isNew: false };
   });
@@ -1040,20 +1164,26 @@ export async function getOrCreateAgent(
   return result;
 }
 
-export async function getAgentById(agentId: number): Promise<AgentV2 | undefined> {
+export async function getAgentById(
+  agentId: number,
+): Promise<AgentV2 | undefined> {
   const result = await sql`SELECT * FROM agents WHERE id = ${agentId}`;
   if (result.length === 0) return undefined;
   return rowToAgent(result[0]);
 }
 
-export async function getDefaultAgent(userId: number): Promise<AgentV2 | undefined> {
-  const result = await sql`SELECT * FROM agents WHERE user_id = ${userId} AND is_default = true`;
+export async function getDefaultAgent(
+  userId: number,
+): Promise<AgentV2 | undefined> {
+  const result =
+    await sql`SELECT * FROM agents WHERE user_id = ${userId} AND is_default = true`;
   if (result.length === 0) return undefined;
   return rowToAgent(result[0]);
 }
 
 export async function getUserAgents(userId: number): Promise<AgentV2[]> {
-  const rows = await sql`SELECT * FROM agents WHERE user_id = ${userId} ORDER BY is_default DESC, created_at ASC`;
+  const rows =
+    await sql`SELECT * FROM agents WHERE user_id = ${userId} ORDER BY is_default DESC, created_at ASC`;
   return rows.map((row) => rowToAgent(row));
 }
 
@@ -1094,7 +1224,9 @@ export async function deleteAgent(
     WHERE id = ${agentId} AND user_id = ${userId}
   `;
   if (!agent) return { deleted: false, error: "Agent not found" };
-  if (agent.is_default) return { deleted: false, error: "Cannot delete the default agent" };
+  if (agent.is_default) {
+    return { deleted: false, error: "Cannot delete the default agent" };
+  }
 
   await sql.begin(async (tx) => {
     await tx`DELETE FROM scheduled_tasks WHERE agent_id = ${agentId}`;
@@ -1102,7 +1234,9 @@ export async function deleteAgent(
     await tx`DELETE FROM agents WHERE id = ${agentId} AND user_id = ${userId}`;
   });
 
-  console.log(`🗑️ Deleted agent "${agent.agent_name}" (id=${agentId}) for user ${userId}`);
+  console.log(
+    `🗑️ Deleted agent "${agent.agent_name}" (id=${agentId}) for user ${userId}`,
+  );
   return { deleted: true };
 }
 
@@ -1150,7 +1284,9 @@ export async function checkDailySpendLimit(
   userDailyLimit?: number | null,
 ): Promise<{ allowed: boolean; spent: number; limit: number }> {
   // undefined means "use default", null means "no limit"
-  const limit = userDailyLimit === undefined ? DEFAULT_DAILY_SPEND_LIMIT_USD : userDailyLimit;
+  const limit = userDailyLimit === undefined
+    ? DEFAULT_DAILY_SPEND_LIMIT_USD
+    : userDailyLimit;
   const [row] = await sql`
     SELECT COALESCE(SUM(cost_usd), 0) as spent
     FROM sandbox_executions
@@ -1168,10 +1304,14 @@ export async function checkDailySpendLimit(
  * Cooldown: 1 per 10 minutes. Uses INSERT ... SELECT to avoid TOCTOU races.
  * Returns the token string if created, or null if rate limited.
  */
-export async function tryCreateVerificationToken(userId: number): Promise<string | null> {
+export async function tryCreateVerificationToken(
+  userId: number,
+): Promise<string | null> {
   const arr = new Uint8Array(32);
   crypto.getRandomValues(arr);
-  const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+  const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join(
+    "",
+  );
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
   // Atomic: only insert if no token was created in the last 10 minutes
@@ -1260,4 +1400,213 @@ export async function updateAgentSandboxId(
   await sql`
     UPDATE agents SET sandbox_id = ${sandboxId}, updated_at = NOW() WHERE id = ${agentId}
   `;
+}
+
+// ============ WORKER STATE MANAGEMENT ============
+
+export async function updateAgentWorkerState(
+  agentId: number,
+  state: {
+    sandboxId?: string | null;
+    workerPid?: number | null;
+    workerStatus?: AgentV2["worker_status"];
+    workerSessionId?: string | null;
+    workerStartedAt?: string | null;
+    workerLastHeartbeatAt?: string | null;
+  },
+) {
+  await sql`
+    UPDATE agents SET
+      sandbox_id = COALESCE(${state.sandboxId ?? null}, sandbox_id),
+      worker_pid = COALESCE(${state.workerPid ?? null}, worker_pid),
+      worker_status = COALESCE(${state.workerStatus ?? null}, worker_status),
+      worker_session_id = COALESCE(${
+    state.workerSessionId ?? null
+  }, worker_session_id),
+      worker_started_at = COALESCE(${
+    state.workerStartedAt ?? null
+  }, worker_started_at),
+      worker_last_heartbeat_at = COALESCE(${
+    state.workerLastHeartbeatAt ?? null
+  }, worker_last_heartbeat_at),
+      updated_at = NOW()
+    WHERE id = ${agentId}
+  `;
+}
+
+export async function clearAgentWorkerState(agentId: number) {
+  await sql`
+    UPDATE agents SET
+      worker_pid = NULL,
+      worker_status = 'idle',
+      worker_session_id = NULL,
+      worker_started_at = NULL,
+      worker_last_heartbeat_at = NULL,
+      updated_at = NOW()
+    WHERE id = ${agentId}
+  `;
+}
+
+/**
+ * Get agents with stale worker leases (heartbeat older than threshold).
+ */
+export async function getStaleWorkerAgents(
+  staleThresholdSeconds: number,
+): Promise<AgentV2[]> {
+  const rows = await sql`
+    SELECT * FROM agents
+    WHERE worker_status IN ('starting', 'running')
+      AND worker_last_heartbeat_at < NOW() - INTERVAL '1 second' * ${staleThresholdSeconds}
+  `;
+  return rows.map((row) => rowToAgent(row));
+}
+
+// ============ EXECUTION HELPERS (WORKER MODEL) ============
+
+/**
+ * Create an execution record with an initial status (supports 'queued').
+ */
+export async function logSandboxExecutionWithStatus(opts: {
+  userId: number;
+  triggerType: "email" | "scheduled_task" | "admin";
+  triggerId?: string;
+  agentId?: number;
+  taskTitle?: string;
+  taskDescription?: string;
+  status?: string;
+}): Promise<number> {
+  const truncatedTaskTitle = opts.taskTitle
+    ? opts.taskTitle.slice(0, 1_000)
+    : null;
+  const truncatedTaskDescription = opts.taskDescription
+    ? opts.taskDescription.slice(0, 50_000)
+    : null;
+  const status = opts.status || "started";
+  const result = await sql`
+    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description, status)
+    VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${
+    opts.agentId ?? null
+  }, ${truncatedTaskTitle}, ${truncatedTaskDescription}, ${status})
+    RETURNING id
+  `;
+  return result[0].id as number;
+}
+
+/**
+ * Update execution sandbox_id for tracking.
+ */
+export async function updateExecutionSandboxId(
+  executionId: number,
+  sandboxId: string | null,
+) {
+  await sql`
+    UPDATE sandbox_executions SET sandbox_id = ${sandboxId} WHERE id = ${executionId}
+  `;
+}
+
+/**
+ * Update execution status and log output in one query.
+ */
+export async function updateExecutionLiveState(
+  executionId: number,
+  update: { status?: string; logOutput?: string },
+) {
+  if (update.status && update.logOutput) {
+    const truncated = update.logOutput.slice(0, 1_000_000);
+    await sql`
+      UPDATE sandbox_executions
+      SET status = ${update.status}, log_output = ${truncated}
+      WHERE id = ${executionId}
+    `;
+  } else if (update.status) {
+    await sql`
+      UPDATE sandbox_executions SET status = ${update.status} WHERE id = ${executionId}
+    `;
+  } else if (update.logOutput) {
+    const truncated = update.logOutput.slice(0, 1_000_000);
+    await sql`
+      UPDATE sandbox_executions SET log_output = ${truncated} WHERE id = ${executionId}
+    `;
+  }
+}
+
+/**
+ * Append a log chunk to an execution's log_output.
+ */
+export async function appendExecutionLog(
+  executionId: number,
+  logChunk: string,
+  status?: string,
+) {
+  const safeChunk = logChunk.slice(0, 500_000); // limit chunk size
+  if (status) {
+    await sql`
+      UPDATE sandbox_executions
+      SET log_output = LEFT(COALESCE(log_output, '') || ${safeChunk}, 1000000),
+          status = ${status}
+      WHERE id = ${executionId}
+    `;
+  } else {
+    await sql`
+      UPDATE sandbox_executions
+      SET log_output = LEFT(COALESCE(log_output, '') || ${safeChunk}, 1000000)
+      WHERE id = ${executionId}
+    `;
+  }
+}
+
+/**
+ * Mark an execution as force-stopped.
+ */
+export async function forceStopExecution(
+  executionId: number,
+): Promise<boolean> {
+  const result = await sql`
+    UPDATE sandbox_executions SET
+      status = 'failure',
+      stop_reason = 'force_stopped',
+      error_message = 'Force stopped by admin',
+      completed_at = NOW()
+    WHERE id = ${executionId} AND status IN ('queued', 'started', 'running')
+  `;
+  return result.count > 0;
+}
+
+/**
+ * Get a sandbox execution by ID (without user restriction).
+ */
+export async function getSandboxExecutionById(
+  executionId: number,
+): Promise<Record<string, unknown> | null> {
+  const rows = await sql`
+    SELECT se.*, a.agent_name, a.agent_address, u.email as user_email
+    FROM sandbox_executions se
+    LEFT JOIN agents a ON se.agent_id = a.id
+    JOIN users u ON se.user_id = u.id
+    WHERE se.id = ${executionId}
+  `;
+  if (rows.length === 0) return null;
+  return rows[0] as Record<string, unknown>;
+}
+
+/**
+ * Get a scheduled task by ID.
+ */
+export async function getScheduledTaskById(
+  taskId: number,
+): Promise<ScheduledTask | null> {
+  const rows = await sql`SELECT * FROM scheduled_tasks WHERE id = ${taskId}`;
+  if (rows.length === 0) return null;
+  return {
+    id: rows[0].id as number,
+    user_id: rows[0].user_id as number,
+    title: rows[0].title as string,
+    description: rows[0].description as string,
+    next_run_at: String(rows[0].next_run_at),
+    schedule_description: (rows[0].schedule_description as string) || null,
+    is_recurring: rows[0].is_recurring === true,
+    status: rows[0].status as string,
+    created_at: String(rows[0].created_at),
+    updated_at: String(rows[0].updated_at),
+  };
 }
