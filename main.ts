@@ -12,6 +12,8 @@
  *   GET  /admin               — Admin dashboard
  *   GET  /admin/user/:email   — Admin user detail
  *   POST /admin/update-max-agents — Update user agent limit
+ *   POST /admin/agent/:id/kill-sandbox — Kill an agent's sandbox
+ *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream
@@ -78,6 +80,7 @@ import {
   dispatchSandboxTask,
   downloadAgentVolume,
   exposeSandboxSsh,
+  forceStopWorker,
   isExecutionRunning,
   readRunningExecutionLog,
 } from "./lib/sandbox-orchestrator.ts";
@@ -652,6 +655,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           pendingVerifResult,
           pendingTasksResult,
           recentExecutions,
+          activeSandboxesResult,
         ] = await Promise.all([
           sql`SELECT * FROM users ORDER BY created_at DESC`,
           sql`SELECT COUNT(*) as count FROM users`,
@@ -665,6 +669,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
               JOIN users u ON se.user_id = u.id
               LEFT JOIN agents a ON se.agent_id = a.id
               ORDER BY se.created_at DESC LIMIT 100`,
+          sql`SELECT COUNT(*) as count FROM agents WHERE sandbox_id IS NOT NULL`,
         ]);
 
         return adminDashboardContent({
@@ -680,6 +685,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           costPerUser: costPerUser as unknown as Record<string, unknown>[],
           pendingVerifications: Number(pendingVerifResult[0].count),
           pendingTasks: Number(pendingTasksResult[0].count),
+          activeSandboxes: Number(activeSandboxesResult[0].count),
         });
       });
     }
@@ -896,6 +902,66 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
       return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
     }
+
+    // ============ ADMIN: Kill a specific agent's sandbox ============
+
+    const killSandboxMatch = url.pathname.match(
+      /^\/admin\/agent\/(\d+)\/kill-sandbox$/,
+    );
+    if (killSandboxMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const agentId = parseInt(killSandboxMatch[1], 10);
+      const agent = await getAgentById(agentId);
+      if (!agent) {
+        return jsonResponse({ error: "Agent not found" }, 404);
+      }
+
+      const sandboxId = agent.sandbox_id;
+
+      // Fail any running executions for this agent
+      const runningExecs = await sql`
+        SELECT id FROM sandbox_executions
+        WHERE agent_id = ${agentId}
+          AND status IN ('queued', 'started', 'running')
+      `;
+      for (const exec of runningExecs) {
+        await forceStopWorker(agentId, exec.id as number);
+      }
+
+      // If no running executions, still kill the sandbox
+      if (runningExecs.length === 0 && sandboxId) {
+        await forceStopWorker(agentId);
+      }
+
+      console.log(
+        `🔴 Admin ${user.email} killed sandbox for agent ${agentId} (${agent.agent_name}), was: ${sandboxId}`,
+      );
+
+      return jsonResponse({
+        ok: true,
+        sandbox_killed: sandboxId,
+        executions_stopped: runningExecs.length,
+      });
+    }
+
+    // ============ ADMIN: Audit/sync all sandbox state ============
+
+    if (url.pathname === "/admin/sync-sandboxes" && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      console.log(
+        `🔍 Admin ${user.email} triggered manual sandbox sync`,
+      );
+      const result = await monitorSandboxes();
+
+      return jsonResponse({ ok: true, ...result });
+    }
+
 
     // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
 

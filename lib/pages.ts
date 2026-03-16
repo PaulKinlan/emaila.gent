@@ -883,6 +883,7 @@ interface AdminDashboardData {
   costPerUser: Record<string, unknown>[];
   pendingVerifications: number;
   pendingTasks: number;
+  activeSandboxes: number;
 }
 
 /** Admin dashboard content only — for use with streamingHtmlResponse. */
@@ -896,6 +897,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     costPerUser,
     pendingVerifications,
     pendingTasks,
+    activeSandboxes,
   } = data;
 
   const stats = `
@@ -907,6 +909,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
   }</div><div class="stat-label">Total Cost</div></div>
       <div class="card stat"><div class="stat-value">${pendingVerifications}</div><div class="stat-label">Pending Verifications</div></div>
       <div class="card stat"><div class="stat-value">${pendingTasks}</div><div class="stat-label">Pending Tasks</div></div>
+      <div class="card stat"><div class="stat-value">${activeSandboxes}</div><div class="stat-label">Active Sandboxes</div></div>
     </div>`;
 
   let costPerUserHtml: string;
@@ -1023,6 +1026,39 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     <h1>Admin Dashboard</h1>
     <p class="subtitle">System-wide overview across all users.</p>
     ${stats}
+    <div class="card">
+      <div class="card-header"><h2>Admin Actions</h2></div>
+      <div style="padding: 0 1.5rem 1.5rem;">
+        <p class="text-muted text-sm" style="margin-bottom: 12px;">Health-check all sandboxes recorded in the database. Cleans up stale references, recovers stuck workers, and times out stuck executions.</p>
+        <button id="sync-sandboxes-btn" style="padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em;">Sync Sandbox State</button>
+        <span id="sync-sandboxes-result" style="margin-left: 12px; font-size: 0.9em;"></span>
+      </div>
+      <script>
+        document.getElementById('sync-sandboxes-btn').addEventListener('click', async function() {
+          const btn = this;
+          const result = document.getElementById('sync-sandboxes-result');
+          btn.disabled = true;
+          btn.textContent = 'Syncing...';
+          result.textContent = '';
+          try {
+            const res = await fetch('/admin/sync-sandboxes', { method: 'POST' });
+            const data = await res.json();
+            if (data.ok) {
+              result.style.color = 'var(--green)';
+              result.textContent = 'Done — ' + data.totalChecked + ' checked, ' + data.healthy + ' healthy, ' + data.staleCleaned + ' stale cleaned, ' + data.staleWorkers + ' stale workers, ' + data.timedOutExecutions + ' timed out.';
+            } else {
+              result.style.color = 'var(--red)';
+              result.textContent = 'Unexpected response.';
+            }
+          } catch (err) {
+            result.style.color = 'var(--red)';
+            result.textContent = 'Error: ' + err.message;
+          }
+          btn.disabled = false;
+          btn.textContent = 'Sync Sandbox State';
+        });
+      </script>
+    </div>
     <div class="card"><div class="card-header"><h2>Cost Per User</h2></div>${costPerUserHtml}</div>
     <div class="card"><div class="card-header"><h2>All Users</h2></div>
       <div style="overflow-x: auto;"><table><thead><tr><th>Email</th><th>Name</th><th>Status</th><th>Volume</th><th>Joined</th></tr></thead><tbody>${userRows}</tbody></table></div>
@@ -1150,15 +1186,59 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
       const defaultBadge = a.is_default
         ? ` <span class="badge badge-running">default</span>`
         : "";
+      const sandboxInfo = a.sandbox_id
+        ? `<span class="badge badge-success">Running</span> <span class="mono text-sm">${
+          escapeHtml(a.sandbox_id.slice(0, 12))
+        }...</span>`
+        : `<span class="badge badge-pending">None</span>`;
+      const workerInfo = a.worker_status === "running"
+        ? `<span class="badge badge-success">running</span>`
+        : a.worker_status === "starting"
+        ? `<span class="badge badge-running">starting</span>`
+        : `<span class="badge badge-pending">idle</span>`;
+      const killBtn = a.sandbox_id
+        ? `<button class="kill-sandbox-btn" data-agent-id="${a.id}" data-agent-name="${
+          escapeHtml(a.agent_name)
+        }" style="padding: 4px 10px; background: var(--red, #e53e3e); color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 0.8em;">Kill</button>`
+        : "";
       return `<tr>
         <td><strong>${escapeHtml(a.agent_name)}</strong>${defaultBadge}</td>
         <td class="mono text-sm">${escapeHtml(a.agent_address)}</td>
         <td>${volInfo}</td>
+        <td>${sandboxInfo}</td>
+        <td>${workerInfo}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
+        <td>${killBtn}</td>
       </tr>`;
     }).join("");
     agentsHtml =
-      `<div style="overflow-x: auto;"><table><thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Created</th></tr></thead><tbody>${agentRows}</tbody></table></div>`;
+      `<div style="overflow-x: auto;"><table><thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Sandbox</th><th>Worker</th><th>Created</th><th>Actions</th></tr></thead><tbody>${agentRows}</tbody></table></div>
+      <script>
+        document.querySelectorAll('.kill-sandbox-btn').forEach(function(btn) {
+          btn.addEventListener('click', async function() {
+            var agentId = this.dataset.agentId;
+            var agentName = this.dataset.agentName;
+            if (!confirm('Kill sandbox for agent "' + agentName + '"? This will terminate the sandbox and stop any running executions.')) return;
+            this.disabled = true;
+            this.textContent = 'Killing...';
+            try {
+              var res = await fetch('/admin/agent/' + agentId + '/kill-sandbox', { method: 'POST' });
+              var data = await res.json();
+              if (data.ok) {
+                window.location.reload();
+              } else {
+                alert('Failed: ' + (data.error || 'Unknown error'));
+                this.disabled = false;
+                this.textContent = 'Kill';
+              }
+            } catch (err) {
+              alert('Error: ' + err.message);
+              this.disabled = false;
+              this.textContent = 'Kill';
+            }
+          });
+        });
+      </script>`;
   }
 
   return `
