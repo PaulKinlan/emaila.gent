@@ -1023,39 +1023,6 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     <h1>Admin Dashboard</h1>
     <p class="subtitle">System-wide overview across all users.</p>
     ${stats}
-    <div class="card">
-      <div class="card-header"><h2>Admin Actions</h2></div>
-      <div style="padding: 0 1.5rem 1.5rem;">
-        <p class="text-muted text-sm" style="margin-bottom: 12px;">Seed proactive suggestion tasks for all verified users who don't already have one scheduled.</p>
-        <button id="backfill-btn" style="padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em;">Backfill Proactive Suggestions</button>
-        <span id="backfill-result" style="margin-left: 12px; font-size: 0.9em;"></span>
-      </div>
-      <script>
-        document.getElementById('backfill-btn').addEventListener('click', async function() {
-          const btn = this;
-          const result = document.getElementById('backfill-result');
-          btn.disabled = true;
-          btn.textContent = 'Running...';
-          result.textContent = '';
-          try {
-            const res = await fetch('/admin/backfill-proactive', { method: 'POST' });
-            const data = await res.json();
-            if (data.ok) {
-              result.style.color = 'var(--green)';
-              result.textContent = 'Done — ' + data.tasks_seeded + ' task(s) seeded for ' + data.verified_users + ' verified user(s).';
-            } else {
-              result.style.color = 'var(--red)';
-              result.textContent = 'Unexpected response.';
-            }
-          } catch (err) {
-            result.style.color = 'var(--red)';
-            result.textContent = 'Error: ' + err.message;
-          }
-          btn.disabled = false;
-          btn.textContent = 'Backfill Proactive Suggestions';
-        });
-      </script>
-    </div>
     <div class="card"><div class="card-header"><h2>Cost Per User</h2></div>${costPerUserHtml}</div>
     <div class="card"><div class="card-header"><h2>All Users</h2></div>
       <div style="overflow-x: auto;"><table><thead><tr><th>Email</th><th>Name</th><th>Status</th><th>Volume</th><th>Joined</th></tr></thead><tbody>${userRows}</tbody></table></div>
