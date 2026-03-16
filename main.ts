@@ -76,11 +76,10 @@ import {
   streamingHtmlResponse,
 } from "./lib/pages.ts";
 import {
+  dispatchSandboxTask,
   downloadAgentVolume,
-  executeSandboxTask,
   exposeSandboxSsh,
   isExecutionRunning,
-  preCreateExecution,
   readRunningExecutionLog,
 } from "./lib/sandbox-orchestrator.ts";
 import {
@@ -89,7 +88,7 @@ import {
   sendEmail,
   verifyWebhookSignature,
 } from "./lib/email.ts";
-import { marked } from "marked";
+
 import {
   handleInboundEmail,
   handleSandboxCallback,
@@ -551,68 +550,29 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         `🔄 ${sessionUser.email} retrying execution #${executionId} for agent ${agent.agent_name}`,
       );
 
-      // Pre-create execution record so we can return the ID immediately
+      // Dispatch via queue-worker (non-blocking, results come back via callback)
       const retryTask = {
         title: taskTitle || "(retry)",
         description: taskDescription || "",
+        context: execUser.email,
       };
-      const retryTrigger = { type: "email" as const };
-      const newExecutionId = await preCreateExecution(
+      const retryTrigger = {
+        type: "email" as const,
+        triggerId: execution.trigger_id as string | null,
+      };
+
+      const result = await dispatchSandboxTask(
         execUser,
         agent,
         retryTask,
         retryTrigger,
+        baseUrl,
       );
-
-      // Fire and forget — run in background so the API responds immediately
-      (async () => {
-        try {
-          const result = await executeSandboxTask(
-            execUser,
-            agent,
-            retryTask,
-            retryTrigger,
-            0,
-            newExecutionId,
-          );
-
-          // Send result email to execution owner
-          if (result.response) {
-            const fromAddr = `${agent.agent_name} <${agent.agent_address}>`;
-            const htmlBody = await marked.parse(result.response);
-            const htmlWrapped = `<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 680px; margin: 0 auto; padding: 16px;">
-<style>
-  pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
-  code { background: #f4f4f4; padding: 2px 5px; border-radius: 3px; font-size: 0.9em; }
-  pre code { background: none; padding: 0; }
-  blockquote { border-left: 3px solid #ccc; margin-left: 0; padding-left: 12px; color: #666; }
-  a { color: #0066cc; }
-</style>
-${htmlBody}
-</body></html>`;
-            await sendEmail({
-              from: fromAddr,
-              to: execUser.email,
-              subject: `Re: ${taskTitle || "(retry)"}`,
-              text: result.response,
-              html: htmlWrapped,
-              replyTo: agent.agent_address,
-            });
-          }
-          console.log(
-            `✅ Retry of execution #${executionId} completed: success=${result.success}`,
-          );
-        } catch (err) {
-          console.error(`❌ Retry of execution #${executionId} failed:`, err);
-        }
-      })();
 
       return jsonResponse({
         ok: true,
         message: "Retry started",
-        executionId: newExecutionId,
+        executionId: result.executionId,
       });
     }
 
