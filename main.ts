@@ -211,6 +211,11 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     if (url.pathname === "/webhook/email" && req.method === "POST") {
       try {
         const body = await req.text();
+        console.log(
+          `📨 Webhook /webhook/email hit: content-length=${body.length} svix-id=${
+            req.headers.get("svix-id") ?? "n/a"
+          }`,
+        );
 
         // Verify webhook signature (if secret is configured)
         const isValid = await verifyWebhookSignature(body, req.headers);
