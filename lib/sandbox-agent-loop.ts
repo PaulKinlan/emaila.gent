@@ -228,7 +228,7 @@ async function* withIdleTimeout(generator, idleTimeoutMs) {
 }
 
 async function ensureDirs() {
-  for (const dir of [INBOX, OUTBOX, RESULTS_DIR, join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh"), join(HOME, "scripts")]) {
+  for (const dir of [INBOX, OUTBOX, RESULTS_DIR, join(HOME, ".agent-history"), join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh"), join(HOME, "scripts")]) {
     await mkdir(dir, { recursive: true });
   }
 }
@@ -435,6 +435,7 @@ async function main() {
   parts.push("---");
   parts.push("Process the above tasks following the instructions in CLAUDE.md.");
   parts.push("After completing the main work, briefly consider whether this cycle revealed patterns worth adapting to (new directories, updated workflows in CLAUDE.md, scripts to automate recurring work). Make any small adaptations that would improve future cycles.");
+  parts.push("Finally, append an interaction journal entry to /home/app/.agent-history/YYYY-MM.jsonl (using the current year-month, e.g. 2026-03.jsonl). Each entry is a single JSON line appended to the file (do not overwrite): {\\\"ts\\\":\\\"<ISO timestamp>\\\",\\\"trigger\\\":\\\"email|scheduled_task\\\",\\\"subject\\\":\\\"<task subject, max 200 chars>\\\",\\\"topics\\\":[\\\"<1-5 key topics>\\\"],\\\"actions\\\":[\\\"<what you did>\\\"]}. Use standard action verbs: web_search, wrote_memory, updated_todo, created_file, ran_code, cloned_repo, scheduled_task, sent_response.");
   parts.push("When done, exit.");
 
   const userPrompt = parts.join("\\n\\n");

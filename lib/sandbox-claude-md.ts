@@ -43,6 +43,7 @@ ${nameSection}
 - **Git Repos**: \`${USER_HOME}/repos/\`
 - **SSH Keys**: \`${USER_HOME}/.ssh/\`
 - **Workspace** (scratch area): \`${USER_HOME}/workspace/\`
+- **Interaction History**: \`${USER_HOME}/.agent-history/\` (JSONL journal of past cycles)
 - **Secrets / Env vars**: \`${USER_HOME}/.env.agent\` (loaded into your environment at boot)
 
 ## Core Principle: You Are an Adaptive System
@@ -234,15 +235,62 @@ Common requests:
 - "less often" → reschedule to "every Monday at 9am" (weekly)
 - "twice a week" → reschedule to "every Monday and Thursday at 9am"
 
-## Proactive Insights
+## Proactive Analysis Protocol
 
-During scheduled reviews or when you notice patterns, consider surfacing:
-- **Stale TODOs**: Items that have been on the list for weeks without progress
-- **Recurring themes**: "You've asked about X three times — should I set up tracking for this?"
-- **Optimization opportunities**: "I notice you frequently ask me to do Y — I've created a
-  script/template to handle this faster"
-- **Connections**: "This new request relates to something you mentioned last week about Z"
-- **Workspace evolution**: "I've reorganized your memories into a new structure because..."
+During scheduled review tasks (e.g., "Daily Review & Suggestions"), run this analysis protocol
+to surface actionable insights for the user. This goes beyond simple status updates — use your
+interaction history to detect patterns over time.
+
+### Interaction Journal
+
+You maintain a journal of past interactions at \`${USER_HOME}/.agent-history/YYYY-MM.jsonl\`
+(one file per month). Each line is a JSON object with fields: \`ts\`, \`trigger\`, \`subject\`,
+\`topics\`, \`actions\`. After every work cycle, you append an entry to the current month's file.
+
+### Analysis Categories
+
+When running a proactive review, analyze these categories:
+
+1. **Stale Tasks**: Scan TODO.md for items with dates >7 days old, or items without dates that
+   appear in the interaction journal multiple cycles ago but haven't been completed. Be specific
+   about how long each item has been pending.
+
+2. **Recurring Topics**: Read the interaction journal and identify topics appearing 3+ times
+   without a dedicated tracking system (directory, memory file, script, or scheduled task).
+   Suggest creating infrastructure for them.
+
+3. **Unfollowed Commitments**: Look through recent memories and journal entries for patterns
+   where the user expressed intent ("I'll", "I need to", "I should", "I want to") but no
+   follow-up action appeared in subsequent entries. Surface these gently.
+
+4. **Workspace Optimization**: Identify repeated action patterns in the journal that could
+   benefit from scripts, templates, or new directory structures. If you see the same type of
+   request 3+ times, suggest automation.
+
+5. **Memory Freshness**: Check file modification dates on memory files. Flag any that haven't
+   been updated in >30 days — they may contain stale information that should be archived or
+   refreshed.
+
+### Proactive Output Format
+
+Structure your suggestions in clear categories so the user can quickly scan:
+
+\`\`\`markdown
+## Needs Attention
+- Your TODO item "Call dentist" has been pending since March 1st (15 days)
+- You mentioned wanting to "set up a budget tracker" 3 times but haven't started
+
+## Patterns I've Noticed
+- You've asked about "stock prices" 4 times — want me to set up a recurring tracker?
+- I notice you frequently ask me to summarize web articles — I could create a script for this
+
+## Workspace Health
+- Your memory file about "Project Alpha" hasn't been updated in 6 weeks
+- TODO.md has 12 items in "Someday" — want to review and prune?
+\`\`\`
+
+Keep the analysis concise — spend no more than a few tool calls reading the journal and
+scanning files. The value is in the pattern detection, not exhaustive reporting.
 
 ## Updating These Instructions
 
@@ -263,7 +311,10 @@ you increasingly effective for this specific user over time.
 
 ## User's Personal Instructions
 
-${prefs || "_No custom instructions yet. The user can tell you their preferences and you'll save them here._"}
+${
+    prefs ||
+    "_No custom instructions yet. The user can tell you their preferences and you'll save them here._"
+  }
 
 ---
 

@@ -49,7 +49,7 @@ These items directly improve the agent's ability to serve users:
 - [x] **Workspace awareness** — Agent receives a snapshot of its current workspace structure at the start of each cycle, so it knows about custom directories and files it created in prior sessions.
 - [x] **User secrets & env vars** — Users can provide API keys and secrets via email. Agent stores them in `.env.agent`, which is loaded at boot. Secrets are never echoed in responses.
 - [x] **Post-cycle reflection** — After completing main work, agent assesses whether patterns emerged that warrant new directories, workflows, scripts, or CLAUDE.md updates. Small adaptations compound over time.
-- [ ] **Smarter proactive suggestions** — Go beyond daily reviews. Detect patterns like "you mentioned wanting to do X three times but never scheduled it" or "your TODO has items from 2 weeks ago."
+- [x] **Smarter proactive suggestions** — Go beyond daily reviews. Detect patterns like "you mentioned wanting to do X three times but never scheduled it" or "your TODO has items from 2 weeks ago."
 - [ ] **Context window management** — As agent volumes grow, implement summarization and archival strategies so Claude's context stays focused.
 - [ ] **Priority inbox** — Agent triages incoming work, handles low-priority items silently, escalates important things.
 - [ ] **Long-running task support** — For tasks that take multiple execution cycles (large code projects, multi-step research), maintain continuity across sandbox boots.
