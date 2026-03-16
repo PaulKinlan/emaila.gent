@@ -1342,9 +1342,9 @@ export async function countPendingEmails(userId: number): Promise<number> {
 
 /**
  * Clean up stale email data:
- * 1. Delete pending_emails older than 7 days
+ * 1. Delete pending_emails older than 2 days
  * 2. Delete expired email verification tokens (must come before user deletion due to FK)
- * 3. Delete unverified users with no pending emails older than 7 days
+ * 3. Delete unverified users with no pending emails older than 2 days
  */
 export async function cleanupStaleEmailData(): Promise<{
   pendingEmailsDeleted: number;
@@ -1355,7 +1355,7 @@ export async function cleanupStaleEmailData(): Promise<{
   const [{ count: pendingEmailsDeleted }] = await sql`
     WITH deleted AS (
       DELETE FROM pending_emails
-      WHERE created_at < NOW() - INTERVAL '7 days'
+      WHERE created_at < NOW() - INTERVAL '2 days'
       RETURNING 1
     ) SELECT COUNT(*)::int AS count FROM deleted
   `;
@@ -1374,7 +1374,7 @@ export async function cleanupStaleEmailData(): Promise<{
     WITH deleted AS (
       DELETE FROM users
       WHERE status = 'pending_verification'
-        AND created_at < NOW() - INTERVAL '7 days'
+        AND created_at < NOW() - INTERVAL '2 days'
         AND NOT EXISTS (
           SELECT 1 FROM pending_emails pe WHERE pe.user_id = users.id
         )
