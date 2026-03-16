@@ -55,7 +55,15 @@ async function healthCheckWithTimeout(
   }
 }
 
-export async function monitorSandboxes() {
+export interface MonitorResult {
+  totalChecked: number;
+  healthy: number;
+  staleCleaned: number;
+  staleWorkers: number;
+  timedOutExecutions: number;
+}
+
+export async function monitorSandboxes(): Promise<MonitorResult> {
   console.log(`🔍 Sandbox monitor started at ${new Date().toISOString()}`);
 
   // 1. Get all agents that have a sandbox_id recorded in the database
@@ -122,8 +130,10 @@ export async function monitorSandboxes() {
   }
 
   // 2b. Check for stale workers (heartbeat >45s old)
+  let staleWorkerCount = 0;
   try {
     const staleWorkerAgents = await getStaleWorkerAgents(45);
+    staleWorkerCount = staleWorkerAgents.length;
     for (const agent of staleWorkerAgents) {
       console.log(
         `🧹 Stale worker for agent ${agent.id} (${agent.agent_name}), clearing`,
@@ -197,4 +207,12 @@ export async function monitorSandboxes() {
     `🔍 Sandbox monitor complete: ${healthyCount} healthy, ${staleCount} stale cleaned, ` +
       `${timedOutExecutions.length} stuck executions resolved`,
   );
+
+  return {
+    totalChecked: agentsWithSandbox.length,
+    healthy: healthyCount,
+    staleCleaned: staleCount,
+    staleWorkers: staleWorkerCount,
+    timedOutExecutions: timedOutExecutions.length,
+  };
 }
