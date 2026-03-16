@@ -105,6 +105,8 @@ let toolCallsThisTurn = 0;
 let totalToolCalls = 0;
 let stopReason = null;
 let shuttingDown = false;
+let agentQuery = null;
+let abortController = null;
 
 // ============ SDK HOOKS (all wrapped in try/catch) ============
 
@@ -196,8 +198,9 @@ const hooks = {
 
 /**
  * Wraps an async generator with idle timeout detection.
- * If no message is yielded for idleTimeoutMs, force-closes the generator.
- * This prevents the agent from hanging indefinitely on a stuck API call.
+ * If no message is yielded for idleTimeoutMs, aborts the underlying API
+ * connection via AbortController, closes the query generator, and
+ * force-returns the wrapper generator.
  */
 async function* withIdleTimeout(generator, idleTimeoutMs) {
   let lastActivity = Date.now();
@@ -206,8 +209,13 @@ async function* withIdleTimeout(generator, idleTimeoutMs) {
   const checkInterval = setInterval(() => {
     const idleMs = Date.now() - lastActivity;
     if (idleMs > idleTimeoutMs) {
-      console.error("[" + ts() + "] [idle_timeout] No SDK message for " + Math.round(idleMs / 1000) + "s (limit: " + Math.round(idleTimeoutMs / 1000) + "s). Force-closing generator.");
+      console.error("[" + ts() + "] [idle_timeout] No SDK message for " + Math.round(idleMs / 1000) + "s (limit: " + Math.round(idleTimeoutMs / 1000) + "s). Aborting API connection and force-closing generator.");
       timedOut = true;
+      // Abort the underlying HTTP connection so the stuck fetch() unblocks
+      if (abortController) { try { abortController.abort(); } catch { /* ignore */ } }
+      // Close the SDK query generator if it supports it
+      if (agentQuery && typeof agentQuery.close === "function") { try { agentQuery.close(); } catch { /* ignore */ } }
+      // Fallback: force-return the generator
       try { generator.return(); } catch { /* ignore */ }
       clearInterval(checkInterval);
     }
@@ -363,6 +371,8 @@ async function main() {
   process.on("SIGTERM", () => {
     console.log("[" + ts() + "] Received SIGTERM at turn " + currentTurn + " (toolCalls=" + totalToolCalls + ", lastTool=" + (lastToolCall ? lastToolCall.name : "none") + "). Shutting down...");
     shuttingDown = true;
+    if (abortController) { try { abortController.abort(); } catch { /* ignore */ } }
+    if (agentQuery && typeof agentQuery.close === "function") { try { agentQuery.close(); } catch { /* ignore */ } }
     writeHeartbeat("interrupted", { turn: currentTurn, totalToolCalls, reason: "SIGTERM", lastToolCall }).catch(() => {});
     setTimeout(() => process.exit(143), 5000);
   });
@@ -370,6 +380,8 @@ async function main() {
   process.on("SIGINT", () => {
     console.log("[" + ts() + "] Received SIGINT at turn " + currentTurn + " (toolCalls=" + totalToolCalls + ", lastTool=" + (lastToolCall ? lastToolCall.name : "none") + "). Shutting down...");
     shuttingDown = true;
+    if (abortController) { try { abortController.abort(); } catch { /* ignore */ } }
+    if (agentQuery && typeof agentQuery.close === "function") { try { agentQuery.close(); } catch { /* ignore */ } }
     writeHeartbeat("interrupted", { turn: currentTurn, totalToolCalls, reason: "SIGINT", lastToolCall }).catch(() => {});
     setTimeout(() => process.exit(130), 5000);
   });
@@ -483,10 +495,13 @@ async function main() {
         console.log("[" + ts() + "] [retry] Attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + " — no session ID, starting fresh");
       }
 
-      const agentQuery = query({
+      // Fresh AbortController per attempt — allows aborting the underlying HTTP connection
+      abortController = new AbortController();
+      const localQuery = query({
         prompt: effectivePrompt,
-        options: queryOpts,
+        options: { ...queryOpts, abortController },
       });
+      agentQuery = localQuery;
 
       // Wrap the generator with idle timeout detection
       const timedGenerator = withIdleTimeout(agentQuery, IDLE_TIMEOUT_MS);
@@ -981,13 +996,32 @@ async function runExecution(item, processingPath) {
   }, EXECUTION_LOG_FLUSH_INTERVAL_MS);
 
   let exitCode = 1;
-  await new Promise((resolve, reject) => {
+  const childDone = new Promise((resolve, reject) => {
     child.on("error", reject);
     child.on("close", (code) => {
       exitCode = code == null ? 1 : code;
       resolve();
     });
   });
+
+  // Hard timeout: if child doesn't exit within execution timeout + 30s grace,
+  // send SIGTERM then SIGKILL to guarantee the process dies and callback fires.
+  const hardTimeoutMs = (EXECUTION_TIMEOUT_S + 30) * 1000;
+  let childExited = false;
+  const killTimer = setTimeout(() => {
+    if (childExited) return;
+    console.log("[" + ts() + "] [worker] Child pid=" + child.pid + " exceeded hard timeout (" + (hardTimeoutMs / 1000) + "s), sending SIGTERM");
+    try { child.kill("SIGTERM"); } catch (e) { console.error("[" + ts() + "] [worker] SIGTERM failed: " + (e.message || e)); }
+    setTimeout(() => {
+      if (childExited) return;
+      console.log("[" + ts() + "] [worker] Child pid=" + child.pid + " still alive after SIGTERM grace, sending SIGKILL");
+      try { child.kill("SIGKILL"); } catch (e) { console.error("[" + ts() + "] [worker] SIGKILL failed: " + (e.message || e)); }
+    }, 5000);
+  }, hardTimeoutMs);
+
+  await childDone;
+  childExited = true;
+  clearTimeout(killTimer);
   clearInterval(logTimer);
 
   // Flush remaining logs

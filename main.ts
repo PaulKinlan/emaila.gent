@@ -160,6 +160,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
   const baseUrl = `${url.protocol}//${url.host}`;
   const method = req.method;
   const path = url.pathname;
+  let responseStatus = 200; // default; overridden on error paths
 
   // Skip logging for health checks to avoid noise
   if (path !== "/healthz") {
@@ -185,15 +186,23 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         const providedSecret = req.headers.get("x-sandbox-secret");
         if (!expectedSecret || providedSecret !== expectedSecret) {
           console.error("🚫 Sandbox callback: secret mismatch");
+          responseStatus = 401;
           return new Response("Unauthorized", { status: 401 });
         }
 
         const payload = await req.json();
+        console.log(
+          `🔔 Callback received: event=${payload.event} agent=${payload.agentId} execution=${
+            payload.executionId ?? "n/a"
+          } sandbox=${payload.sandboxId}`,
+        );
         await handleSandboxCallback(payload);
+        responseStatus = 200;
         return new Response("OK", { status: 200 });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         console.error(`❌ Sandbox callback error: ${errMsg}`);
+        responseStatus = 500;
         return new Response("Internal Server Error", { status: 500 });
       }
     }
@@ -208,6 +217,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         const isValid = await verifyWebhookSignature(body, req.headers);
         if (!isValid) {
           console.warn("⚠️ Webhook signature verification failed");
+          responseStatus = 401;
           return new Response("Unauthorized", { status: 401 });
         }
 
@@ -216,8 +226,15 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
         if (!email) {
           console.warn("⚠️ Could not parse inbound email webhook payload");
+          responseStatus = 400;
           return new Response("Bad Request", { status: 400 });
         }
+
+        console.log(
+          `📨 Webhook email: from=${email.from} to=${email.to} subject="${
+            (email.subject ?? "").slice(0, 80)
+          }" emailId=${email.emailId ?? "n/a"}`,
+        );
 
         // Retrieve full email content and process synchronously.
         // We must await the full processing (including sending the reply email)
@@ -266,9 +283,11 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           console.error("❌ Email handler error:", err);
         }
 
+        responseStatus = 200;
         return new Response("OK", { status: 200 });
       } catch (err) {
         console.error("❌ Webhook error:", err);
+        responseStatus = 500;
         return new Response("Internal Server Error", { status: 500 });
       }
     }
@@ -1342,6 +1361,7 @@ ${htmlBody}
     }
 
     // 404
+    responseStatus = 404;
     console.log(`🔍 404 — no route matched: ${method} ${path}`);
     return htmlResponse(
       `<div style="text-align:center; padding: 60px; font-family: sans-serif;">
@@ -1351,6 +1371,7 @@ ${htmlBody}
     );
   } catch (err) {
     const elapsed = Date.now() - requestStart;
+    responseStatus = 500;
     console.error(
       `💥 Unhandled error in ${method} ${path} (${elapsed}ms):`,
       err,
@@ -1359,9 +1380,10 @@ ${htmlBody}
   } finally {
     if (path !== "/healthz") {
       const elapsed = Date.now() - requestStart;
-      if (elapsed > 1000) {
-        console.log(`⏱️ ${method} ${path} completed in ${elapsed}ms (SLOW)`);
-      }
+      const slow = elapsed > 1000 ? " [SLOW]" : "";
+      console.log(
+        `📤 ${method} ${path} → ${responseStatus} (${elapsed}ms)${slow}`,
+      );
     }
   }
 });
