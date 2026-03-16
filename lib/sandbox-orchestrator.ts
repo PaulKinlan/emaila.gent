@@ -1395,6 +1395,11 @@ export async function dispatchSandboxTask(
       // Start a new worker
       const callbackUrl = `${baseUrl}/internal/sandbox-callback`;
       const callbackSecret = Deno.env.get("SANDBOX_CALLBACK_SECRET") || "";
+      console.log(
+        `[${tid}] Worker env: callbackUrl=${callbackUrl} callbackSecret=${
+          callbackSecret ? "(set)" : "(EMPTY)"
+        } agentId=${freshAgent.id} sandboxId=${sandbox.id}`,
+      );
       const effectiveMaxTurns = user.max_turns_per_execution ??
         DEFAULT_MAX_TURNS;
       const effectiveTimeoutS = user.execution_timeout_seconds ?? Math.floor(

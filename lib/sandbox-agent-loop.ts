@@ -755,8 +755,12 @@ function ts() {
 }
 
 async function sendCallback(event, payload = {}) {
-  if (!CALLBACK_URL || !CALLBACK_SECRET || !Number.isFinite(AGENT_ID)) return;
+  if (!CALLBACK_URL || !CALLBACK_SECRET || !Number.isFinite(AGENT_ID)) {
+    console.error("[" + ts() + "] [callback_skip] " + event + " — callbacks disabled (missing env vars)");
+    return;
+  }
   try {
+    console.log("[" + ts() + "] [callback_send] " + event + " → " + CALLBACK_URL);
     const response = await fetch(CALLBACK_URL, {
       method: "POST",
       headers: {
@@ -772,7 +776,10 @@ async function sendCallback(event, payload = {}) {
       }),
     });
     if (!response.ok) {
-      console.error("[" + ts() + "] [callback_error] " + event + " status=" + response.status);
+      const body = await response.text().catch(() => "");
+      console.error("[" + ts() + "] [callback_error] " + event + " status=" + response.status + " body=" + body.slice(0, 200));
+    } else {
+      console.log("[" + ts() + "] [callback_ok] " + event + " status=" + response.status);
     }
   } catch (err) {
     console.error("[" + ts() + "] [callback_error] " + event + " " + (err.message || err));
@@ -1073,6 +1080,17 @@ async function main() {
   await ensureWorkerDirs();
 
   console.log("[" + ts() + "] Worker starting session=" + WORKER_SESSION_ID + " pid=" + process.pid);
+  console.log("[" + ts() + "] [config] CALLBACK_URL=" + (CALLBACK_URL ? CALLBACK_URL : "(empty)"));
+  console.log("[" + ts() + "] [config] CALLBACK_SECRET=" + (CALLBACK_SECRET ? "(set, length=" + CALLBACK_SECRET.length + ")" : "(empty)"));
+  console.log("[" + ts() + "] [config] SANDBOX_ID=" + (SANDBOX_ID || "(empty)"));
+  console.log("[" + ts() + "] [config] AGENT_ID=" + AGENT_ID + " (isFinite=" + Number.isFinite(AGENT_ID) + ")");
+  console.log("[" + ts() + "] [config] MODEL=" + MODEL + " MAX_TURNS=" + MAX_TURNS + " TIMEOUT=" + EXECUTION_TIMEOUT_S + "s");
+  if (!CALLBACK_URL || !CALLBACK_SECRET || !Number.isFinite(AGENT_ID)) {
+    console.error("[" + ts() + "] [config_warning] Callbacks DISABLED — missing:" +
+      (!CALLBACK_URL ? " CALLBACK_URL" : "") +
+      (!CALLBACK_SECRET ? " CALLBACK_SECRET" : "") +
+      (!Number.isFinite(AGENT_ID) ? " AGENT_ID" : ""));
+  }
   await sendCallback("worker_started", {
     pid: process.pid,
     sessionId: WORKER_SESSION_ID,
