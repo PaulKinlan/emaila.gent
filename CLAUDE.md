@@ -685,9 +685,9 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 ### Data Cleanup
 
 - Email dedup entries: 1-hour TTL
-- Pending emails: 7-day TTL
+- Pending emails: 2-day TTL
 - Expired verification tokens: cleaned by sandbox monitor
-- Unverified users with no pending emails/tokens: cleaned after 7 days
+- Unverified users older than 2 days: fully deleted with all dependent records
 - Expired magic tokens and sessions: cleaned hourly
 
 ## Pre-Commit Review Checklist

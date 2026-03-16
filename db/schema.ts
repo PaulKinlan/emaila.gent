@@ -1342,25 +1342,25 @@ export async function countPendingEmails(userId: number): Promise<number> {
 
 /**
  * Clean up stale email data:
- * 1. Delete pending_emails older than 7 days
+ * 1. Delete pending_emails older than 2 days
  * 2. Delete expired email verification tokens (must come before user deletion due to FK)
- * 3. Delete unverified users with no pending emails older than 7 days
+ * 3. Delete unverified users with no pending emails older than 2 days
  */
 export async function cleanupStaleEmailData(): Promise<{
   pendingEmailsDeleted: number;
   staleUsersDeleted: number;
   expiredTokensDeleted: number;
 }> {
-  // 1. Delete stale pending emails
+  // 1. Delete stale pending emails (older than 2 days)
   const [{ count: pendingEmailsDeleted }] = await sql`
     WITH deleted AS (
       DELETE FROM pending_emails
-      WHERE created_at < NOW() - INTERVAL '7 days'
+      WHERE created_at < NOW() - INTERVAL '2 days'
       RETURNING 1
     ) SELECT COUNT(*)::int AS count FROM deleted
   `;
 
-  // 2. Delete expired email verification tokens (before users, due to FK constraint)
+  // 2. Delete expired email verification tokens
   const [{ count: expiredTokensDeleted }] = await sql`
     WITH deleted AS (
       DELETE FROM email_verification_tokens
@@ -1369,26 +1369,45 @@ export async function cleanupStaleEmailData(): Promise<{
     ) SELECT COUNT(*)::int AS count FROM deleted
   `;
 
-  // 3. Delete stale unverified users with no remaining pending emails or tokens
-  const [{ count: staleUsersDeleted }] = await sql`
-    WITH deleted AS (
-      DELETE FROM users
+  // 3. Delete stale unverified users and ALL their dependent records.
+  // Uses a transaction to identify target users, cascade-delete all FK references,
+  // then delete the users themselves. Unverified users shouldn't have agents,
+  // executions, or scheduled tasks, but we clean them up defensively.
+  let staleUsersDeleted = 0;
+  await sql.begin(async (tx) => {
+    // Identify users to delete: unverified, created >2 days ago
+    const staleUsers = await tx`
+      SELECT id FROM users
       WHERE status = 'pending_verification'
-        AND created_at < NOW() - INTERVAL '7 days'
-        AND NOT EXISTS (
-          SELECT 1 FROM pending_emails pe WHERE pe.user_id = users.id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM email_verification_tokens evt
-          WHERE evt.user_id = users.id AND evt.used_at IS NULL
-        )
-      RETURNING 1
-    ) SELECT COUNT(*)::int AS count FROM deleted
-  `;
+        AND created_at < NOW() - INTERVAL '2 days'
+    `;
+
+    if (staleUsers.length === 0) return;
+
+    const userIds = staleUsers.map((u) => u.id);
+
+    // Delete all dependent records in FK-safe order
+    await tx`DELETE FROM pending_emails WHERE user_id = ANY(${userIds})`;
+    await tx`DELETE FROM email_verification_tokens WHERE user_id = ANY(${userIds})`;
+    await tx`DELETE FROM magic_tokens WHERE user_id = ANY(${userIds})`;
+    await tx`DELETE FROM sessions WHERE user_id = ANY(${userIds})`;
+    await tx`DELETE FROM sandbox_executions WHERE user_id = ANY(${userIds})`;
+    await tx`DELETE FROM scheduled_tasks WHERE user_id = ANY(${userIds})`;
+    await tx`DELETE FROM agents WHERE user_id = ANY(${userIds})`;
+
+    // Now safe to delete the users
+    const [{ count }] = await tx`
+      WITH deleted AS (
+        DELETE FROM users WHERE id = ANY(${userIds})
+        RETURNING 1
+      ) SELECT COUNT(*)::int AS count FROM deleted
+    `;
+    staleUsersDeleted = count as number;
+  });
 
   return {
     pendingEmailsDeleted: pendingEmailsDeleted as number,
-    staleUsersDeleted: staleUsersDeleted as number,
+    staleUsersDeleted,
     expiredTokensDeleted: expiredTokensDeleted as number,
   };
 }
