@@ -1023,6 +1023,69 @@ const WORKER_HEARTBEAT_STALE_MS = 30_000;
 /** Default worker idle timeout in ms. */
 const WORKER_IDLE_TIMEOUT_MS = 60_000;
 
+// ============ STREAM FORWARDING ============
+
+/**
+ * Forward a child process ReadableStream (stdout/stderr) to the Deno Deploy
+ * console line-by-line. Runs as a background task; the returned promise
+ * resolves when the stream closes or errors.
+ */
+function forwardChildStream(
+  stream: ReadableStream<Uint8Array<ArrayBufferLike>> | null,
+  streamName: "STDOUT" | "STDERR",
+  tid: string,
+): { promise: Promise<void>; cancel: () => Promise<void> } {
+  if (!stream) {
+    return { promise: Promise.resolve(), cancel: async () => {} };
+  }
+  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+  let remainder = "";
+
+  const promise = (async () => {
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const combined = remainder + (value ?? "");
+        const parts = combined.split(/\r?\n/);
+        remainder = parts.pop() ?? "";
+        for (const line of parts) {
+          if (!line) continue;
+          if (streamName === "STDERR") {
+            console.error(`[${tid}] [SANDBOX:${streamName}] ${line}`);
+          } else {
+            console.log(`[${tid}] [SANDBOX:${streamName}] ${line}`);
+          }
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(
+        `[${tid}] [SANDBOX:${streamName}] Stream reader failed: ${msg}`,
+      );
+    } finally {
+      // Flush any remaining partial line
+      if (remainder) {
+        if (streamName === "STDERR") {
+          console.error(`[${tid}] [SANDBOX:${streamName}] ${remainder}`);
+        } else {
+          console.log(`[${tid}] [SANDBOX:${streamName}] ${remainder}`);
+        }
+      }
+      reader.releaseLock();
+    }
+  })();
+
+  return {
+    promise,
+    cancel: async () => {
+      try {
+        await reader.cancel();
+      } catch { /* stream may already be closed */ }
+    },
+  };
+}
+
 /** Queue item written to volume for the worker to pick up. */
 export interface QueueTaskItem {
   executionId: number;
@@ -1378,21 +1441,43 @@ export async function dispatchSandboxTask(
         `[${tid}] Worker spawned: pid=${workerChild.pid} sandbox=${sandbox.id}`,
       );
 
-      // Fire-and-forget: monitor worker exit (logging only)
+      // Forward worker stdout/stderr to Deno Deploy console so we can see
+      // agent-loop logs, callback errors, and worker lifecycle events.
+      const stdoutFwd = forwardChildStream(
+        workerChild.stdout,
+        "STDOUT",
+        tid,
+      );
+      const stderrFwd = forwardChildStream(
+        workerChild.stderr,
+        "STDERR",
+        tid,
+      );
+
+      // Monitor worker exit and clean up stream forwarding
       void workerChild.status
         .then(
-          (status: { code: number; success: boolean }) => {
+          async (status: { code: number; success: boolean }) => {
             console.log(
               `[${tid}] Worker exited: agent=${freshAgent.id} pid=${workerChild.pid} code=${status.code}`,
             );
+            // Drain remaining stream output (with 1s timeout)
+            await Promise.race([
+              Promise.allSettled([stdoutFwd.promise, stderrFwd.promise]),
+              new Promise((r) => setTimeout(r, 1000)),
+            ]);
           },
         )
-        .catch((error: unknown) => {
+        .catch(async (error: unknown) => {
           console.error(
             `[${tid}] Worker status error: ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
+          await Promise.allSettled([
+            stdoutFwd.cancel(),
+            stderrFwd.cancel(),
+          ]);
         });
 
       return { executionId, sandboxId: sandbox.id };
