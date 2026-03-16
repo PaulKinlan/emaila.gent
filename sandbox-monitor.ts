@@ -10,7 +10,13 @@
 
 import { Sandbox } from "jsr:@deno/sandbox";
 import sql from "./db/client.ts";
-import { updateAgentSandboxId, cleanupStaleEmailData } from "./db/schema.ts";
+import {
+  cleanupStaleEmailData,
+  clearAgentWorkerState,
+  getStaleWorkerAgents,
+  updateAgentSandboxId,
+} from "./db/schema.ts";
+import { recoverProcessingQueueFiles } from "./lib/sandbox-orchestrator.ts";
 
 /** Error messages that indicate the sandbox is definitively gone (not a transient failure). */
 const DEFINITIVE_GONE_PATTERNS = [
@@ -28,10 +34,16 @@ function isSandboxDefinitelyGone(errMsg: string): boolean {
 }
 
 /** Run a health check command with a timeout, cleaning up the timer properly. */
-async function healthCheckWithTimeout(sandbox: Sandbox, timeoutMs = 10_000): Promise<string> {
+async function healthCheckWithTimeout(
+  sandbox: Sandbox,
+  timeoutMs = 10_000,
+): Promise<string> {
   let timer: ReturnType<typeof setTimeout>;
   const timeoutPromise = new Promise<string>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("health check timed out")), timeoutMs);
+    timer = setTimeout(
+      () => reject(new Error("health check timed out")),
+      timeoutMs,
+    );
   });
   try {
     return await Promise.race([
@@ -55,7 +67,9 @@ export async function monitorSandboxes() {
     WHERE a.sandbox_id IS NOT NULL
   `;
 
-  console.log(`🔍 Found ${agentsWithSandbox.length} agent(s) with recorded sandbox IDs`);
+  console.log(
+    `🔍 Found ${agentsWithSandbox.length} agent(s) with recorded sandbox IDs`,
+  );
 
   let staleCount = 0;
   let healthyCount = 0;
@@ -74,56 +88,105 @@ export async function monitorSandboxes() {
         healthyCount++;
         console.log(`✅ Sandbox ${sandboxId} (agent: ${agentName}) is healthy`);
       } else {
-        console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) responded unexpectedly: ${result.trim()}`);
+        console.warn(
+          `⚠️ Sandbox ${sandboxId} (agent: ${agentName}) responded unexpectedly: ${result.trim()}`,
+        );
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       if (!sandbox && isSandboxDefinitelyGone(errMsg)) {
         // Sandbox is definitively gone — clean up the stale reference
         staleCount++;
-        console.log(`🧹 Clearing stale sandbox reference ${sandboxId} for agent ${agentId} (${agentName}): ${errMsg}`);
+        console.log(
+          `🧹 Clearing stale sandbox reference ${sandboxId} for agent ${agentId} (${agentName}): ${errMsg}`,
+        );
         await updateAgentSandboxId(agentId, null);
       } else if (!sandbox) {
         // Connect failed but could be transient — leave reference intact
-        console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connect failed (transient?): ${errMsg}`);
+        console.warn(
+          `⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connect failed (transient?): ${errMsg}`,
+        );
       } else {
         // Connected but health check failed — leave reference, may be busy
-        console.warn(`⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connected but failed health check: ${errMsg}`);
+        console.warn(
+          `⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connected but failed health check: ${errMsg}`,
+        );
       }
     } finally {
       if (sandbox) {
-        try { await sandbox.close(); } catch { /* ignore close errors */ }
+        try {
+          await sandbox.close();
+        } catch { /* ignore close errors */ }
       }
     }
   }
 
-  // 3. Bulk-timeout sandbox executions stuck in 'started' or 'running' for >45 min
+  // 2b. Check for stale workers (heartbeat >45s old)
+  try {
+    const staleWorkerAgents = await getStaleWorkerAgents(45);
+    for (const agent of staleWorkerAgents) {
+      console.log(
+        `🧹 Stale worker for agent ${agent.id} (${agent.agent_name}), clearing`,
+      );
+      await clearAgentWorkerState(agent.id);
+      // Try to recover processing queue items
+      try {
+        const recovered = await recoverProcessingQueueFiles(agent);
+        if (recovered.length > 0) {
+          console.log(
+            `🔄 Recovered ${recovered.length} queue item(s) for agent ${agent.id}`,
+          );
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(
+          `⚠️ Failed to recover queue items for agent ${agent.id}: ${errMsg}`,
+        );
+      }
+    }
+    if (staleWorkerAgents.length > 0) {
+      console.log(
+        `🧹 Cleared ${staleWorkerAgents.length} stale worker(s)`,
+      );
+    }
+  } catch (err) {
+    console.error("⚠️ Stale worker check error:", err);
+  }
+
+  // 3. Bulk-timeout sandbox executions stuck in 'queued', 'started', or 'running' for >45 min
   //    (must exceed max configurable execution timeout of 30 min + buffer for sandbox boot/teardown)
   const timedOutExecutions = await sql`
     UPDATE sandbox_executions
     SET status = 'timeout',
         error_message = 'Timed out — marked by sandbox monitor',
         completed_at = NOW()
-    WHERE status IN ('started', 'running')
+    WHERE status IN ('queued', 'started', 'running')
       AND created_at < NOW() - INTERVAL '45 minutes'
     RETURNING id, user_id, trigger_type, created_at
   `;
 
   if (timedOutExecutions.length > 0) {
-    console.log(`⚠️ Timed out ${timedOutExecutions.length} stuck execution(s):`);
+    console.log(
+      `⚠️ Timed out ${timedOutExecutions.length} stuck execution(s):`,
+    );
     for (const exec of timedOutExecutions) {
-      console.log(`   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, trigger=${exec.trigger_type}, started=${exec.created_at}`);
+      console.log(
+        `   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, trigger=${exec.trigger_type}, started=${exec.created_at}`,
+      );
     }
   }
 
   // 4. Clean up stale email data (pending emails, unverified users, expired tokens)
   try {
     const cleanup = await cleanupStaleEmailData();
-    if (cleanup.pendingEmailsDeleted > 0 || cleanup.staleUsersDeleted > 0 || cleanup.expiredTokensDeleted > 0) {
+    if (
+      cleanup.pendingEmailsDeleted > 0 || cleanup.staleUsersDeleted > 0 ||
+      cleanup.expiredTokensDeleted > 0
+    ) {
       console.log(
         `🧹 Email cleanup: ${cleanup.pendingEmailsDeleted} stale pending emails, ` +
-        `${cleanup.staleUsersDeleted} stale unverified users, ` +
-        `${cleanup.expiredTokensDeleted} expired verification tokens`
+          `${cleanup.staleUsersDeleted} stale unverified users, ` +
+          `${cleanup.expiredTokensDeleted} expired verification tokens`,
       );
     }
   } catch (err) {
@@ -132,6 +195,6 @@ export async function monitorSandboxes() {
 
   console.log(
     `🔍 Sandbox monitor complete: ${healthyCount} healthy, ${staleCount} stale cleaned, ` +
-    `${timedOutExecutions.length} stuck executions resolved`
+      `${timedOutExecutions.length} stuck executions resolved`,
   );
 }

@@ -13,7 +13,8 @@ import sql from "../db/client.ts";
 export const PROACTIVE_TASK_TITLE = "Daily Review & Suggestions";
 export const PROACTIVE_TASK_SCHEDULE = "Every day at 09:00 UTC";
 
-export const PROACTIVE_TASK_DESCRIPTION = `## System Task: Daily Review & Proactive Suggestions
+export const PROACTIVE_TASK_DESCRIPTION =
+  `## System Task: Daily Review & Proactive Suggestions
 
 You are running a scheduled daily review. This is NOT a response to a user email — it is a proactive check-in. Review the user's full context and provide helpful, actionable suggestions.
 
@@ -91,9 +92,13 @@ export async function seedProactiveSuggestionsTask(
   });
 
   if (result) {
-    console.log(`🌅 Seeded proactive suggestions task for user ${userId}, next run: ${nextRunAt}`);
+    console.log(
+      `🌅 Seeded proactive suggestions task for user ${userId}, next run: ${nextRunAt}`,
+    );
   } else {
-    console.log(`📋 Proactive suggestions task already exists for user ${userId}, skipping`);
+    console.log(
+      `📋 Proactive suggestions task already exists for user ${userId}, skipping`,
+    );
   }
 
   return result;

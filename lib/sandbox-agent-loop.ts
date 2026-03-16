@@ -693,6 +693,447 @@ main().catch((err) => {
 });
 `;
 
+// ============ QUEUE WORKER SOURCE ============
+// Long-lived worker process that drains a per-agent file-based queue.
+// Runs inside the sandbox, spawns agent-loop.mjs for each queue item.
+
+export const QUEUE_WORKER_SOURCE = String.raw`#!/usr/bin/env node
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+
+const HOME = process.env.HOME || "/home/app";
+const CALLBACK_URL = process.env.EMAILAGENT_CALLBACK_URL || "";
+const CALLBACK_SECRET = process.env.EMAILAGENT_CALLBACK_SECRET || "";
+const SANDBOX_ID = process.env.EMAILAGENT_SANDBOX_ID || "";
+const AGENT_ID = parseInt(process.env.EMAILAGENT_AGENT_ID || "", 10);
+const MODEL = process.env.AGENT_MODEL || "claude-sonnet-4-6";
+const MAX_TURNS = parseInt(process.env.AGENT_MAX_TURNS || "100", 10);
+const EXECUTION_TIMEOUT_S = parseInt(process.env.AGENT_EXECUTION_TIMEOUT || "1200", 10);
+const WORKER_IDLE_TIMEOUT_MS = parseInt(process.env.EMAILAGENT_WORKER_IDLE_TIMEOUT_MS || "60000", 10);
+const QUEUE_POLL_INTERVAL_MS = 2000;
+const WORKER_HEARTBEAT_INTERVAL_MS = 10000;
+const EXECUTION_LOG_FLUSH_INTERVAL_MS = 5000;
+
+const QUEUE_PENDING_DIR = join(HOME, "queue", "pending");
+const QUEUE_PROCESSING_DIR = join(HOME, "queue", "processing");
+const INBOX_DIR = join(HOME, ".mail", "inbox");
+const OUTBOX_DIR = join(HOME, ".mail", "outbox");
+const RESULTS_DIR = join(HOME, ".agent-results");
+const AGENT_SCRIPT = join(HOME, "agent", "agent-loop.mjs");
+const WORKER_SESSION_ID = randomUUID();
+
+let currentExecution = null;
+let currentExecutionLogChunk = "";
+
+function ts() {
+  return new Date().toISOString().slice(11, 23);
+}
+
+async function sendCallback(event, payload = {}) {
+  if (!CALLBACK_URL || !CALLBACK_SECRET || !Number.isFinite(AGENT_ID)) return;
+  try {
+    const response = await fetch(CALLBACK_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-sandbox-secret": CALLBACK_SECRET,
+      },
+      body: JSON.stringify({
+        event,
+        agentId: AGENT_ID,
+        sandboxId: SANDBOX_ID,
+        workerSessionId: WORKER_SESSION_ID,
+        ...payload,
+      }),
+    });
+    if (!response.ok) {
+      console.error("[" + ts() + "] [callback_error] " + event + " status=" + response.status);
+    }
+  } catch (err) {
+    console.error("[" + ts() + "] [callback_error] " + event + " " + (err.message || err));
+  }
+}
+
+function appendExecutionLogChunk(prefix, chunk) {
+  if (!chunk) return;
+  const lines = chunk.split(/\r?\n/);
+  for (const line of lines) {
+    if (!line) continue;
+    console.log("[" + ts() + "] [agent_" + prefix + "] " + line);
+  }
+  currentExecutionLogChunk += chunk;
+  if (currentExecutionLogChunk.length > 200000) {
+    currentExecutionLogChunk = currentExecutionLogChunk.slice(-200000);
+  }
+}
+
+function consumeExecutionLogChunk() {
+  if (!currentExecutionLogChunk) return undefined;
+  const chunk = currentExecutionLogChunk;
+  currentExecutionLogChunk = "";
+  return chunk;
+}
+
+async function ensureWorkerDirs() {
+  for (const dir of [QUEUE_PENDING_DIR, QUEUE_PROCESSING_DIR, INBOX_DIR, OUTBOX_DIR, RESULTS_DIR]) {
+    await mkdir(dir, { recursive: true });
+  }
+}
+
+async function listPendingQueueFiles() {
+  try {
+    const files = await readdir(QUEUE_PENDING_DIR);
+    return files
+      .filter((name) => name.endsWith(".json") && !name.startsWith("."))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+async function takeNextQueueItem() {
+  const files = await listPendingQueueFiles();
+  if (files.length === 0) return null;
+  const name = files[0];
+  const from = join(QUEUE_PENDING_DIR, name);
+  const raw = await readFile(from, "utf-8");
+  const item = JSON.parse(raw);
+  const to = join(QUEUE_PROCESSING_DIR, String(item.executionId) + ".json");
+  await rename(from, to);
+  return { item, path: to };
+}
+
+async function clearDir(dir) {
+  try {
+    const files = await readdir(dir);
+    for (const file of files) {
+      if (file.startsWith(".")) continue;
+      try { await unlink(join(dir, file)); } catch { /* ignore */ }
+    }
+  } catch { /* dir may not exist yet */ }
+}
+
+async function writeTaskFile(item) {
+  const taskId = item.executionId;
+  const slug = (item.title || "task").replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 50).toLowerCase();
+  const filename = "task-" + taskId + "-" + slug + ".md";
+  const parts = [
+    "# " + (item.title || "Task"),
+    "",
+  ];
+
+  if (item.triggerType === "email") {
+    parts.push("## Email from: " + (item.senderEmail || ""));
+    parts.push("**Subject**: " + (item.subject || item.title || "Task"));
+    parts.push("");
+  } else if (item.triggerType === "scheduled_task") {
+    parts.push("## Scheduled Task");
+    parts.push("");
+  }
+
+  parts.push(item.description || "");
+
+  if (item.triggerType === "email") {
+    parts.push("");
+    parts.push("---");
+    parts.push("");
+    parts.push("Reply by writing your response to a file in .mail/outbox/ named response-" + taskId + ".md");
+    parts.push("");
+    parts.push("If the user is asking you to schedule something, write schedule.json to .mail/outbox/");
+    parts.push("If you need to manage existing scheduled tasks, write schedule-manage.json to .mail/outbox/");
+    parts.push("If you want to attach files in your reply, write response-" + taskId + ".files.json to .mail/outbox/");
+  }
+
+  await writeFile(join(INBOX_DIR, filename), parts.join("\n"), "utf-8");
+}
+
+async function readOutboxResponses(item) {
+  const responses = [];
+  try {
+    const files = (await readdir(OUTBOX_DIR))
+      .filter((name) => name.endsWith(".md") && !name.startsWith("."))
+      .sort();
+    for (const file of files) {
+      const content = (await readFile(join(OUTBOX_DIR, file), "utf-8")).trim();
+      if (!content) continue;
+      const match = file.match(/^response-(\d+)\.md$/);
+      responses.push({
+        taskId: match ? match[1] : file,
+        senderEmail: item.senderEmail || "",
+        subject: item.subject || item.title || "",
+        response: content,
+        replyMessageId: item.replyMessageId || null,
+      });
+    }
+  } catch { /* outbox may be empty */ }
+  return responses;
+}
+
+async function readScheduleRequests() {
+  try {
+    const raw = await readFile(join(OUTBOX_DIR, "schedule.json"), "utf-8");
+    return JSON.parse(raw);
+  } catch { return []; }
+}
+
+async function readScheduleManages() {
+  try {
+    const raw = await readFile(join(OUTBOX_DIR, "schedule-manage.json"), "utf-8");
+    return JSON.parse(raw);
+  } catch { return []; }
+}
+
+async function readFileAttachments(item) {
+  try {
+    const raw = await readFile(join(OUTBOX_DIR, "response-" + item.executionId + ".files.json"), "utf-8");
+    const filePaths = JSON.parse(raw);
+    const attachments = [];
+    for (const fp of filePaths) {
+      try {
+        const content = await readFile(typeof fp === "string" ? fp : fp.path, "utf-8");
+        const filename = typeof fp === "string" ? fp.split("/").pop() : (fp.filename || fp.path.split("/").pop());
+        attachments.push({ filename, content, path: typeof fp === "string" ? fp : fp.path });
+      } catch { /* skip unreadable files */ }
+    }
+    return attachments;
+  } catch { return []; }
+}
+
+async function readLatestCycleResult() {
+  try {
+    const files = (await readdir(RESULTS_DIR))
+      .filter((name) => name.startsWith("cycle-") && name.endsWith(".json"))
+      .sort()
+      .reverse();
+    if (files.length === 0) return null;
+    return JSON.parse(await readFile(join(RESULTS_DIR, files[0]), "utf-8"));
+  } catch { return null; }
+}
+
+async function emitExecutionLog(executionId, payload = {}) {
+  const logChunk = consumeExecutionLogChunk();
+  if (!logChunk && !payload.message) return;
+  await sendCallback("execution_log", {
+    executionId,
+    logChunk,
+    ...payload,
+  });
+}
+
+async function runExecution(item, processingPath) {
+  currentExecution = item.executionId;
+  currentExecutionLogChunk = "";
+
+  // Clear inbox and outbox for this execution
+  await clearDir(INBOX_DIR);
+  await clearDir(OUTBOX_DIR);
+
+  // Write the task file to inbox
+  await writeTaskFile(item);
+
+  // Write attachments if any
+  if (item.attachments && item.attachments.length > 0) {
+    const attachDir = "/tmp/mail-attachments-" + item.executionId;
+    await mkdir(attachDir, { recursive: true });
+    for (const att of item.attachments) {
+      try {
+        await writeFile(join(attachDir, att.filename), att.content || "", "utf-8");
+      } catch { /* skip */ }
+    }
+  }
+
+  await sendCallback("execution_started", {
+    executionId: item.executionId,
+    triggerType: item.triggerType,
+    triggerId: item.triggerId,
+    scheduledTaskId: item.scheduledTaskId ?? null,
+    message: "Execution started",
+  });
+
+  const child = spawn("node", [AGENT_SCRIPT], {
+    cwd: HOME,
+    env: {
+      ...process.env,
+      HOME: HOME,
+      AGENT_MODEL: MODEL,
+      AGENT_MAX_TURNS: String(MAX_TURNS),
+      AGENT_EXECUTION_TIMEOUT_S: String(EXECUTION_TIMEOUT_S),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  const executionStart = Date.now();
+  child.stdout.on("data", (chunk) => appendExecutionLogChunk("stdout", String(chunk)));
+  child.stderr.on("data", (chunk) => appendExecutionLogChunk("stderr", String(chunk)));
+
+  const logTimer = setInterval(() => {
+    void emitExecutionLog(item.executionId, { message: "Execution running" });
+  }, EXECUTION_LOG_FLUSH_INTERVAL_MS);
+
+  let exitCode = 1;
+  await new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => {
+      exitCode = code == null ? 1 : code;
+      resolve();
+    });
+  });
+  clearInterval(logTimer);
+
+  // Flush remaining logs
+  await emitExecutionLog(item.executionId);
+
+  // Read results
+  const cycleResult = await readLatestCycleResult();
+  const outboxResponses = await readOutboxResponses(item);
+  const scheduleRequests = await readScheduleRequests();
+  const scheduleManages = await readScheduleManages();
+  const fileAttachments = await readFileAttachments(item);
+  const errorMessage = cycleResult?.error || null;
+  const stopReasonVal = cycleResult?.stop_reason || (exitCode === 124 ? "timeout" : exitCode === 0 ? "completed" : "error");
+  const elapsedMs = cycleResult?.elapsed_ms || (Date.now() - executionStart);
+  const turns = cycleResult?.turns || 0;
+  const totalToolCallsVal = cycleResult?.total_tool_calls || 0;
+  const costUsd = cycleResult?.cost_usd ?? null;
+  const success = exitCode === 0 && !errorMessage && cycleResult?.status !== "error";
+
+  await sendCallback(success ? "execution_completed" : "execution_failed", {
+    executionId: item.executionId,
+    triggerType: item.triggerType,
+    triggerId: item.triggerId,
+    scheduledTaskId: item.scheduledTaskId ?? null,
+    status: success ? "success" : (stopReasonVal === "timeout" ? "timeout" : "failure"),
+    stopReason: stopReasonVal,
+    turns,
+    costUsd,
+    elapsedMs,
+    totalToolCalls: totalToolCallsVal,
+    outboxResponses,
+    scheduleRequests,
+    scheduleManages,
+    fileAttachments,
+    error: errorMessage,
+    logChunk: consumeExecutionLogChunk(),
+    message: success
+      ? "Completed with " + outboxResponses.length + " outbox response(s)"
+      : (errorMessage || "Execution failed"),
+  });
+
+  try { await unlink(processingPath); } catch { /* ignore */ }
+  currentExecution = null;
+}
+
+async function main() {
+  const startTime = Date.now();
+  let lastWorkAt = Date.now();
+  await ensureWorkerDirs();
+
+  console.log("[" + ts() + "] Worker starting session=" + WORKER_SESSION_ID + " pid=" + process.pid);
+  await sendCallback("worker_started", {
+    pid: process.pid,
+    sessionId: WORKER_SESSION_ID,
+    message: "Worker started",
+  });
+
+  const heartbeatTimer = setInterval(() => {
+    void sendCallback("worker_heartbeat", {
+      pid: process.pid,
+      sessionId: WORKER_SESSION_ID,
+      activeExecutionId: currentExecution,
+      elapsedMs: Date.now() - startTime,
+      message: "Worker heartbeat",
+    });
+  }, WORKER_HEARTBEAT_INTERVAL_MS);
+
+  process.on("SIGTERM", async () => {
+    console.log("[" + ts() + "] Worker received SIGTERM");
+    clearInterval(heartbeatTimer);
+    await sendCallback("worker_stopped", {
+      pid: process.pid,
+      sessionId: WORKER_SESSION_ID,
+      reason: "terminated",
+      message: "Worker stopped",
+    });
+    process.exit(143);
+  });
+
+  process.on("SIGINT", async () => {
+    console.log("[" + ts() + "] Worker received SIGINT");
+    clearInterval(heartbeatTimer);
+    await sendCallback("worker_stopped", {
+      pid: process.pid,
+      sessionId: WORKER_SESSION_ID,
+      reason: "interrupted",
+      message: "Worker stopped",
+    });
+    process.exit(130);
+  });
+
+  while (true) {
+    const next = await takeNextQueueItem();
+    if (!next) {
+      if (Date.now() - lastWorkAt >= WORKER_IDLE_TIMEOUT_MS) {
+        clearInterval(heartbeatTimer);
+        await sendCallback("worker_stopped", {
+          pid: process.pid,
+          sessionId: WORKER_SESSION_ID,
+          reason: "idle_timeout",
+          message: "Worker stopped after idle timeout",
+        });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, QUEUE_POLL_INTERVAL_MS));
+      continue;
+    }
+
+    lastWorkAt = Date.now();
+    try {
+      await runExecution(next.item, next.path);
+    } catch (err) {
+      console.error("[" + ts() + "] Worker failed execution " + next.item.executionId + ": " + (err.message || err));
+      await sendCallback("execution_failed", {
+        executionId: next.item.executionId,
+        triggerType: next.item.triggerType,
+        triggerId: next.item.triggerId,
+        scheduledTaskId: next.item.scheduledTaskId ?? null,
+        status: "failure",
+        stopReason: "error",
+        elapsedMs: 0,
+        error: err.message || String(err),
+        logChunk: consumeExecutionLogChunk(),
+        message: err.message || String(err),
+      });
+      try { await unlink(next.path); } catch { /* ignore */ }
+      currentExecution = null;
+    }
+  }
+}
+
+main().then(() => {
+  console.log("[" + ts() + "] Worker exiting cleanly");
+  process.exit(0);
+}).catch(async (err) => {
+  console.error("[" + ts() + "] Worker fatal: " + (err.message || err));
+  await sendCallback("worker_stopped", {
+    pid: process.pid,
+    sessionId: WORKER_SESSION_ID,
+    reason: "fatal",
+    message: err.message || String(err),
+  });
+  process.exit(1);
+});
+`;
+
 export const AGENT_LOOP_PACKAGE_JSON = JSON.stringify(
   {
     name: "agent-loop",

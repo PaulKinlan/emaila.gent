@@ -57,7 +57,9 @@ const BLOCKED_DOMAINS = new Set([
  * Check if a sender address should be blocked.
  * Returns { blocked: true, reason } if blocked, { blocked: false } otherwise.
  */
-export function isBlockedSender(fromAddress: string): { blocked: boolean; reason: string } {
+export function isBlockedSender(
+  fromAddress: string,
+): { blocked: boolean; reason: string } {
   const lower = fromAddress.toLowerCase().trim();
 
   // Extract bare email from "Name <email>" format
@@ -78,7 +80,10 @@ export function isBlockedSender(fromAddress: string): { blocked: boolean; reason
   // Check local part regex patterns
   for (const pattern of BLOCKED_LOCAL_PATTERNS) {
     if (pattern.test(localPart)) {
-      return { blocked: true, reason: `blocked local part pattern: ${localPart}` };
+      return {
+        blocked: true,
+        reason: `blocked local part pattern: ${localPart}`,
+      };
     }
   }
 
@@ -131,8 +136,13 @@ export function isAutomatedEmail(
   headers?: Record<string, string>[] | Record<string, string>,
 ): { automated: boolean; reason: string } {
   if (!headers) return { automated: false, reason: "" };
-  if (Array.isArray(headers) && headers.length === 0) return { automated: false, reason: "" };
-  if (!Array.isArray(headers) && typeof headers === "object" && Object.keys(headers).length === 0) {
+  if (Array.isArray(headers) && headers.length === 0) {
+    return { automated: false, reason: "" };
+  }
+  if (
+    !Array.isArray(headers) && typeof headers === "object" &&
+    Object.keys(headers).length === 0
+  ) {
     return { automated: false, reason: "" };
   }
 
