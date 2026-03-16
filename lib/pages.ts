@@ -1196,6 +1196,10 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
         : a.worker_status === "starting"
         ? `<span class="badge badge-running">starting</span>`
         : `<span class="badge badge-pending">idle</span>`;
+      const stopExecsBtn =
+        `<button class="stop-execs-btn" data-agent-id="${a.id}" data-agent-name="${
+          escapeHtml(a.agent_name)
+        }" style="padding: 4px 10px; background: var(--warning, #d69e2e); color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 0.8em; margin-right: 4px;">Stop Execs</button>`;
       const killBtn = a.sandbox_id
         ? `<button class="kill-sandbox-btn" data-agent-id="${a.id}" data-agent-name="${
           escapeHtml(a.agent_name)
@@ -1208,7 +1212,7 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
         <td>${sandboxInfo}</td>
         <td>${workerInfo}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
-        <td>${killBtn}</td>
+        <td>${stopExecsBtn}${killBtn}</td>
       </tr>`;
     }).join("");
     agentsHtml =
@@ -1235,6 +1239,33 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
               alert('Error: ' + err.message);
               this.disabled = false;
               this.textContent = 'Kill';
+            }
+          });
+        });
+      </script>
+      <script>
+        document.querySelectorAll('.stop-execs-btn').forEach(function(btn) {
+          btn.addEventListener('click', async function() {
+            var agentId = this.dataset.agentId;
+            var agentName = this.dataset.agentName;
+            if (!confirm('Stop all running executions for agent "' + agentName + '"? The sandbox will be kept alive.')) return;
+            this.disabled = true;
+            this.textContent = 'Stopping...';
+            try {
+              var res = await fetch('/admin/agent/' + agentId + '/stop-executions', { method: 'POST' });
+              var data = await res.json();
+              if (data.ok) {
+                alert('Stopped ' + data.executions_stopped + ' execution(s). Sandbox preserved.');
+                window.location.reload();
+              } else {
+                alert('Failed: ' + (data.error || 'Unknown error'));
+                this.disabled = false;
+                this.textContent = 'Stop Execs';
+              }
+            } catch (err) {
+              alert('Error: ' + err.message);
+              this.disabled = false;
+              this.textContent = 'Stop Execs';
             }
           });
         });
@@ -1412,6 +1443,33 @@ export function executionDetailPage(
     ? `<pre class="log-output" id="log-output">Connecting to live stream...</pre>`
     : `<div class="empty-state"><p>No log output available for this execution.</p></div>`;
 
+  const isStoppable = isAdmin &&
+    ["queued", "started", "running"].includes(status);
+  const stopButton = isStoppable
+    ? `<button id="stop-exec-btn" class="btn-action" style="margin-left: 12px; background: var(--warning, #d69e2e);" onclick="stopExecution(this, ${id})">Stop</button>`
+    : "";
+
+  const stopScript = isStoppable
+    ? `
+    <script>
+    async function stopExecution(btn, execId) {
+      if (!confirm('Stop this execution? It will be marked as force-stopped.')) return;
+      btn.disabled = true;
+      btn.textContent = 'Stopping…';
+      try {
+        const res = await fetch('/admin/execution/' + execId + '/stop', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed');
+        location.reload();
+      } catch (err) {
+        alert(err.message || 'Failed to stop execution');
+        btn.textContent = 'Stop';
+        btn.disabled = false;
+      }
+    }
+    </script>`
+    : "";
+
   const isRetryable = (status === "failure" || status === "timeout") &&
     (taskTitle || taskDescription);
   const retryButton = isRetryable
@@ -1515,7 +1573,7 @@ export function executionDetailPage(
     <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
       <h1>Execution #${id}</h1>
       <span id="live-badge">${liveIndicator}</span>
-      ${retryButton}
+      ${stopButton}${retryButton}
     </div>
 
     <div class="card" style="margin-bottom: 16px;">
@@ -1574,6 +1632,7 @@ export function executionDetailPage(
     </div>
     ${streamScript}
     ${retryScript}
+    ${stopScript}
   `,
     user,
   );

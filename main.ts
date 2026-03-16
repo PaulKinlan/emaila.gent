@@ -13,6 +13,8 @@
  *   GET  /admin/user/:email   — Admin user detail
  *   POST /admin/update-max-agents — Update user agent limit
  *   POST /admin/agent/:id/kill-sandbox — Kill an agent's sandbox
+ *   POST /admin/agent/:id/stop-executions — Stop running executions (keep sandbox)
+ *   POST /admin/execution/:id/stop — Stop a single execution
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
@@ -35,6 +37,7 @@ import sql from "./db/client.ts";
 import {
   deleteAgent,
   deleteScheduledTask,
+  forceStopExecution,
   getAgentById,
   getOrCreateAgent,
   getSandboxExecution,
@@ -945,6 +948,71 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         sandbox_killed: sandboxId,
         executions_stopped: runningExecs.length,
       });
+    }
+
+    // ============ ADMIN: Stop running executions for an agent (without killing sandbox) ============
+
+    const stopExecsMatch = url.pathname.match(
+      /^\/admin\/agent\/(\d+)\/stop-executions$/,
+    );
+    if (stopExecsMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const agentId = parseInt(stopExecsMatch[1], 10);
+      const agent = await getAgentById(agentId);
+      if (!agent) {
+        return jsonResponse({ error: "Agent not found" }, 404);
+      }
+
+      // Mark all running executions as force-stopped, but leave sandbox alive
+      const runningExecs = await sql`
+        SELECT id FROM sandbox_executions
+        WHERE agent_id = ${agentId}
+          AND status IN ('queued', 'started', 'running')
+      `;
+      let stopped = 0;
+      for (const exec of runningExecs) {
+        const did = await forceStopExecution(exec.id as number);
+        if (did) stopped++;
+      }
+
+      console.log(
+        `⏹️ Admin ${user.email} stopped ${stopped} execution(s) for agent ${agentId} (${agent.agent_name}), sandbox kept alive`,
+      );
+
+      return jsonResponse({
+        ok: true,
+        executions_stopped: stopped,
+        sandbox_preserved: true,
+      });
+    }
+
+    // ============ ADMIN: Stop a single execution ============
+
+    const stopExecMatch = url.pathname.match(
+      /^\/admin\/execution\/(\d+)\/stop$/,
+    );
+    if (stopExecMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const executionId = parseInt(stopExecMatch[1], 10);
+      const stopped = await forceStopExecution(executionId);
+      if (!stopped) {
+        return jsonResponse(
+          { error: "Execution not found or already completed" },
+          409,
+        );
+      }
+
+      console.log(
+        `⏹️ Admin ${user.email} stopped execution ${executionId}`,
+      );
+
+      return jsonResponse({ ok: true, execution_stopped: executionId });
     }
 
     // ============ ADMIN: Audit/sync all sandbox state ============
