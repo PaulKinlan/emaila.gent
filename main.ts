@@ -14,7 +14,6 @@
  *   POST /admin/update-max-agents — Update user agent limit
  *   POST /admin/agent/:id/kill-sandbox — Kill an agent's sandbox
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
- *   POST /admin/backfill-proactive — Seed proactive suggestions for all verified users
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream
@@ -963,46 +962,6 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       return jsonResponse({ ok: true, ...result });
     }
 
-    // ============ ADMIN: Backfill proactive suggestions for all verified users ============
-
-    if (url.pathname === "/admin/backfill-proactive" && req.method === "POST") {
-      const user = await getSessionUser(req);
-      if (!user) return redirect("/login");
-      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
-
-      const rows = await sql`
-      SELECT id AS user_id FROM users WHERE status = 'verified'
-    `;
-
-      let seeded = 0;
-      for (const row of rows) {
-        try {
-          const { agent } = await getOrCreateAgent(
-            row.user_id as number,
-            "agent@emaila.gent",
-          );
-          const created = await seedProactiveSuggestionsTask(
-            row.user_id as number,
-            agent.id,
-          );
-          if (created) seeded++;
-        } catch (err) {
-          console.error(
-            `Failed to seed proactive task for user ${row.user_id}:`,
-            err,
-          );
-        }
-      }
-
-      console.log(
-        `🌅 Admin ${user.email} backfilled proactive suggestions: ${seeded} new task(s) for ${rows.length} verified user(s)`,
-      );
-      return jsonResponse({
-        ok: true,
-        verified_users: rows.length,
-        tasks_seeded: seeded,
-      });
-    }
 
     // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
 

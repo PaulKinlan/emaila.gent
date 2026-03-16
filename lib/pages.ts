@@ -1029,40 +1029,11 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     <div class="card">
       <div class="card-header"><h2>Admin Actions</h2></div>
       <div style="padding: 0 1.5rem 1.5rem;">
-        <p class="text-muted text-sm" style="margin-bottom: 12px;">Seed proactive suggestion tasks for all verified users who don't already have one scheduled.</p>
-        <button id="backfill-btn" style="padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em;">Backfill Proactive Suggestions</button>
-        <span id="backfill-result" style="margin-left: 12px; font-size: 0.9em;"></span>
-      </div>
-      <hr style="border: none; border-top: 1px solid var(--border); margin: 0;">
-      <div style="padding: 1.5rem;">
         <p class="text-muted text-sm" style="margin-bottom: 12px;">Health-check all sandboxes recorded in the database. Cleans up stale references, recovers stuck workers, and times out stuck executions.</p>
         <button id="sync-sandboxes-btn" style="padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em;">Sync Sandbox State</button>
         <span id="sync-sandboxes-result" style="margin-left: 12px; font-size: 0.9em;"></span>
       </div>
       <script>
-        document.getElementById('backfill-btn').addEventListener('click', async function() {
-          const btn = this;
-          const result = document.getElementById('backfill-result');
-          btn.disabled = true;
-          btn.textContent = 'Running...';
-          result.textContent = '';
-          try {
-            const res = await fetch('/admin/backfill-proactive', { method: 'POST' });
-            const data = await res.json();
-            if (data.ok) {
-              result.style.color = 'var(--green)';
-              result.textContent = 'Done — ' + data.tasks_seeded + ' task(s) seeded for ' + data.verified_users + ' verified user(s).';
-            } else {
-              result.style.color = 'var(--red)';
-              result.textContent = 'Unexpected response.';
-            }
-          } catch (err) {
-            result.style.color = 'var(--red)';
-            result.textContent = 'Error: ' + err.message;
-          }
-          btn.disabled = false;
-          btn.textContent = 'Backfill Proactive Suggestions';
-        });
         document.getElementById('sync-sandboxes-btn').addEventListener('click', async function() {
           const btn = this;
           const result = document.getElementById('sync-sandboxes-result');

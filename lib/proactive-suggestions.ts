@@ -4,8 +4,7 @@
  * The agent reviews the user's full context (memories, TODOs, ideas, people,
  * recent activity) and emails actionable suggestions.
  *
- * Seeded at verification time and can be backfilled for existing users via
- * the admin endpoint POST /admin/backfill-proactive.
+ * Seeded automatically at verification time.
  */
 
 import sql from "../db/client.ts";
@@ -57,7 +56,7 @@ function nextNineAmUtc(): string {
  * No-ops if the task already exists (idempotent).
  *
  * Uses pg_advisory_xact_lock to prevent TOCTOU races when concurrent
- * requests (e.g., verification + admin backfill) seed for the same user.
+ * requests seed for the same user.
  */
 export async function seedProactiveSuggestionsTask(
   userId: number,
