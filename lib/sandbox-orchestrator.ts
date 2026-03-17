@@ -1347,6 +1347,7 @@ export async function dispatchSandboxTask(
         try {
           const orphanedIds = await failOrphanedExecutionsForAgent(
             freshAgent.id,
+            execution.id,
           );
           if (orphanedIds.length > 0) {
             console.log(
