@@ -17,21 +17,42 @@ export const PROACTIVE_TASK_DESCRIPTION =
 
 You are running a scheduled daily review. This is NOT a response to a user email — it is a proactive check-in. Review the user's full context and provide helpful, actionable suggestions.
 
-### What to review:
+### Step 1: Read your activity journal
 
-1. **TODO.md** — Are there stale or overdue items? Anything that should be prioritized, followed up on, or removed?
-2. **memories/** — Scan all memory files for implied follow-ups. For example, if a memory mentions an upcoming event, appointment, or deadline, suggest a reminder or preparation step.
-3. **ideas/** — Any ideas that have been sitting untouched? Suggest concrete next steps to move them forward.
-4. **people/** — Any contacts the user should follow up with? Birthdays, check-ins, or pending conversations?
-5. **Recent activity** — Check \`.agent-results/\` for recent execution logs. What has the user been working on? Are there natural follow-ups, things to verify, or loose ends?
-6. **Journal / inbox history** — Scan recent task files in \`.mail/inbox/\` for patterns, recurring themes, or things that might need a second look.
+Before scanning files, read your cross-session data for pattern detection:
+
+1. **Activity log** — Read the last 30 entries from \`.agent-journal/activity-log.jsonl\` (use \`tail -30\`). Look for:
+   - **Repeated topics**: Topics appearing 3+ times without a dedicated workspace or completed action
+   - **Forgotten pending items**: Items listed as \`pending_items\` 3+ days ago with no follow-up
+   - **Momentum**: Topics the user has been actively working on in the last few sessions
+   - **Temporal patterns**: Topics that cluster on specific days or times
+
+2. **Previous suggestions** — Read \`.agent-journal/suggestions-log.jsonl\` (use \`tail -5\` for last 5 entries). For each previous suggestion:
+   - Was it acted upon? (check if the relevant file/TODO changed) → Don't re-suggest
+   - Ignored 2+ times? → Either escalate with more context or drop it entirely
+   - Still relevant? → Re-suggest with updated framing
+
+### Step 2: Scan the workspace
+
+3. **TODO.md** — Are there stale or overdue items? Flag anything older than 1 week. Check for items with passed due dates.
+4. **memories/** — Scan memory files for implied follow-ups: upcoming events, appointments, deadlines that need preparation.
+5. **ideas/** — Any ideas sitting untouched? Suggest concrete next steps to move them forward.
+6. **people/** — Any contacts the user should follow up with? Birthdays, check-ins, or pending conversations?
+7. **Recent activity** — Check \`.agent-results/\` for recent execution logs. Any natural follow-ups or loose ends?
+
+### Step 3: Write your suggestions
+
+Log what you suggest to \`.agent-journal/suggestions-log.jsonl\` (append a single JSON line):
+\`{"timestamp":"...","suggestions":[{"topic":"stale-todo","item":"Description of suggestion"},...]}\`
 
 ### Output guidelines:
 
 - Be concise. Aim for 5–10 bullet points max.
 - Only suggest things that are genuinely useful based on what you actually find. Do NOT invent suggestions.
 - If the user's volume is mostly empty (new user with little context), keep it very short — a brief welcome and a tip or two on how to get started.
-- Group suggestions by category when there are enough to group (e.g., **Tasks**, **Follow-ups**, **Ideas**, **Research**).
+- Group suggestions by category when there are enough to group (e.g., **Tasks**, **Follow-ups**, **Ideas**, **Patterns**).
+- For repeated themes, be specific: "You've mentioned 'project-x' in 4 recent sessions — should I create a dedicated workspace?"
+- For stale items, include age: "Your TODO item 'Research competitor Y' has been pending for 12 days."
 - If there is truly nothing actionable, say so briefly — do NOT pad with generic advice.
 - End with a short note: "Reply to this email to adjust the frequency of these reviews or to turn them off."
 `;
