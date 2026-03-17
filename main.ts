@@ -15,6 +15,7 @@
  *   POST /admin/agent/:id/kill-sandbox — Kill an agent's sandbox
  *   POST /admin/agent/:id/stop-executions — Stop running executions (keep sandbox)
  *   POST /admin/execution/:id/stop — Stop a single execution
+ *   DELETE /admin/scheduled-tasks/:id — Admin delete any scheduled task
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
@@ -37,6 +38,7 @@ import sql from "./db/client.ts";
 import {
   deleteAgent,
   deleteScheduledTask,
+  deleteScheduledTaskAdmin,
   forceStopExecution,
   getAgentById,
   getOrCreateAgent,
@@ -1013,6 +1015,26 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       );
 
       return jsonResponse({ ok: true, execution_stopped: executionId });
+    }
+
+    // ============ ADMIN: DELETE SCHEDULED TASK ============
+
+    const adminDeleteTaskMatch = url.pathname.match(
+      /^\/admin\/scheduled-tasks\/(\d+)$/,
+    );
+    if (adminDeleteTaskMatch && req.method === "DELETE") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const taskId = Number(adminDeleteTaskMatch[1]);
+      const deleted = await deleteScheduledTaskAdmin(taskId);
+      if (!deleted) return jsonResponse({ error: "Task not found" }, 404);
+
+      console.log(
+        `🗑️ Admin ${user.email} deleted scheduled task ${taskId}`,
+      );
+      return jsonResponse({ ok: true });
     }
 
     // ============ ADMIN: Audit/sync all sandbox state ============
