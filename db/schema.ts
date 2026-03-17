@@ -910,6 +910,29 @@ export async function completeSandboxExecution(
   `;
 }
 
+/**
+ * Fail all queued/started executions for an agent (orphaned by a stale worker).
+ * Returns the list of execution IDs that were failed.
+ */
+export async function failOrphanedExecutionsForAgent(
+  agentId: number,
+  excludeExecutionId?: number,
+): Promise<number[]> {
+  const excludeId = excludeExecutionId ?? null;
+  const rows = await sql`
+    UPDATE sandbox_executions
+    SET status = 'failure',
+        error_message = 'Worker was stale — execution was orphaned in queue',
+        stop_reason = 'error',
+        completed_at = NOW()
+    WHERE agent_id = ${agentId}
+      AND status IN ('queued', 'started')
+      AND (${excludeId} IS NULL OR id <> ${excludeId})
+    RETURNING id
+  `;
+  return rows.map((r) => r.id as number);
+}
+
 export async function updateExecutionLog(
   executionId: number,
   logOutput: string,

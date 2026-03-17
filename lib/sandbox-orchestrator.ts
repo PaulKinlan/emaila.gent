@@ -19,6 +19,7 @@ import {
   appendExecutionLog,
   clearAgentWorkerState,
   completeSandboxExecution,
+  failOrphanedExecutionsForAgent,
   getAgentById,
   hasActiveExecutionsForAgent,
   logSandboxExecution,
@@ -1314,6 +1315,7 @@ export async function dispatchSandboxTask(
       const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
 
       // Check for stale worker lease
+      let workerWasStale = false;
       if (freshAgent.sandbox_id && !hasFreshWorkerLease(freshAgent)) {
         console.log(
           `[${tid}] Stale worker lease for agent ${agent.id}, resetting`,
@@ -1321,6 +1323,7 @@ export async function dispatchSandboxTask(
         await closeAgentWorkerSandbox(freshAgent.id, freshAgent.sandbox_id);
         await clearAgentWorkerState(freshAgent.id);
         await updateAgentSandboxId(freshAgent.id, null);
+        workerWasStale = true;
       }
 
       const { sandbox: workerSandbox, reused } =
@@ -1338,6 +1341,35 @@ export async function dispatchSandboxTask(
 
       await ensureDirectories(sandbox);
       await ensureWorkerDirectories(sandbox);
+
+      // If worker was stale, clean up orphaned queue files and fail those executions
+      if (workerWasStale) {
+        try {
+          const orphanedIds = await failOrphanedExecutionsForAgent(
+            freshAgent.id,
+            execution.id,
+          );
+          if (orphanedIds.length > 0) {
+            console.log(
+              `[${tid}] Failed ${orphanedIds.length} orphaned executions: [${orphanedIds.join(", ")}]`,
+            );
+          }
+          // Remove any leftover queue files (pending + processing)
+          await sandbox
+            .sh`rm -f ${USER_HOME}/queue/pending/*.json ${USER_HOME}/queue/processing/*.json 2>/dev/null || true`;
+          console.log(
+            `[${tid}] Cleaned stale queue files for agent ${freshAgent.id}`,
+          );
+        } catch (cleanupErr) {
+          console.error(
+            `[${tid}] ⚠️ Queue cleanup failed (non-fatal): ${
+              cleanupErr instanceof Error
+                ? cleanupErr.message
+                : String(cleanupErr)
+            }`,
+          );
+        }
+      }
 
       if (needsInit) {
         await initializeVolume(sandbox, user, agent);
