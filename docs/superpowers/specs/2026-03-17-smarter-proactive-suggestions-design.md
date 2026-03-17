@@ -44,7 +44,6 @@ After each execution cycle, the agent appends a single JSON line:
   "summary": "Brief description of what was requested and done",
   "topics": ["topic1", "topic2"],
   "actions": ["created memories/project-x.md", "updated TODO.md"],
-  "files_touched": ["memories/project-x.md", "TODO.md"],
   "pending_items": ["Research competitor Y", "Follow up with Alice"]
 }
 ```
@@ -62,11 +61,11 @@ During daily reviews, the agent logs what it suggested:
   "suggestions": [
     {
       "topic": "stale-todo",
-      "text": "Your TODO item 'Research X' has been there for 2 weeks"
+      "item": "Your TODO item 'Research X' has been there for 2 weeks"
     },
     {
       "topic": "repeated-theme",
-      "text": "You've mentioned project Y in 3 recent emails"
+      "item": "You've mentioned project Y in 3 recent emails"
     }
   ]
 }

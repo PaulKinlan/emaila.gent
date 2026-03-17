@@ -258,7 +258,7 @@ Fields:
 
 **Important**: Keep entries concise. This log is for pattern detection, not detailed records.
 Periodically (every ~90 days), archive older entries to \`.agent-journal/archive/\` to keep
-the active log manageable.
+the active log manageable. The archive directory is pre-created for you.
 
 ### Suggestions Log (\`.agent-journal/suggestions-log.jsonl\`)
 

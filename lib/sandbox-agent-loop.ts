@@ -236,7 +236,7 @@ async function* withIdleTimeout(generator, idleTimeoutMs) {
 }
 
 async function ensureDirs() {
-  for (const dir of [INBOX, OUTBOX, RESULTS_DIR, join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh"), join(HOME, "scripts")]) {
+  for (const dir of [INBOX, OUTBOX, RESULTS_DIR, join(HOME, ".agent-journal"), join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh"), join(HOME, "scripts")]) {
     await mkdir(dir, { recursive: true });
   }
 }

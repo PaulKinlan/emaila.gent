@@ -27,7 +27,7 @@ Before scanning files, read your cross-session data for pattern detection:
    - **Momentum**: Topics the user has been actively working on in the last few sessions
    - **Temporal patterns**: Topics that cluster on specific days or times
 
-2. **Previous suggestions** — Read \`.agent-journal/suggestions-log.jsonl\` (last 5 entries). For each previous suggestion:
+2. **Previous suggestions** — Read \`.agent-journal/suggestions-log.jsonl\` (use \`tail -5\` for last 5 entries). For each previous suggestion:
    - Was it acted upon? (check if the relevant file/TODO changed) → Don't re-suggest
    - Ignored 2+ times? → Either escalate with more context or drop it entirely
    - Still relevant? → Re-suggest with updated framing
