@@ -916,7 +916,9 @@ export async function completeSandboxExecution(
  */
 export async function failOrphanedExecutionsForAgent(
   agentId: number,
+  excludeExecutionId?: number,
 ): Promise<number[]> {
+  const excludeId = excludeExecutionId ?? null;
   const rows = await sql`
     UPDATE sandbox_executions
     SET status = 'failure',
@@ -925,6 +927,7 @@ export async function failOrphanedExecutionsForAgent(
         completed_at = NOW()
     WHERE agent_id = ${agentId}
       AND status IN ('queued', 'started')
+      AND (${excludeId} IS NULL OR id <> ${excludeId})
     RETURNING id
   `;
   return rows.map((r) => r.id as number);
