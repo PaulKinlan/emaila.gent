@@ -5,7 +5,7 @@
  * Runs every 5 minutes and:
  * 1. Queries the database for agents with recorded sandbox IDs
  * 2. Connects to each sandbox, runs a health check, cleans up stale references
- * 3. Times out stuck sandbox executions (>30 min)
+ * 3. Tiered recovery of stuck executions (dead worker, past timeout, safety net)
  */
 
 import { Sandbox } from "jsr:@deno/sandbox";
@@ -13,9 +13,14 @@ import sql from "./db/client.ts";
 import {
   cleanupStaleEmailData,
   clearAgentWorkerState,
+  failRunningWithDeadWorker,
   getStaleWorkerAgents,
+  timeoutAbsoluteMax,
+  timeoutPastUserTimeout,
+  timeoutQueuedWithDeadWorker,
   updateAgentSandboxId,
 } from "./db/schema.ts";
+import { sendEmail } from "./lib/email.ts";
 import { recoverProcessingQueueFiles } from "./lib/sandbox-orchestrator.ts";
 
 /** Error messages that indicate the sandbox is definitively gone (not a transient failure). */
@@ -61,6 +66,10 @@ export interface MonitorResult {
   staleCleaned: number;
   staleWorkers: number;
   timedOutExecutions: number;
+  queuedNoWorker: number;
+  runningDeadWorker: number;
+  runningPastTimeout: number;
+  absoluteTimeouts: number;
 }
 
 export async function monitorSandboxes(): Promise<MonitorResult> {
@@ -163,28 +172,99 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     console.error("⚠️ Stale worker check error:", err);
   }
 
-  // 3. Bulk-timeout sandbox executions stuck in 'queued', 'started', or 'running' for >45 min
-  //    (must exceed max configurable execution timeout of 30 min + buffer for sandbox boot/teardown)
-  const timedOutExecutions = await sql`
-    UPDATE sandbox_executions
-    SET status = 'timeout',
-        error_message = 'Timed out — marked by sandbox monitor',
-        completed_at = NOW()
-    WHERE status IN ('queued', 'started', 'running')
-      AND created_at < NOW() - INTERVAL '45 minutes'
-    RETURNING id, user_id, trigger_type, created_at
-  `;
+  // 3. Tiered stuck execution recovery
+  //    Each tier targets a specific stuck-state scenario with an appropriate threshold.
 
-  if (timedOutExecutions.length > 0) {
-    console.log(
-      `⚠️ Timed out ${timedOutExecutions.length} stuck execution(s):`,
-    );
-    for (const exec of timedOutExecutions) {
+  // Tier 1: Queued executions with dead worker (>5 min, worker gone)
+  let queuedNoWorkerCount = 0;
+  try {
+    const tier1 = await timeoutQueuedWithDeadWorker();
+    queuedNoWorkerCount = tier1.length;
+    if (tier1.length > 0) {
       console.log(
-        `   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, trigger=${exec.trigger_type}, started=${exec.created_at}`,
+        `⚠️ Tier 1: Timed out ${tier1.length} queued execution(s) with dead worker`,
+      );
+      for (const exec of tier1) {
+        console.log(
+          `   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, agent_id=${exec.agent_id}`,
+        );
+      }
+      await notifyUsersOfRecoveredExecutions(
+        tier1.map((e) => e.user_id),
+        "queued but the worker process was not running",
       );
     }
+  } catch (err) {
+    console.error("⚠️ Tier 1 (queued/dead worker) error:", err);
   }
+
+  // Tier 2: Running executions with dead worker (>2 min, no heartbeat >120s)
+  let runningDeadWorkerCount = 0;
+  try {
+    const tier2 = await failRunningWithDeadWorker();
+    runningDeadWorkerCount = tier2.length;
+    if (tier2.length > 0) {
+      console.log(
+        `⚠️ Tier 2: Failed ${tier2.length} running execution(s) with dead worker`,
+      );
+      for (const exec of tier2) {
+        console.log(
+          `   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, agent_id=${exec.agent_id}`,
+        );
+      }
+      await notifyUsersOfRecoveredExecutions(
+        tier2.map((e) => e.user_id),
+        "running but the worker process died",
+      );
+    }
+  } catch (err) {
+    console.error("⚠️ Tier 2 (running/dead worker) error:", err);
+  }
+
+  // Tier 3: Running executions past user-specific timeout (+5 min buffer)
+  let runningPastTimeoutCount = 0;
+  try {
+    const tier3 = await timeoutPastUserTimeout();
+    runningPastTimeoutCount = tier3.length;
+    if (tier3.length > 0) {
+      console.log(
+        `⚠️ Tier 3: Timed out ${tier3.length} execution(s) past user timeout`,
+      );
+      for (const exec of tier3) {
+        console.log(
+          `   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}`,
+        );
+      }
+      await notifyUsersOfRecoveredExecutions(
+        tier3.map((e) => e.user_id),
+        "running longer than the configured execution timeout",
+      );
+    }
+  } catch (err) {
+    console.error("⚠️ Tier 3 (past user timeout) error:", err);
+  }
+
+  // Tier 4: Absolute safety net — any execution active >45 min
+  let absoluteTimeoutCount = 0;
+  try {
+    const tier4 = await timeoutAbsoluteMax();
+    absoluteTimeoutCount = tier4.length;
+    if (tier4.length > 0) {
+      console.log(
+        `⚠️ Tier 4: Safety-net timed out ${tier4.length} execution(s) (>45 min)`,
+      );
+      for (const exec of tier4) {
+        console.log(
+          `   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}`,
+        );
+      }
+    }
+  } catch (err) {
+    console.error("⚠️ Tier 4 (absolute timeout) error:", err);
+  }
+
+  const totalTimedOut = queuedNoWorkerCount + runningDeadWorkerCount +
+    runningPastTimeoutCount + absoluteTimeoutCount;
 
   // 4. Clean up stale email data (pending emails, unverified users, expired tokens)
   try {
@@ -205,7 +285,9 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
 
   console.log(
     `🔍 Sandbox monitor complete: ${healthyCount} healthy, ${staleCount} stale cleaned, ` +
-      `${timedOutExecutions.length} stuck executions resolved`,
+      `${totalTimedOut} stuck executions resolved ` +
+      `(queued/no-worker=${queuedNoWorkerCount}, running/dead-worker=${runningDeadWorkerCount}, ` +
+      `past-timeout=${runningPastTimeoutCount}, safety-net=${absoluteTimeoutCount})`,
   );
 
   return {
@@ -213,6 +295,41 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     healthy: healthyCount,
     staleCleaned: staleCount,
     staleWorkers: staleWorkerCount,
-    timedOutExecutions: timedOutExecutions.length,
+    timedOutExecutions: totalTimedOut,
+    queuedNoWorker: queuedNoWorkerCount,
+    runningDeadWorker: runningDeadWorkerCount,
+    runningPastTimeout: runningPastTimeoutCount,
+    absoluteTimeouts: absoluteTimeoutCount,
   };
+}
+
+/**
+ * Notify users that their stuck executions were recovered by the monitor.
+ * Batches notifications per unique user to avoid spam.
+ * Wrapped in try/catch to prevent notification failures from blocking the monitor.
+ */
+async function notifyUsersOfRecoveredExecutions(
+  userIds: number[],
+  reason: string,
+): Promise<void> {
+  const uniqueUserIds = [...new Set(userIds)];
+  for (const userId of uniqueUserIds) {
+    try {
+      const [user] = await sql`SELECT email FROM users WHERE id = ${userId}`;
+      if (!user?.email) continue;
+      const count = userIds.filter((id) => id === userId).length;
+      await sendEmail({
+        to: user.email as string,
+        subject: `[emaila.gent] ${count} execution(s) recovered`,
+        html:
+          `<p>The emaila.gent monitor detected ${count} execution(s) that were ${reason} and automatically recovered them.</p>` +
+          `<p>This usually means a temporary infrastructure issue occurred. You can retry your request by sending another email to your agent.</p>`,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error(
+        `⚠️ Failed to notify user ${userId} of recovered executions: ${errMsg}`,
+      );
+    }
+  }
 }

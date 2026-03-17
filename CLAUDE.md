@@ -45,7 +45,7 @@ Sandboxes with full Linux tooling.
 │       ├─ Health-check all agents with recorded sandbox_id      │
 │       ├─ Clean up stale sandbox references (404, gone, etc.)   │
 │       ├─ Detect stale workers (heartbeat >45s), recover queue  │
-│       ├─ Timeout stuck sandbox_executions (>45 min)            │
+│       ├─ Tiered stuck execution recovery (dead worker, timeout) │
 │       ├─ Clean up stale email data (>7 days)                   │
 │       └─ Delete expired tokens and old unverified users        │
 │                                                                │
@@ -172,6 +172,7 @@ PostgreSQL only stores what the orchestrator needs to operate:
   agent association
 - **auth tables**: magic_tokens, email_verification_tokens, sessions
 - **email_dedup**: short-lived deduplication with processing status
+- **orchestrator_health**: cron job heartbeats for health monitoring
 - **schema_version**: migration version tracking
 
 ### 3. Multi-Agent Architecture
@@ -231,7 +232,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v8).
+Schema migrations are tracked in the `schema_version` table (current: v9).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -412,7 +413,20 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 8. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 9. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+```
+
+#### orchestrator_health
+
+```sql
+orchestrator_health (
+  key TEXT PRIMARY KEY,
+  last_run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  result_summary TEXT,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- Tracks cron job heartbeats. Keys: 'cron:monitor-sandboxes', 'cron:run-scheduled-tasks', 'cron:cleanup-expired-auth'.
+-- Used by /healthz?detail=true to detect stale cron jobs across Deno Deploy isolates.
 ```
 
 ## Email Flow (Detailed)
@@ -587,15 +601,16 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `GET /api/stats` — JSON stats endpoint (admin only)
 - `POST /internal/sandbox-callback` — Worker callback (shared secret auth)
 - `POST /webhook/email` — Resend inbound email webhook
-- `GET /healthz` — Health check
+- `GET /healthz` — Health check (DB connectivity; `?detail=true` for cron
+  freshness + execution counts)
 
 ## Cron Jobs
 
-| Job                    | Schedule       | What It Does                                                                                    |
-| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------- |
-| `run-scheduled-tasks`  | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming                                              |
-| `monitor-sandboxes`    | `*/5 * * * *`  | Health-checks sandboxes, cleans stale refs, times out stuck executions, cleans stale email data |
-| `cleanup-expired-auth` | `0 * * * *`    | Cleans up expired magic tokens and sessions                                                     |
+| Job                    | Schedule       | What It Does                                                                                         |
+| ---------------------- | -------------- | ---------------------------------------------------------------------------------------------------- |
+| `run-scheduled-tasks`  | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming                                                   |
+| `monitor-sandboxes`    | `*/5 * * * *`  | Health-checks sandboxes, cleans stale refs, tiered stuck execution recovery, cleans stale email data |
+| `cleanup-expired-auth` | `0 * * * *`    | Cleans up expired magic tokens and sessions                                                          |
 
 ## Environment Variables
 

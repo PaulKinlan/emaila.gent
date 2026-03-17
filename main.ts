@@ -35,7 +35,9 @@ import sql from "./db/client.ts";
 import {
   deleteAgent,
   deleteScheduledTask,
+  getActiveExecutionCounts,
   getAgentById,
+  getHealthChecks,
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
@@ -50,6 +52,7 @@ import {
   updateUserMaxAgents,
   updateUserMaxTurns,
   updateUserRateLimit,
+  upsertHealthCheck,
   verifyEmailToken,
   verifyUser,
 } from "./db/schema.ts";
@@ -124,6 +127,7 @@ console.log("⏰ Registering cron: run-scheduled-tasks (*/15 * * * *)");
 Deno.cron("run-scheduled-tasks", "*/15 * * * *", async () => {
   try {
     await runScheduledTasks();
+    await upsertHealthCheck("cron:run-scheduled-tasks");
   } catch (err) {
     console.error("❌ Cron task runner error:", err);
   }
@@ -134,7 +138,11 @@ console.log("⏰ Registering cron: monitor-sandboxes (*/5 * * * *)");
 
 Deno.cron("monitor-sandboxes", "*/5 * * * *", async () => {
   try {
-    await monitorSandboxes();
+    const result = await monitorSandboxes();
+    await upsertHealthCheck(
+      "cron:monitor-sandboxes",
+      JSON.stringify(result),
+    );
   } catch (err) {
     console.error("❌ Sandbox monitor error:", err);
   }
@@ -146,6 +154,7 @@ console.log("⏰ Registering cron: cleanup-expired-auth (0 * * * *)");
 Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
   try {
     await cleanupExpiredAuth();
+    await upsertHealthCheck("cron:cleanup-expired-auth");
   } catch (err) {
     console.error("❌ Auth cleanup error:", err);
   }
@@ -174,7 +183,89 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     // ============ HEALTH CHECK ============
 
     if (path === "/healthz") {
-      return new Response("ok", { status: 200 });
+      const detail = url.searchParams.get("detail") === "true";
+
+      // DB connectivity check (5s timeout)
+      let dbOk = false;
+      try {
+        const dbCheck = sql`SELECT 1 AS ok`;
+        const timeout = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("DB timeout")), 5000)
+        );
+        await Promise.race([dbCheck, timeout]);
+        dbOk = true;
+      } catch {
+        dbOk = false;
+      }
+
+      if (!dbOk) {
+        if (detail) {
+          return new Response(
+            JSON.stringify({
+              status: "unhealthy",
+              db: "error",
+              timestamp: new Date().toISOString(),
+            }),
+            {
+              status: 503,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
+        return new Response("unhealthy", { status: 503 });
+      }
+
+      if (!detail) {
+        return new Response("ok", { status: 200 });
+      }
+
+      // Detailed health check: cron freshness + execution counts
+      const [healthChecks, executionCounts] = await Promise.all([
+        getHealthChecks(),
+        getActiveExecutionCounts(),
+      ]);
+
+      const now = Date.now();
+      const cronStatus: Record<
+        string,
+        { last_run_at: string | null; stale: boolean }
+      > = {};
+      const staleLimits: Record<string, number> = {
+        "cron:monitor-sandboxes": 15 * 60 * 1000, // 15 min
+        "cron:run-scheduled-tasks": 30 * 60 * 1000, // 30 min
+        "cron:cleanup-expired-auth": 90 * 60 * 1000, // 90 min
+      };
+
+      let anyCronStale = false;
+      for (const [key, limitMs] of Object.entries(staleLimits)) {
+        const check = healthChecks.find((h) => h.key === key);
+        if (check) {
+          const age = now - new Date(check.last_run_at).getTime();
+          const stale = age > limitMs;
+          if (stale) anyCronStale = true;
+          cronStatus[key] = { last_run_at: check.last_run_at, stale };
+        } else {
+          // No record yet — may be first boot, flag as stale
+          anyCronStale = true;
+          cronStatus[key] = { last_run_at: null, stale: true };
+        }
+      }
+
+      const status = anyCronStale ? "degraded" : "healthy";
+
+      return new Response(
+        JSON.stringify({
+          status,
+          db: "ok",
+          crons: cronStatus,
+          executions: executionCounts,
+          timestamp: new Date().toISOString(),
+        }),
+        {
+          status: httpStatus,
+          headers: { "content-type": "application/json" },
+        },
+      );
     }
 
     // ============ INTERNAL: Sandbox callback ============
@@ -961,7 +1052,6 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
       return jsonResponse({ ok: true, ...result });
     }
-
 
     // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
 

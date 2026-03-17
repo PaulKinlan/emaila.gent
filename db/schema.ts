@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -239,6 +239,16 @@ async function migrateSchema(tx: typeof sql) {
 
   // Backfill worker_status for existing agents
   await tx`UPDATE agents SET worker_status = 'idle' WHERE worker_status IS NULL`;
+
+  // V9: Orchestrator health tracking table
+  await tx`
+    CREATE TABLE IF NOT EXISTS orchestrator_health (
+      key TEXT PRIMARY KEY,
+      last_run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      result_summary TEXT,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
 
   // V7: Update all verified accounts with new default timeout (1200s/20min) and max turns (100)
   // Only update rows that actually need bumping to avoid unnecessary writes
@@ -728,7 +738,7 @@ export async function resetStaleRunningTasks(): Promise<number> {
     SET status = 'pending', updated_at = NOW(),
         next_run_at = NOW() + INTERVAL '15 minutes'
     WHERE status = 'running'
-      AND updated_at < NOW() - INTERVAL '45 minutes'
+      AND updated_at < NOW() - INTERVAL '35 minutes'
       AND NOT EXISTS (
         SELECT 1 FROM sandbox_executions se
         WHERE se.trigger_type = 'scheduled_task'
@@ -1628,4 +1638,169 @@ export async function getScheduledTaskById(
     created_at: String(rows[0].created_at),
     updated_at: String(rows[0].updated_at),
   };
+}
+
+// ============ ORCHESTRATOR HEALTH ============
+
+export interface HealthCheckRow {
+  key: string;
+  last_run_at: string;
+  result_summary: string | null;
+  updated_at: string;
+}
+
+/**
+ * Upsert a health check record for a cron job or subsystem.
+ * Cross-isolate safe — uses the DB as the single source of truth.
+ */
+export async function upsertHealthCheck(
+  key: string,
+  resultSummary?: string,
+): Promise<void> {
+  await sql`
+    INSERT INTO orchestrator_health (key, last_run_at, result_summary, updated_at)
+    VALUES (${key}, NOW(), ${resultSummary ?? null}, NOW())
+    ON CONFLICT (key) DO UPDATE SET
+      last_run_at = NOW(),
+      result_summary = ${resultSummary ?? null},
+      updated_at = NOW()
+  `;
+}
+
+/**
+ * Get all orchestrator health check records.
+ */
+export async function getHealthChecks(): Promise<HealthCheckRow[]> {
+  const rows = await sql`SELECT * FROM orchestrator_health ORDER BY key`;
+  return rows.map((row) => ({
+    key: row.key as string,
+    last_run_at: String(row.last_run_at),
+    result_summary: (row.result_summary as string) || null,
+    updated_at: String(row.updated_at),
+  }));
+}
+
+/**
+ * Get counts of active (non-terminal) executions grouped by status.
+ */
+export async function getActiveExecutionCounts(): Promise<
+  Record<string, number>
+> {
+  const rows = await sql`
+    SELECT status, COUNT(*)::int AS count
+    FROM sandbox_executions
+    WHERE status IN ('queued', 'started', 'running')
+    GROUP BY status
+  `;
+  const counts: Record<string, number> = {};
+  for (const row of rows) {
+    counts[row.status as string] = row.count as number;
+  }
+  return counts;
+}
+
+/**
+ * Timeout queued executions whose agent worker is dead.
+ * Returns the number of executions timed out.
+ */
+export async function timeoutQueuedWithDeadWorker(): Promise<
+  { id: number; user_id: number; agent_id: number }[]
+> {
+  const rows = await sql`
+    UPDATE sandbox_executions se
+    SET status = 'timeout',
+        error_message = 'Timed out — queued but no healthy worker detected',
+        stop_reason = 'timeout',
+        completed_at = NOW()
+    FROM agents a
+    WHERE se.agent_id = a.id
+      AND se.status = 'queued'
+      AND se.created_at < NOW() - INTERVAL '5 minutes'
+      AND (a.worker_status NOT IN ('starting', 'running')
+           OR a.worker_last_heartbeat_at IS NULL
+           OR a.worker_last_heartbeat_at < NOW() - INTERVAL '60 seconds')
+    RETURNING se.id, se.user_id, se.agent_id
+  `;
+  return rows.map((r) => ({
+    id: r.id as number,
+    user_id: r.user_id as number,
+    agent_id: r.agent_id as number,
+  }));
+}
+
+/**
+ * Fail running executions whose agent worker is dead (no heartbeat >120s).
+ * Returns the affected executions.
+ */
+export async function failRunningWithDeadWorker(): Promise<
+  { id: number; user_id: number; agent_id: number }[]
+> {
+  const rows = await sql`
+    UPDATE sandbox_executions se
+    SET status = 'failure',
+        error_message = 'Failed — worker died during execution',
+        stop_reason = 'error',
+        completed_at = NOW()
+    FROM agents a
+    WHERE se.agent_id = a.id
+      AND se.status IN ('started', 'running')
+      AND se.created_at < NOW() - INTERVAL '2 minutes'
+      AND (a.worker_status NOT IN ('starting', 'running')
+           OR a.worker_last_heartbeat_at IS NULL
+           OR a.worker_last_heartbeat_at < NOW() - INTERVAL '120 seconds')
+    RETURNING se.id, se.user_id, se.agent_id
+  `;
+  return rows.map((r) => ({
+    id: r.id as number,
+    user_id: r.user_id as number,
+    agent_id: r.agent_id as number,
+  }));
+}
+
+/**
+ * Timeout running executions that exceed their user's configured timeout.
+ * Uses each user's execution_timeout_seconds + 300s buffer (default 1200s + 300s = 25 min).
+ */
+export async function timeoutPastUserTimeout(): Promise<
+  { id: number; user_id: number }[]
+> {
+  const rows = await sql`
+    UPDATE sandbox_executions se
+    SET status = 'timeout',
+        error_message = 'Timed out — exceeded execution timeout',
+        stop_reason = 'timeout',
+        completed_at = NOW()
+    FROM users u
+    WHERE se.user_id = u.id
+      AND se.status IN ('started', 'running')
+      AND se.created_at < NOW() - (COALESCE(u.execution_timeout_seconds, 1200) + 300) * INTERVAL '1 second'
+    RETURNING se.id, se.user_id
+  `;
+  return rows.map((r) => ({
+    id: r.id as number,
+    user_id: r.user_id as number,
+  }));
+}
+
+/**
+ * Absolute safety-net timeout: any execution active for >45 minutes.
+ * Catches edge cases (no agent_id, deleted agent, etc.).
+ */
+export async function timeoutAbsoluteMax(): Promise<
+  { id: number; user_id: number }[]
+> {
+  const rows = await sql`
+    UPDATE sandbox_executions
+    SET status = 'timeout',
+        error_message = 'Timed out — exceeded absolute maximum (safety net)',
+        stop_reason = 'timeout',
+        completed_at = NOW()
+    WHERE status IN ('queued', 'started', 'running')
+      AND created_at < NOW() - INTERVAL '45 minutes'
+    RETURNING id, user_id
+  `;
+  return rows.map((r) => ({
+    id: r.id as number,
+    user_id: r.user_id as number,
+  }));
 }
