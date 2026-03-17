@@ -115,6 +115,7 @@ const VOLUME_DIRS = [
   ".mail/inbox",
   ".mail/outbox",
   ".agent-results",
+  ".agent-journal",
   "memories",
   "repos",
   "workspace",

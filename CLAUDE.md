@@ -89,6 +89,7 @@ Sandboxes with full Linux tooling.
 │  │   ├── inbox/       ← tasks arrive here (written by worker)  │
 │  │   └── outbox/      ← responses go here (written by agent)   │
 │  ├── .agent-results/  ← cycle metrics (turns, cost, timing)    │
+│  ├── .agent-journal/  ← cross-session activity & suggestion logs│
 │  ├── queue/                                                    │
 │  │   ├── pending/     ← queued execution JSON files (FIFO)     │
 │  │   └── processing/  ← currently claimed item (at most one)   │

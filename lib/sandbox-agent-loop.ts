@@ -446,7 +446,9 @@ async function main() {
 
   parts.push("---");
   parts.push("Process the above tasks following the instructions in CLAUDE.md.");
-  parts.push("After completing the main work, briefly consider whether this cycle revealed patterns worth adapting to (new directories, updated workflows in CLAUDE.md, scripts to automate recurring work). Make any small adaptations that would improve future cycles.");
+  parts.push("After completing the main work:");
+  parts.push("1. **Activity journal**: Append a single JSON line to .agent-journal/activity-log.jsonl summarizing this cycle: {timestamp, trigger (email or scheduled_task), summary, topics (lowercase tags), actions (files touched), pending_items}. Keep it concise.");
+  parts.push("2. **Workspace adaptation**: Briefly consider whether this cycle revealed patterns worth adapting to (new directories, updated workflows in CLAUDE.md, scripts to automate recurring work). Make any small adaptations that would improve future cycles.");
   parts.push("When done, exit.");
 
   const userPrompt = parts.join("\\n\\n");
