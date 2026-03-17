@@ -739,6 +739,15 @@ that MUST be checked before submission.
 
 ### Concurrency & Race Conditions
 
+- **Make get-or-create patterns atomic**: Never do a separate SELECT then INSERT
+  for get-or-create operations (e.g., `getOrCreateAgent`, `getOrCreateUser`).
+  Two concurrent requests can both see "not found" and race to insert, causing
+  UNIQUE constraint violations or exceeding limits. Use `INSERT ... ON CONFLICT`
+  or wrap in a transaction with appropriate locking.
+- **Guard async intervals against overlap**: When using `setInterval(async
+  () => ...)`, add an in-flight flag so the next tick is skipped if the previous
+  callback hasn't finished. Long-running async work can overlap and cause
+  duplicate processing or corruption.
 - **Use unique temp file paths**: Never use a fixed file path (e.g.,
   `/tmp/archive.tar.gz`) for concurrent operations. Use unique names (e.g.,
   include agent ID, timestamp, or random suffix) to prevent overwrites.
@@ -766,6 +775,10 @@ that MUST be checked before submission.
   constant (e.g., `MAX_ATTACHMENT_SIZE`), reference the constant in error
   messages rather than hard-coding the number. This prevents documentation
   drift.
+- **Don't swallow errors silently**: Catch blocks must either re-throw, log with
+  sufficient context for debugging, or return an error to the caller. Empty
+  catch blocks or `catch { /* ignore */ }` hide bugs. If an error is truly
+  expected and safe to ignore, add a comment explaining why.
 
 ### Foreign Key & Cascade Safety
 
@@ -808,6 +821,13 @@ that MUST be checked before submission.
 - **Don't expose secrets in workspace snapshots**: When generating directory
   listings or workspace snapshots, exclude `.env*` files and other sensitive
   content from the output sent to the agent.
+- **Sanitize filenames from external input**: Never use raw filenames from
+  inbound email attachments or user uploads to construct file paths. Strip or
+  reject `../`, absolute paths, and special characters to prevent path traversal
+  attacks.
+- **Sanitize email headers before embedding**: When using inbound email headers
+  (e.g., Message-ID) in outbound email headers (In-Reply-To, References), strip
+  CR/LF characters to prevent header injection.
 
 ### UI Consistency
 
@@ -818,6 +838,10 @@ that MUST be checked before submission.
 - **Use correct HTTP status codes**: Return 409 Conflict or 400 Bad Request for
   "not in the right state" errors, not 404 Not Found. 404 means the resource
   doesn't exist.
+- **Ensure accessibility for interactive elements**: All clickable/interactive
+  elements must be focusable (use `<button>` or `<a>`, not bare `<span>` or
+  `<div>` with click handlers). Add `aria-label` for icon-only buttons. Don't
+  rely solely on `title` tooltips for essential information.
 
 ### Documentation & Code Hygiene
 
@@ -832,6 +856,23 @@ that MUST be checked before submission.
   downloads, archives), use streaming APIs rather than converting through
   multiple string/buffer representations (base64 → string → Uint8Array). Each
   conversion holds a full copy in memory.
+- **Use bulk database operations instead of N+1 loops**: When updating multiple
+  rows (e.g., marking agents stale, resetting tasks), use a single SQL statement
+  with `WHERE id = ANY($1)` or `IN (...)` instead of issuing individual UPDATEs
+  in a loop.
+
+### Resource Cleanup
+
+- **Close sandbox connections on all paths**: When acquiring a sandbox
+  connection, ensure `sandbox.close()` is called in a `finally` block, not just
+  on the success path. Leaked connections consume sandbox resources.
+- **Clean up temp files on failure**: If you create temporary files (e.g., for
+  base64 decoding, archive assembly), delete them in a `finally` block so they
+  don't accumulate on error paths.
+- **Track and clean persistent file accumulation**: Files written to persistent
+  volumes (e.g., attachment downloads, scratch data) must have a cleanup
+  strategy. Don't write files to a 1GB volume without eventual deletion or
+  rotation.
 
 ## Running Locally
 
