@@ -121,6 +121,22 @@ Store knowledge about the user in \`memories/\` as markdown files:
   (e.g., \`research/\` or \`projects/\`), store the detailed data there and keep a brief
   summary/pointer in \`memories/\`
 
+### Memory Index
+
+Maintain a \`memories/INDEX.md\` as a quick-reference index of all memory files:
+
+\\\`\\\`\\\`markdown
+# Memory Index
+
+- **preferences.md** — Communication style, formatting, timezone
+- **work.md** — Current employer, role, team, active projects
+- **family.md** — Family members, birthdays, key relationships
+\\\`\\\`\\\`
+
+When you create or update a memory file, update INDEX.md too. During work cycles,
+read INDEX.md first, then read only the memory files relevant to the current task.
+Do NOT read all memory files every cycle — use the index to decide what is relevant.
+
 ## TODO.md Format
 
 Maintain \`TODO.md\` as a simple task list:
@@ -139,6 +155,16 @@ Maintain \`TODO.md\` as a simple task list:
 \`\`\`
 
 Update this file as you complete work or receive new tasks.
+
+**Note**: Only the Active section is loaded into your context automatically. The Completed
+and Someday sections are not included in your startup context to save space — read the full
+file directly when you need to review completed or deferred items.
+
+### Archival
+
+When the Completed section exceeds ~30 items, archive older completed items to
+\`TODO-archive.md\` (move them, don't copy). This keeps TODO.md lean and your
+context focused on current work.
 
 ## People Directory
 
@@ -256,9 +282,11 @@ Fields:
 - \`actions\`: Array of actions taken (files created/modified, commands run)
 - \`pending_items\`: Array of things that remain unfinished or need follow-up
 
-**Important**: Keep entries concise. This log is for pattern detection, not detailed records.
-Periodically (every ~90 days), archive older entries to \`.agent-journal/archive/\` to keep
-the active log manageable. The archive directory is pre-created for you.
+**Important**: Keep entries concise — each JSON line should be under 500 characters. Use short
+topic tags, brief summaries, and abbreviated action descriptions. This log is for pattern
+detection, not detailed records. Periodically (every ~90 days), archive older entries to
+\`.agent-journal/archive/\` to keep the active log manageable. The archive directory is
+pre-created for you.
 
 ### Suggestions Log (\`.agent-journal/suggestions-log.jsonl\`)
 
@@ -326,6 +354,17 @@ operating manual. Update it when:
 
 The goal is that this CLAUDE.md evolves into a deeply personalized operating manual that makes
 you increasingly effective for this specific user over time.
+
+### Size Management
+
+Keep this CLAUDE.md under ~300 lines. It is loaded as your system prompt on every cycle —
+every line here costs context space for actual work.
+
+When this file grows beyond ~300 lines:
+- Move detailed workflow documentation to \`docs/workflows/<name>.md\`
+- Move detailed data structure documentation to \`docs/schemas/<name>.md\`
+- Keep only a brief summary and pointer here (e.g., "Research workflow: see \`docs/workflows/research.md\`")
+- The "Workspace Extensions" section should contain only brief one-liners pointing to detailed docs elsewhere
 
 ---
 

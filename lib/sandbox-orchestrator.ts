@@ -1353,7 +1353,9 @@ export async function dispatchSandboxTask(
           );
           if (orphanedIds.length > 0) {
             console.log(
-              `[${tid}] Failed ${orphanedIds.length} orphaned executions: [${orphanedIds.join(", ")}]`,
+              `[${tid}] Failed ${orphanedIds.length} orphaned executions: [${
+                orphanedIds.join(", ")
+              }]`,
             );
           }
           // Remove any leftover queue files (pending + processing)

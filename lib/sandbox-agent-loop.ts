@@ -280,17 +280,24 @@ async function loadUserEnv() {
  * Lists top-level and one level deep to give the agent awareness of
  * any custom directories/files it has created in prior cycles.
  */
+const MAX_SNAPSHOT_DIRS = 20;
+const MAX_SNAPSHOT_CHILDREN = 5;
+const MAX_SNAPSHOT_CHARS = 2000;
+
 async function snapshotWorkspace() {
   try {
     const entries = await readdir(HOME, { withFileTypes: true });
     const structure = [];
+    let dirCount = 0;
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.name.startsWith(".") && !entry.name.startsWith(".env")) continue;
       if (entry.isDirectory()) {
+        dirCount++;
+        if (dirCount > MAX_SNAPSHOT_DIRS) continue;
         try {
           const children = await readdir(join(HOME, entry.name));
-          const preview = children.slice(0, 10).join(", ");
-          const more = children.length > 10 ? " (+" + (children.length - 10) + " more)" : "";
+          const preview = children.slice(0, MAX_SNAPSHOT_CHILDREN).join(", ");
+          const more = children.length > MAX_SNAPSHOT_CHILDREN ? " (+" + (children.length - MAX_SNAPSHOT_CHILDREN) + " more)" : "";
           structure.push(entry.name + "/ \\u2014 " + children.length + " items: " + preview + more);
         } catch {
           structure.push(entry.name + "/");
@@ -299,7 +306,15 @@ async function snapshotWorkspace() {
         structure.push(entry.name);
       }
     }
-    return structure.length > 0 ? structure.join("\\n") : null;
+    if (dirCount > MAX_SNAPSHOT_DIRS) {
+      structure.push("... and " + (dirCount - MAX_SNAPSHOT_DIRS) + " more directories");
+    }
+    if (structure.length === 0) return null;
+    const result = structure.join("\\n");
+    if (result.length > MAX_SNAPSHOT_CHARS) {
+      return result.substring(0, MAX_SNAPSHOT_CHARS) + "\\n... (snapshot truncated)";
+    }
+    return result;
   } catch {
     return null;
   }
@@ -329,9 +344,29 @@ async function getInboxTasks() {
   }
 }
 
+const MAX_TODO_ACTIVE_LINES = 100;
+
 async function readTodo() {
   try {
-    return await readFile(join(HOME, "TODO.md"), "utf-8");
+    const raw = await readFile(join(HOME, "TODO.md"), "utf-8");
+    const lines = raw.split("\\n");
+    const activeLines = [];
+    let inActive = false;
+    for (const line of lines) {
+      if (/^##\\s+Active/i.test(line)) { inActive = true; activeLines.push(line); continue; }
+      if (/^##\\s+/.test(line) && inActive) break;
+      if (inActive) activeLines.push(line);
+    }
+    // If no Active section found, return raw content capped
+    if (activeLines.length === 0) {
+      if (raw.length > 3000) {
+        return raw.substring(0, 3000) + "\\n\\n_(TODO.md truncated — full file is " + raw.length + " chars. Read the file directly for complete contents.)_";
+      }
+      return raw;
+    }
+    const truncated = activeLines.length > MAX_TODO_ACTIVE_LINES;
+    const result = activeLines.slice(0, MAX_TODO_ACTIVE_LINES).join("\\n");
+    return result + (truncated ? "\\n\\n_(TODO.md Active section truncated — " + activeLines.length + " items total, showing first " + MAX_TODO_ACTIVE_LINES + ". Read TODO.md directly for full list.)_" : "");
   } catch {
     return null;
   }
