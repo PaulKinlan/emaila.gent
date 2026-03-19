@@ -20,6 +20,7 @@ import {
   claimEmailProcessing,
   clearAgentWorkerState,
   completeSandboxExecution,
+  COST_ALERT_THRESHOLDS,
   countPendingEmails,
   deletePendingEmails,
   extractEmail,
@@ -30,6 +31,8 @@ import {
   getScheduledTaskById,
   getUserAgents,
   getUserV2,
+  hasCostAlertBeenSent,
+  recordCostAlert,
   rescheduleTask,
   storePendingEmail,
   tryCreateVerificationToken,
@@ -940,6 +943,18 @@ export async function handleSandboxCallback(
     } elapsed=${payload.elapsedMs}ms`,
   );
 
+  // --- Send proactive cost alerts if approaching spend limit ---
+  if (payload.costUsd != null && payload.costUsd > 0) {
+    try {
+      await checkAndSendCostAlerts(execution);
+    } catch (err) {
+      console.error(
+        `⚠️ Failed to check cost alerts for execution ${executionId}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
   // --- Handle scheduled task finalization ---
 
   const triggerType = (execution.trigger_type as string) ?? payload.triggerType;
@@ -1134,6 +1149,103 @@ ${htmlBody}
       console.error(
         `Failed to send reply for execution ${executionId}:`,
         error,
+      );
+    }
+  }
+}
+
+// ============ COST ALERTING ============
+
+/**
+ * Check if the user is approaching their daily spend limit after an execution
+ * completes, and send a proactive warning email if a threshold is crossed.
+ */
+async function checkAndSendCostAlerts(
+  execution: Record<string, unknown>,
+): Promise<void> {
+  const userId = execution.user_id as number;
+  const userEmail = execution.user_email as string;
+  const agentAddress = (execution.agent_address as string) || AGENT_EMAIL;
+  const agentName = (execution.agent_name as string) || "Agent";
+
+  // Look up user to get their daily spend limit
+  const user = await getUserV2(userId);
+  if (!user) return;
+
+  // Skip if user has no limit (null = unlimited)
+  if (user.daily_spend_limit_usd === null) return;
+
+  const spendCheck = await checkDailySpendLimit(
+    userId,
+    user.daily_spend_limit_usd,
+  );
+
+  // Check each threshold
+  for (const thresholdPct of COST_ALERT_THRESHOLDS) {
+    const thresholdAmount = spendCheck.limit * (thresholdPct / 100);
+    if (spendCheck.spent < thresholdAmount) continue;
+
+    // Check if we already sent this alert in the last 24h
+    const alreadySent = await hasCostAlertBeenSent(userId, thresholdPct);
+    if (alreadySent) continue;
+
+    // Record the alert and send warning email
+    await recordCostAlert(
+      userId,
+      thresholdPct,
+      spendCheck.spent,
+      spendCheck.limit,
+    );
+
+    const remaining = Math.max(0, spendCheck.limit - spendCheck.spent);
+    const fromAddr = agentFromAddress(agentName, agentAddress);
+
+    try {
+      await sendEmail({
+        from: fromAddr,
+        to: userEmail,
+        subject: `Spend alert: ${thresholdPct}% of daily limit reached`,
+        replyTo: agentAddress,
+        text: `You've used ${thresholdPct}% of your daily spend limit.\n\n` +
+          `Spent: $${spendCheck.spent.toFixed(2)} of $${
+            spendCheck.limit.toFixed(2)
+          }\n` +
+          `Remaining: $${remaining.toFixed(2)}\n\n` +
+          `Once the limit is reached, new requests will be deferred until the 24-hour window resets.\n\n` +
+          `To adjust your limit, contact your administrator.`,
+        html: `<div style="font-family: sans-serif; max-width: 600px;">` +
+          `<h3 style="color: ${thresholdPct >= 90 ? "#dc2626" : "#d97706"};">` +
+          `Spend Alert: ${thresholdPct}% of Daily Limit</h3>` +
+          `<p>You've used <strong>${thresholdPct}%</strong> of your daily spend limit.</p>` +
+          `<table style="border-collapse: collapse; margin: 16px 0;">` +
+          `<tr><td style="padding: 4px 12px 4px 0; color: #666;">Spent</td>` +
+          `<td style="padding: 4px 0;"><strong>$${
+            spendCheck.spent.toFixed(2)
+          }</strong></td></tr>` +
+          `<tr><td style="padding: 4px 12px 4px 0; color: #666;">Limit</td>` +
+          `<td style="padding: 4px 0;">$${
+            spendCheck.limit.toFixed(2)
+          }</td></tr>` +
+          `<tr><td style="padding: 4px 12px 4px 0; color: #666;">Remaining</td>` +
+          `<td style="padding: 4px 0; color: ${
+            remaining < 0.50 ? "#dc2626" : "#16a34a"
+          };">` +
+          `$${remaining.toFixed(2)}</td></tr>` +
+          `</table>` +
+          `<p style="color: #666; font-size: 14px;">Once the limit is reached, ` +
+          `new requests will be deferred until the 24-hour window resets.</p>` +
+          `<p style="color: #666; font-size: 14px;">To adjust your limit, contact your administrator.</p>` +
+          `</div>`,
+      });
+      console.log(
+        `💰 Cost alert sent to ${userEmail}: ${thresholdPct}% threshold ($${
+          spendCheck.spent.toFixed(2)
+        }/$${spendCheck.limit.toFixed(2)})`,
+      );
+    } catch (err) {
+      console.error(
+        `Failed to send cost alert email:`,
+        err instanceof Error ? err.message : String(err),
       );
     }
   }

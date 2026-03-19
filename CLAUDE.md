@@ -173,6 +173,7 @@ PostgreSQL only stores what the orchestrator needs to operate:
   agent association
 - **auth tables**: magic_tokens, email_verification_tokens, sessions
 - **email_dedup**: short-lived deduplication with processing status
+- **cost_alerts**: tracks sent spend warning emails to prevent duplicates
 - **schema_version**: migration version tracking
 
 ### 3. Multi-Agent Architecture
@@ -232,7 +233,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v8).
+Schema migrations are tracked in the `schema_version` table (current: v9).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -413,7 +414,22 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 8. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 9. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+```
+
+#### cost_alerts
+
+```sql
+cost_alerts (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  threshold_pct INTEGER NOT NULL,  -- 75 or 90
+  spent_usd REAL NOT NULL,
+  limit_usd REAL NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- Tracks sent spend alert emails to prevent duplicate warnings within 24 hours.
+-- Cleaned up after 48 hours by sandbox monitor.
 ```
 
 ## Email Flow (Detailed)
@@ -690,6 +706,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - Expired verification tokens: cleaned by sandbox monitor
 - Unverified users older than 2 days: fully deleted with all dependent records
 - Expired magic tokens and sessions: cleaned hourly
+- Cost alert records: 48-hour TTL (cleaned by sandbox monitor)
 
 ## Pre-Commit Review Checklist
 

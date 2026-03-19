@@ -5,13 +5,14 @@
  * Same thin routing/scheduling layer — user content lives on sandbox volumes.
  *
  * Tables: users, pending_emails, email_verification_tokens,
- *         scheduled_tasks, sandbox_executions, magic_tokens, sessions, email_dedup
+ *         scheduled_tasks, sandbox_executions, magic_tokens, sessions, email_dedup,
+ *         cost_alerts
  */
 
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -259,6 +260,18 @@ async function migrateSchema(tx: typeof sql) {
     await migrateUsersToAgents(tx);
   }
 
+  // V9: Cost alert tracking for proactive spend warnings
+  await tx`
+    CREATE TABLE IF NOT EXISTS cost_alerts (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      threshold_pct INTEGER NOT NULL,
+      spent_usd REAL NOT NULL,
+      limit_usd REAL NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+
   // Create indexes
   const indexes = [
     `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
@@ -273,6 +286,7 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_agents_address ON agents(agent_address)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_worker_status ON agents(worker_status) WHERE worker_status IN ('starting', 'running', 'stopping')`,
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_active ON sandbox_executions(status) WHERE status IN ('queued', 'started', 'running')`,
+    `CREATE INDEX IF NOT EXISTS idx_cost_alerts_user_threshold ON cost_alerts(user_id, threshold_pct, created_at DESC)`,
   ];
 
   for (const idx of indexes) {
@@ -1690,4 +1704,52 @@ export async function getScheduledTaskById(
     created_at: String(rows[0].created_at),
     updated_at: String(rows[0].updated_at),
   };
+}
+
+// ============ COST ALERTS ============
+
+/** Thresholds (percent of daily limit) at which to send spend warnings. */
+export const COST_ALERT_THRESHOLDS = [75, 90];
+
+/**
+ * Check if a cost alert has already been sent for this user+threshold
+ * in the last 24 hours.
+ */
+export async function hasCostAlertBeenSent(
+  userId: number,
+  thresholdPct: number,
+): Promise<boolean> {
+  const [row] = await sql`
+    SELECT COUNT(*)::int AS count FROM cost_alerts
+    WHERE user_id = ${userId}
+      AND threshold_pct = ${thresholdPct}
+      AND created_at > NOW() - INTERVAL '24 hours'
+  `;
+  return (row.count as number) > 0;
+}
+
+/**
+ * Record that a cost alert was sent.
+ */
+export async function recordCostAlert(
+  userId: number,
+  thresholdPct: number,
+  spentUsd: number,
+  limitUsd: number,
+): Promise<void> {
+  await sql`
+    INSERT INTO cost_alerts (user_id, threshold_pct, spent_usd, limit_usd)
+    VALUES (${userId}, ${thresholdPct}, ${spentUsd}, ${limitUsd})
+  `;
+}
+
+/**
+ * Delete cost_alerts older than 48 hours.
+ */
+export async function cleanupOldCostAlerts(): Promise<number> {
+  const result = await sql`
+    DELETE FROM cost_alerts
+    WHERE created_at < NOW() - INTERVAL '48 hours'
+  `;
+  return result.count;
 }

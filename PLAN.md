@@ -106,7 +106,7 @@ users:
 
 - [x] **Agent management UI** — Dashboard controls for renaming, deleting, and
       viewing agent details. Currently agents are only created via email.
-- [ ] **Cost alerting** — Proactive email warnings when a user is approaching
+- [x] **Cost alerting** — Proactive email warnings when a user is approaching
       their daily spend limit, rather than just cutting off.
 - [ ] **Scheduled task management from email** — Let users list, cancel, and
       modify scheduled tasks by emailing their agent (e.g., "cancel my Monday

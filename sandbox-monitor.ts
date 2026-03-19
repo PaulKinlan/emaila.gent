@@ -11,6 +11,7 @@
 import { Sandbox } from "jsr:@deno/sandbox";
 import sql from "./db/client.ts";
 import {
+  cleanupOldCostAlerts,
   cleanupStaleEmailData,
   clearAgentWorkerState,
   getStaleWorkerAgents,
@@ -201,6 +202,16 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     }
   } catch (err) {
     console.error("⚠️ Email cleanup error:", err);
+  }
+
+  // 5. Clean up old cost alert records (>48 hours)
+  try {
+    const alertsDeleted = await cleanupOldCostAlerts();
+    if (alertsDeleted > 0) {
+      console.log(`🧹 Cleaned up ${alertsDeleted} old cost alert record(s)`);
+    }
+  } catch (err) {
+    console.error("⚠️ Cost alert cleanup error:", err);
   }
 
   console.log(
