@@ -471,6 +471,38 @@ export function emailVerifiedPage(email: string): string {
   );
 }
 
+export function magicLinkConfirmPage(
+  token: string,
+  type: "login" | "verify-email",
+): string {
+  const isLogin = type === "login";
+  const title = isLogin ? "Sign In" : "Verify Your Email";
+  const heading = isLogin ? "Confirm sign-in" : "Confirm email verification";
+  const description = isLogin
+    ? "Click the button below to sign in to your dashboard."
+    : "Click the button below to verify your email address and activate your account.";
+  const buttonText = isLogin ? "Sign In to Dashboard" : "Verify My Email";
+  const action = isLogin ? "/auth/verify" : "/verify-email";
+
+  return baseLayout(
+    title,
+    `
+    <div class="form-card card" style="text-align:center;">
+      <div style="font-size: 3em; margin-bottom: 12px;">${
+      isLogin ? "🔐" : "✉️"
+    }</div>
+      <h2>${heading}</h2>
+      <p class="text-muted">${description}</p>
+      <br>
+      <form method="POST" action="${action}">
+        <input type="hidden" name="token" value="${escapeHtml(token)}">
+        <button type="submit" class="btn btn-primary" style="width:100%">${buttonText}</button>
+      </form>
+    </div>
+  `,
+  );
+}
+
 export function authErrorPage(message: string): string {
   return baseLayout(
     "Auth Error",
