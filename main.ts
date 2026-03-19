@@ -77,6 +77,7 @@ import {
   htmlResponse,
   jsonResponse,
   loginPage,
+  magicLinkConfirmPage,
   magicLinkSentPage,
   redirect,
   streamingHtmlResponse,
@@ -340,8 +341,28 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       return htmlResponse(magicLinkSentPage(email));
     }
 
-    if (url.pathname === "/auth/verify") {
+    if (url.pathname === "/auth/verify" && req.method === "GET") {
       const token = url.searchParams.get("token") || "";
+      if (!token) {
+        return htmlResponse(authErrorPage("No token provided."), 400);
+      }
+      // Show confirmation page — don't consume the token on GET.
+      // Email security scanners (Mimecast, etc.) prefetch links via GET,
+      // which would invalidate the token before the user clicks it.
+      return htmlResponse(magicLinkConfirmPage(token, "login"), 200, {
+        "Cache-Control": "private, no-store",
+      });
+    }
+
+    if (url.pathname === "/auth/verify" && req.method === "POST") {
+      let formData: FormData;
+      try {
+        formData = await req.formData();
+      } catch {
+        return htmlResponse(authErrorPage("Invalid request."), 400);
+      }
+      const tokenValue = formData.get("token");
+      const token = typeof tokenValue === "string" ? tokenValue.trim() : "";
       if (!token) {
         return htmlResponse(authErrorPage("No token provided."), 400);
       }
@@ -369,8 +390,34 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     // ============ EMAIL VERIFICATION ============
 
-    if (url.pathname === "/verify-email") {
+    if (url.pathname === "/verify-email" && req.method === "GET") {
       const token = url.searchParams.get("token") || "";
+      if (!token) {
+        return htmlResponse(
+          authErrorPage("No verification token provided."),
+          400,
+        );
+      }
+      // Show confirmation page — don't consume the token on GET.
+      // Email security scanners (Mimecast, etc.) prefetch links via GET,
+      // which would invalidate the token before the user clicks it.
+      return htmlResponse(magicLinkConfirmPage(token, "verify-email"), 200, {
+        "Cache-Control": "private, no-store",
+      });
+    }
+
+    if (url.pathname === "/verify-email" && req.method === "POST") {
+      let formData: FormData;
+      try {
+        formData = await req.formData();
+      } catch {
+        return htmlResponse(
+          authErrorPage("Invalid request."),
+          400,
+        );
+      }
+      const tokenValue = formData.get("token");
+      const token = typeof tokenValue === "string" ? tokenValue.trim() : "";
       if (!token) {
         return htmlResponse(
           authErrorPage("No verification token provided."),
