@@ -24,6 +24,7 @@ import {
   hasActiveExecutionsForAgent,
   logSandboxExecution,
   logSandboxExecutionWithStatus,
+  rowToAgent,
   updateAgentSandboxId,
   updateAgentVolume,
   updateAgentWorkerState,
@@ -199,9 +200,11 @@ function withSandboxAcquisitionLock<T>(
  */
 const SANDBOX_LOCK_NAMESPACE = 100001;
 
+type ReservedConnection = Awaited<ReturnType<typeof sql.reserve>>;
+
 async function withDbSandboxLock<T>(
   agentId: number,
-  fn: () => Promise<T>,
+  fn: (lockConn: ReservedConnection) => Promise<T>,
 ): Promise<T | null> {
   const reserved = await sql.reserve();
   try {
@@ -212,7 +215,11 @@ async function withDbSandboxLock<T>(
       return null; // Another isolate is handling this agent
     }
     try {
-      return await fn();
+      // Pass the reserved connection to fn() so it can run DB queries without
+      // competing for pool connections. This prevents deadlock when many agents
+      // dispatch simultaneously (each holding a reserved connection + needing a
+      // pool connection for getAgentById, etc.).
+      return await fn(reserved);
     } finally {
       await reserved`
         SELECT pg_advisory_unlock(${SANDBOX_LOCK_NAMESPACE}, ${agentId})
@@ -1253,14 +1260,18 @@ async function connectOrCreateWorkerSandbox(
         const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
         if (attempt > 0) {
           console.log(
-            `🔌 Reconnected to sandbox ${agent.sandbox_id} on attempt ${attempt + 1}`,
+            `🔌 Reconnected to sandbox ${agent.sandbox_id} on attempt ${
+              attempt + 1
+            }`,
           );
         }
         return { sandbox, reused: true };
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
         console.error(
-          `🔌 Connect attempt ${attempt + 1}/3 failed for sandbox ${agent.sandbox_id}: ${lastError}`,
+          `🔌 Connect attempt ${
+            attempt + 1
+          }/3 failed for sandbox ${agent.sandbox_id}: ${lastError}`,
         );
         // Don't retry if sandbox is definitively gone
         if (isSandboxDefinitelyGone(lastError)) break;
@@ -1395,14 +1406,18 @@ export async function recoverProcessingQueueFiles(
             break;
           }
           console.warn(
-            `⚠️ Queue recovery connect attempt ${attempt + 1}/3 for agent ${agent.id}: ${lastConnectErr}`,
+            `⚠️ Queue recovery connect attempt ${
+              attempt + 1
+            }/3 for agent ${agent.id}: ${lastConnectErr}`,
           );
           if (attempt < 2) {
             await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
           }
         }
       }
-      if (!sandbox && !isSandboxDefinitelyGone(lastConnectErr) && lastConnectErr) {
+      if (
+        !sandbox && !isSandboxDefinitelyGone(lastConnectErr) && lastConnectErr
+      ) {
         // All retries failed with transient errors — can't safely create a competing sandbox
         console.warn(
           `⚠️ Cannot recover queue for agent ${agent.id}: sandbox ${agent.sandbox_id} unreachable after 3 attempts (${lastConnectErr})`,
@@ -1543,17 +1558,23 @@ async function _crossIsolateEnqueue(
         await enqueueTaskFile(sandbox, queueItem);
         await updateExecutionLiveState(executionId, {
           status: "queued",
-          logOutput: `[${new Date().toISOString()}] Queued in sandbox ${freshAgent.sandbox_id} (cross-isolate)\n`,
+          logOutput: `[${
+            new Date().toISOString()
+          }] Queued in sandbox ${freshAgent.sandbox_id} (cross-isolate)\n`,
         });
         await updateExecutionSandboxId(executionId, freshAgent.sandbox_id);
         console.log(
-          `[${tid}] Enqueued task on existing sandbox ${freshAgent.sandbox_id} (cross-isolate, attempt ${attempt + 1})`,
+          `[${tid}] Enqueued task on existing sandbox ${freshAgent.sandbox_id} (cross-isolate, attempt ${
+            attempt + 1
+          })`,
         );
         return { executionId, sandboxId: freshAgent.sandbox_id };
       } catch (err) {
         lastErr = err instanceof Error ? err.message : String(err);
         console.error(
-          `[${tid}] Cross-isolate enqueue attempt ${attempt + 1}/${CROSS_ISOLATE_RETRIES} failed: ${lastErr}`,
+          `[${tid}] Cross-isolate enqueue attempt ${
+            attempt + 1
+          }/${CROSS_ISOLATE_RETRIES} failed: ${lastErr}`,
         );
       } finally {
         if (sandbox) {
@@ -1565,7 +1586,9 @@ async function _crossIsolateEnqueue(
     } else {
       lastErr = "sandbox_id not yet set (other isolate still starting)";
       console.log(
-        `[${tid}] Cross-isolate attempt ${attempt + 1}/${CROSS_ISOLATE_RETRIES}: ${lastErr}`,
+        `[${tid}] Cross-isolate attempt ${
+          attempt + 1
+        }/${CROSS_ISOLATE_RETRIES}: ${lastErr}`,
       );
     }
 
@@ -1637,7 +1660,9 @@ async function _dispatchSandboxTaskInner(
         await enqueueTaskFile(sandbox, queueItem);
         await updateExecutionLiveState(executionId, {
           status: "queued",
-          logOutput: `[${new Date().toISOString()}] Queued in sandbox ${sandbox.id} (fast path)\n`,
+          logOutput: `[${
+            new Date().toISOString()
+          }] Queued in sandbox ${sandbox.id} (fast path)\n`,
         });
         await updateExecutionSandboxId(executionId, sandbox.id);
 
@@ -1667,53 +1692,80 @@ async function _dispatchSandboxTaskInner(
     let workerWasStale = false;
 
     // Acquire sandbox under DB lock (prevents two isolates from both creating sandboxes)
-    const acquireResult = await withDbSandboxLock(agent.id, async () => {
-      // Re-read agent state inside the lock to catch updates from other isolates
-      const lockedAgent = (await getAgentById(agent.id)) ?? freshAgent;
+    const acquireResult = await withDbSandboxLock(
+      agent.id,
+      async (lockConn) => {
+        // Re-read agent state inside the lock using the lock's reserved connection
+        // to avoid competing for pool connections (prevents deadlock under load).
+        const lockedRows =
+          await lockConn`SELECT * FROM agents WHERE id = ${agent.id}`;
+        const lockedAgent = lockedRows.length > 0
+          ? rowToAgent(lockedRows[0])
+          : freshAgent;
 
-      // Check for stale worker lease — kill old worker process, then clear state.
-      // Must kill the old worker BEFORE spawning a replacement, otherwise two
-      // workers will poll queue/pending/ concurrently and duplicate processing.
-      let stale = false;
-      if (lockedAgent.sandbox_id && !hasFreshWorkerLease(lockedAgent)) {
-        console.log(
-          `[${tid}] Stale worker for agent ${agent.id}, killing old worker process + clearing state`,
-        );
-        // Kill only the specific stale worker PID — avoid blanket pkill which
-        // could race with a replacement worker (even though we hold locks here,
-        // keeping the pattern consistent with the monitor avoids surprises).
-        if (lockedAgent.worker_pid) {
-          try {
-            const tempSandbox = await Sandbox.connect({
-              id: lockedAgent.sandbox_id,
-            });
+        // Check for stale worker lease — kill old worker process, then clear state.
+        // Must kill the old worker BEFORE spawning a replacement, otherwise two
+        // workers will poll queue/pending/ concurrently and duplicate processing.
+        let stale = false;
+        let stalePidToKill: number | null = null;
+        if (lockedAgent.sandbox_id && !hasFreshWorkerLease(lockedAgent)) {
+          console.log(
+            `[${tid}] Stale worker for agent ${agent.id}, killing old worker process + clearing state`,
+          );
+          // Kill only the specific stale worker PID — avoid blanket pkill which
+          // could race with a replacement worker (even though we hold locks here,
+          // keeping the pattern consistent with the monitor avoids surprises).
+          if (lockedAgent.worker_pid) {
             try {
-              await tempSandbox
-                .sh`kill ${String(lockedAgent.worker_pid)} 2>/dev/null || true`;
-              console.log(
-                `[${tid}] Killed stale worker pid=${lockedAgent.worker_pid} in sandbox ${lockedAgent.sandbox_id}`,
-              );
-            } finally {
+              const tempSandbox = await Sandbox.connect({
+                id: lockedAgent.sandbox_id,
+              });
               try {
-                await tempSandbox.close();
-              } catch { /* ignore */ }
+                await tempSandbox
+                  .sh`kill ${
+                  String(lockedAgent.worker_pid)
+                } 2>/dev/null || true`;
+                console.log(
+                  `[${tid}] Killed stale worker pid=${lockedAgent.worker_pid} in sandbox ${lockedAgent.sandbox_id}`,
+                );
+              } finally {
+                try {
+                  await tempSandbox.close();
+                } catch { /* ignore */ }
+              }
+            } catch (killErr) {
+              // Temp connect failed — record the PID so we can kill it on the
+              // reused sandbox returned by connectOrCreateWorkerSandbox.
+              stalePidToKill = lockedAgent.worker_pid;
+              console.warn(
+                `[${tid}] Could not kill stale worker via temp connect (will retry on reused sandbox): ${
+                  killErr instanceof Error ? killErr.message : String(killErr)
+                }`,
+              );
             }
-          } catch (killErr) {
-            console.warn(
-              `[${tid}] Could not kill stale worker (sandbox may be gone): ${
-                killErr instanceof Error ? killErr.message : String(killErr)
-              }`,
-            );
           }
+          await clearAgentWorkerState(lockedAgent.id);
+          stale = true;
         }
-        await clearAgentWorkerState(lockedAgent.id);
-        stale = true;
-      }
 
-      const { sandbox: workerSandbox, reused } =
-        await connectOrCreateWorkerSandbox(user, lockedAgent, volumeSlug);
-      return { sandbox: workerSandbox, reused, workerWasStale: stale };
-    });
+        const { sandbox: workerSandbox, reused } =
+          await connectOrCreateWorkerSandbox(user, lockedAgent, volumeSlug);
+
+        // If we couldn't kill the stale worker earlier (temp connect failed), try
+        // on the sandbox we just connected to. This prevents two workers running.
+        if (stalePidToKill && reused) {
+          try {
+            await workerSandbox
+              .sh`kill ${String(stalePidToKill)} 2>/dev/null || true`;
+            console.log(
+              `[${tid}] Killed stale worker pid=${stalePidToKill} on reused sandbox`,
+            );
+          } catch { /* best-effort */ }
+        }
+
+        return { sandbox: workerSandbox, reused, workerWasStale: stale };
+      },
+    );
 
     if (acquireResult == null) {
       // Lock not acquired — another isolate is handling this agent.
@@ -1753,7 +1805,9 @@ async function _dispatchSandboxTaskInner(
         );
         if (orphanedIds.length > 0) {
           console.log(
-            `[${tid}] Failed ${orphanedIds.length} orphaned executions: [${orphanedIds.join(", ")}]`,
+            `[${tid}] Failed ${orphanedIds.length} orphaned executions: [${
+              orphanedIds.join(", ")
+            }]`,
           );
         }
         // Remove any leftover queue files (pending + processing)
@@ -1802,8 +1856,12 @@ async function _dispatchSandboxTaskInner(
     });
     await updateExecutionSandboxId(executionId, sandbox.id);
 
-    // If worker is already running with fresh heartbeat, just enqueue
-    const healthyWorker = sandboxWasReused && hasFreshWorkerLease(freshAgent);
+    // Re-read agent state AFTER releasing the DB lock to check if another isolate
+    // has already started a worker in the gap between lock release and here.
+    // Using the shared pool is safe here since we no longer hold a reserved connection.
+    const postLockAgent = (await getAgentById(agent.id)) ?? freshAgent;
+    const healthyWorker = sandboxWasReused &&
+      hasFreshWorkerLease(postLockAgent);
     if (healthyWorker) {
       console.log(
         `[${tid}] Reusing active worker for agent ${agent.id}: sandbox=${sandbox.id}`,

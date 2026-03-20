@@ -1091,7 +1091,7 @@ export interface AgentV2 {
   updated_at: string;
 }
 
-function rowToAgent(row: Record<string, unknown>): AgentV2 {
+export function rowToAgent(row: Record<string, unknown>): AgentV2 {
   return {
     id: row.id as number,
     user_id: row.user_id as number,

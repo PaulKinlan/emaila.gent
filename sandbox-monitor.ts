@@ -126,9 +126,12 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     for (const staleAgent of staleWorkerAgents) {
       // Re-read agent state to check if dispatch has already replaced the worker.
       // The staleWorkerAgents snapshot may be stale by the time we get here.
+      // Check both 'running' and 'starting' — a worker in 'starting' state was
+      // just spawned by dispatch and hasn't sent its first heartbeat yet.
       const agent = (await getAgentById(staleAgent.id)) ?? staleAgent;
       if (
-        agent.worker_status === "running" &&
+        (agent.worker_status === "running" ||
+          agent.worker_status === "starting") &&
         agent.worker_last_heartbeat_at &&
         (Date.now() - Date.parse(agent.worker_last_heartbeat_at)) <=
           45_000
