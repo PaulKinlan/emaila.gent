@@ -383,6 +383,140 @@ This link expires in 24 hours. Once you verify, all your saved emails will be pr
   }
 }
 
+// ============ WELCOME / ONBOARDING EMAIL ============
+
+export async function sendWelcomeEmail(user: UserV2) {
+  const dashboardUrl = `${BASE_URL}/dashboard`;
+
+  await sendEmail({
+    to: user.email,
+    subject: "Your agent is ready — here's how to get started",
+    replyTo: AGENT_EMAIL,
+    text: `You're verified — your personal AI agent is live!
+
+Here's the key idea: emaila.gent is your own AI agent that works entirely through email. No app to open, no chat window — just send an email and your agent handles the rest.
+
+HOW IT WORKS
+
+Your agent has a persistent workspace — a full Linux environment with files, memory, and tools that carry over between sessions. When you email it, it reads your message, thinks through the problem, takes action (research, writing, coding, file management), and emails you back with results.
+
+It remembers everything. Things you tell it, preferences you set, files you send — they all persist. Over time, your agent learns how you work and adapts.
+
+IDEAS TO TRY RIGHT NOW
+
+Just reply to this email, or send a new one to ${AGENT_EMAIL}:
+
+1. "Remember that I work at [your company] as a [your role]"
+   Start building your agent's knowledge about you.
+
+2. "Research [topic you're curious about] and give me a summary"
+   Your agent searches the web, reads pages, and synthesizes what it finds.
+
+3. "Remind me every Monday at 9am to review my weekly goals"
+   Set up recurring tasks — your agent wakes up on schedule and emails you.
+
+4. "Write a Python script that [something useful]"
+   It can write, run, and debug code in its persistent workspace.
+
+5. "Here's a file — analyze it and tell me what you find"
+   Attach a CSV, PDF, or document. Your agent processes it and reports back.
+
+6. "Save this idea: [something you've been thinking about]"
+   Capture ideas, and your agent keeps them organized for later.
+
+YOUR AGENT ADAPTS TO YOU
+
+Tell your agent how you like things: "Always reply with bullet points," "Keep responses short," "Call me by my first name." It saves your preferences and follows them going forward. It can even create its own scripts and workflows as it learns your patterns.
+
+MULTIPLE AGENTS
+
+You can create specialized agents by emailing different addresses — try research@${INBOUND_DOMAIN}, writing@${INBOUND_DOMAIN}, or any name you like. Each gets its own memory and workspace.
+
+DASHBOARD
+
+View your execution history, manage agents, and check scheduled tasks at:
+${dashboardUrl}
+
+The more you use it, the more useful it gets. Start with something simple and go from there.
+
+— emaila.gent`,
+    html: `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 560px; margin: 0 auto; padding: 24px;">
+  <h2 style="margin-top: 0;">Your agent is ready!</h2>
+  <p>You're verified — your personal AI agent is live and waiting for its first task.</p>
+
+  <div style="background: #f0f9ff; padding: 16px 20px; border-radius: 8px; border-left: 3px solid #2563eb; margin: 20px 0;">
+    <strong>The key idea:</strong> emaila.gent is your own AI agent that works entirely through email. No app to open, no chat window — just send an email and your agent handles the rest.
+  </div>
+
+  <h3 style="margin-bottom: 8px;">How it works</h3>
+  <p style="margin-top: 0;">Your agent has a <strong>persistent workspace</strong> — a full Linux environment with files, memory, and tools that carry over between sessions. Email it, and it reads your message, thinks through the problem, takes action, and emails you back.</p>
+  <p>It <strong>remembers everything</strong>. Things you tell it, preferences you set, files you send — they all persist. Over time, your agent adapts to how you work.</p>
+
+  <h3 style="margin-bottom: 12px;">Ideas to try right now</h3>
+  <p style="margin-top: 0; color: #666; font-size: 0.9em;">Reply to this email, or send a new message to <strong>${AGENT_EMAIL}</strong>:</p>
+
+  <table style="width: 100%; border-collapse: collapse; margin: 12px 0;">
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top; width: 30px;">🧠</td>
+      <td style="padding: 10px 0;">
+        <strong>"Remember that I work at [company] as a [role]"</strong><br>
+        <span style="color: #888; font-size: 0.85em;">Start building your agent's knowledge about you.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">🔍</td>
+      <td style="padding: 10px 0;">
+        <strong>"Research [topic] and give me a summary"</strong><br>
+        <span style="color: #888; font-size: 0.85em;">Searches the web, reads pages, and synthesizes findings.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">⏰</td>
+      <td style="padding: 10px 0;">
+        <strong>"Remind me every Monday at 9am to review my goals"</strong><br>
+        <span style="color: #888; font-size: 0.85em;">Recurring tasks — your agent wakes up on schedule and emails you.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">💻</td>
+      <td style="padding: 10px 0;">
+        <strong>"Write a Python script that [something useful]"</strong><br>
+        <span style="color: #888; font-size: 0.85em;">Writes, runs, and debugs code in its persistent workspace.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">📎</td>
+      <td style="padding: 10px 0;">
+        <strong>"Here's a file — analyze it and tell me what you find"</strong><br>
+        <span style="color: #888; font-size: 0.85em;">Attach a CSV, PDF, or document. Your agent processes and reports back.</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 10px 0; vertical-align: top;">💡</td>
+      <td style="padding: 10px 0;">
+        <strong>"Save this idea: [something you've been thinking about]"</strong><br>
+        <span style="color: #888; font-size: 0.85em;">Captures ideas and keeps them organized for later.</span>
+      </td>
+    </tr>
+  </table>
+
+  <h3 style="margin-bottom: 8px;">Your agent adapts to you</h3>
+  <p style="margin-top: 0;">Tell it how you like things: <em>"Always reply with bullet points,"</em> <em>"Keep responses short,"</em> <em>"Call me by my first name."</em> It saves your preferences and follows them. It can even create its own scripts and workflows as it learns your patterns.</p>
+
+  <h3 style="margin-bottom: 8px;">Multiple agents</h3>
+  <p style="margin-top: 0;">Create specialized agents by emailing different addresses — try <strong>research@${INBOUND_DOMAIN}</strong>, <strong>writing@${INBOUND_DOMAIN}</strong>, or any name you like. Each gets its own memory and workspace.</p>
+
+  <div style="text-align: center; margin: 24px 0;">
+    <a href="${dashboardUrl}" style="display: inline-block; background: #2563eb; color: white; padding: 14px 32px; border-radius: 8px; text-decoration: none; font-weight: 600;">View Your Dashboard</a>
+  </div>
+
+  <p style="color: #888; font-size: 0.85em; text-align: center;">The more you use it, the more useful it gets. Start with something simple and go from there.</p>
+</body></html>`,
+  });
+}
+
 // ============ MAIN HANDLER ============
 
 export async function handleInboundEmail(email: InboundEmail) {

@@ -101,6 +101,7 @@ import {
   handleInboundEmail,
   handleSandboxCallback,
   processPendingEmailsForUser,
+  sendWelcomeEmail,
 } from "./email-handler.ts";
 import { runScheduledTasks } from "./task-runner.ts";
 import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
@@ -446,6 +447,16 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       // the redirect. Same as the webhook fix: on Deno Deploy the isolate can be
       // shut down once the response is sent, so we must await this work.
       if (user) {
+        // Send onboarding email before queueing any pending agent replies
+        try {
+          await sendWelcomeEmail(user);
+        } catch (err) {
+          console.error(
+            `Failed to send welcome email to ${user.email}:`,
+            err,
+          );
+        }
+
         try {
           await processPendingEmailsForUser({ ...user, status: "verified" });
         } catch (err) {
