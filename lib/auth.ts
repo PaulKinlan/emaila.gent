@@ -63,11 +63,10 @@ export async function sendMagicLink(
   }
 
   const token = generateToken();
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
   await sql`
     INSERT INTO magic_tokens (user_id, token, expires_at)
-    VALUES (${user.id}, ${token}, ${expiresAt})
+    VALUES (${user.id}, ${token}, NOW() + INTERVAL '1 hour')
   `;
 
   const bareEmail = extractEmail(user.email);
@@ -79,7 +78,7 @@ export async function sendMagicLink(
       subject: "Sign in to Email Agent",
       replyTo,
       text:
-        `Click here to sign in to your Email Agent dashboard:\n\n${magicUrl}\n\nThis link expires in 15 minutes.\n\nIf you didn't request this, just ignore this email.`,
+        `Click here to sign in to your Email Agent dashboard:\n\n${magicUrl}\n\nThis link expires in 1 hour.\n\nIf you didn't request this, just ignore this email.`,
       html: `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"></head>
@@ -87,7 +86,7 @@ export async function sendMagicLink(
   <h2 style="margin-top: 0;">Email Agent</h2>
   <p>Click the button below to sign in to your dashboard:</p>
   <a href="${magicUrl}" style="display: inline-block; background: #2563eb; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; margin: 16px 0;">Sign In</a>
-  <p style="color: #666; font-size: 0.9em;">This link expires in 15 minutes.<br>If you didn't request this, just ignore this email.</p>
+  <p style="color: #666; font-size: 0.9em;">This link expires in 1 hour.<br>If you didn't request this, just ignore this email.</p>
 </body>
 </html>`,
     });
@@ -243,12 +242,9 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
 /** Create a session for a user and return the session token. */
 export async function createSession(userId: number): Promise<string> {
   const sessionToken = generateToken();
-  const sessionExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-    .toISOString();
-
   await sql`
     INSERT INTO sessions (user_id, token, expires_at)
-    VALUES (${userId}, ${sessionToken}, ${sessionExpires})
+    VALUES (${userId}, ${sessionToken}, NOW() + INTERVAL '30 days')
   `;
 
   return sessionToken;

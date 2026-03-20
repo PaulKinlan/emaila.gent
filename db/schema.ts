@@ -598,11 +598,9 @@ export async function createEmailVerificationToken(
   const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join(
     "",
   );
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
   await sql`
     INSERT INTO email_verification_tokens (user_id, token, expires_at)
-    VALUES (${userId}, ${token}, ${expiresAt})
+    VALUES (${userId}, ${token}, NOW() + INTERVAL '24 hours')
   `;
 
   return token;
@@ -1374,12 +1372,10 @@ export async function tryCreateVerificationToken(
   const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join(
     "",
   );
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
   // Atomic: only insert if no token was created in the last 10 minutes
   const result = await sql`
     INSERT INTO email_verification_tokens (user_id, token, expires_at)
-    SELECT ${userId}, ${token}, ${expiresAt}
+    SELECT ${userId}, ${token}, NOW() + INTERVAL '24 hours'
     WHERE NOT EXISTS (
       SELECT 1 FROM email_verification_tokens
       WHERE user_id = ${userId}
