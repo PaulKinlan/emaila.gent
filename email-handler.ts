@@ -20,9 +20,11 @@ import {
   claimEmailProcessing,
   clearAgentWorkerState,
   completeSandboxExecution,
+  COST_ALERT_THRESHOLDS,
   countPendingEmails,
   deletePendingEmails,
   extractEmail,
+  getDailySpendInfo,
   getOrCreateAgent,
   getOrCreateUserV2,
   getPendingEmails,
@@ -33,6 +35,7 @@ import {
   rescheduleTask,
   storePendingEmail,
   tryCreateVerificationToken,
+  tryRecordCostAlert,
   updateAgentWorkerState,
   updateExecutionLiveState,
   updateExecutionSandboxId,
@@ -1022,6 +1025,17 @@ export async function handleSandboxCallback(
     }
   }
 
+  // --- Check daily spend and send cost alerts ---
+
+  try {
+    await checkAndSendCostAlerts(userId, execution);
+  } catch (err) {
+    console.error(
+      `⚠️ Cost alert check failed for user ${userId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
   // --- Send reply emails (only on success) ---
 
   if (finalStatus !== "success") {
@@ -1137,4 +1151,110 @@ ${htmlBody}
       );
     }
   }
+}
+
+// ============ COST ALERTING ============
+
+/**
+ * Check if the user's daily spend has crossed alert thresholds (75%, 90%)
+ * and send a warning email if so. Uses atomic insert to avoid duplicate alerts.
+ */
+async function checkAndSendCostAlerts(
+  userId: number,
+  execution: Record<string, unknown>,
+): Promise<void> {
+  // Look up user to get their daily spend limit
+  const user = await getUserV2(userId);
+  if (!user) return;
+
+  const { spent, limit } = await getDailySpendInfo(
+    userId,
+    user.daily_spend_limit_usd,
+  );
+
+  // No limit set → no alerts needed
+  if (limit === null || limit === 0) return;
+
+  const pct = (spent / limit) * 100;
+
+  const userEmail = execution.user_email as string;
+  if (!userEmail) return;
+
+  // Check each threshold in descending order (send highest applicable)
+  for (const threshold of [...COST_ALERT_THRESHOLDS].sort((a, b) => b - a)) {
+    if (pct < threshold) continue;
+
+    // Atomically try to record this alert — returns true only if new
+    const isNew = await tryRecordCostAlert(userId, threshold);
+    if (!isNew) continue;
+
+    console.log(
+      `💰 Cost alert: user ${userId} at ${pct.toFixed(1)}% of $${
+        limit.toFixed(2)
+      } limit (threshold: ${threshold}%)`,
+    );
+
+    const remaining = Math.max(0, limit - spent);
+    const subject = threshold >= 90
+      ? `⚠️ You've used ${pct.toFixed(0)}% of your daily spend limit`
+      : `💰 You've used ${pct.toFixed(0)}% of your daily spend limit`;
+
+    await sendEmail({
+      to: userEmail,
+      subject,
+      replyTo: AGENT_EMAIL,
+      text: `Hi! This is a heads-up that you've spent $${
+        spent.toFixed(2)
+      } of your $${limit.toFixed(2)} daily limit (${pct.toFixed(0)}%).
+
+You have $${
+        remaining.toFixed(2)
+      } remaining for the next ${getHoursUntilReset()} hours.
+
+${
+        threshold >= 90
+          ? "Your agent will stop processing new requests once the limit is reached. "
+          : ""
+      }You can check your spending on your dashboard.
+
+— Email Agent`,
+      html: `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
+  <h2 style="margin-top: 0;">${
+        threshold >= 90 ? "⚠️" : "💰"
+      } Daily Spend Alert</h2>
+  <p>You've spent <strong>$${spent.toFixed(2)}</strong> of your <strong>$${
+        limit.toFixed(2)
+      }</strong> daily limit.</p>
+  <div style="background: #f0f0f0; border-radius: 8px; height: 24px; overflow: hidden; margin: 16px 0;">
+    <div style="background: ${
+        threshold >= 90 ? "#ef4444" : "#f59e0b"
+      }; height: 100%; width: ${
+        Math.min(pct, 100).toFixed(1)
+      }%; border-radius: 8px; transition: width 0.3s;"></div>
+  </div>
+  <p style="text-align: center; color: #666; font-size: 0.9em;">${
+        pct.toFixed(0)
+      }% used &mdash; $${remaining.toFixed(2)} remaining</p>
+  ${
+        threshold >= 90
+          ? `<p style="background: #fef2f2; padding: 12px 16px; border-radius: 8px; border-left: 3px solid #ef4444; color: #991b1b;">Your agent will stop processing new requests once the limit is reached.</p>`
+          : ""
+      }
+  <p style="color: #666; font-size: 0.85em;">Spend resets on a rolling 24-hour basis. You can view your usage on your <a href="${BASE_URL}/dashboard" style="color: #2563eb;">dashboard</a>.</p>
+</body></html>`,
+    });
+
+    // Only send the highest applicable threshold alert
+    break;
+  }
+}
+
+/**
+ * Approximate hours until the oldest execution in the 24h window rolls off.
+ */
+function getHoursUntilReset(): string {
+  // Spend is on a rolling 24h window, so we approximate
+  return "24";
 }

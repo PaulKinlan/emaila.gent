@@ -527,6 +527,8 @@ interface DashboardData {
   scheduledTasks: Record<string, unknown>[];
   totalExecutions: number;
   totalCost: number;
+  dailySpent: number;
+  dailyLimit: number | null;
 }
 
 /** Dashboard content only — for use with streamingHtmlResponse. */
@@ -538,6 +540,8 @@ export function dashboardContent(data: DashboardData): string {
     scheduledTasks,
     totalExecutions,
     totalCost,
+    dailySpent,
+    dailyLimit,
   } = data;
 
   const pendingTasks =
@@ -549,6 +553,35 @@ export function dashboardContent(data: DashboardData): string {
     )
     : 0;
 
+  // Daily spend progress bar
+  const dailySpendHtml = dailyLimit != null && dailyLimit > 0
+    ? (() => {
+      const pct = Math.min((dailySpent / dailyLimit) * 100, 100);
+      const color = pct >= 90
+        ? "var(--red)"
+        : pct >= 75
+        ? "var(--amber)"
+        : "var(--green)";
+      return `
+        <div class="card stat">
+          <div class="stat-value">$${
+        dailySpent.toFixed(2)
+      }<span style="font-size:0.5em;color:var(--muted);font-weight:normal;"> / $${
+        dailyLimit.toFixed(2)
+      }</span></div>
+          <div style="background: var(--border); border-radius: 4px; height: 6px; margin: 6px 0 4px; overflow: hidden;">
+            <div style="background: ${color}; height: 100%; width: ${
+        pct.toFixed(1)
+      }%; border-radius: 4px;"></div>
+          </div>
+          <div class="stat-label">Daily Spend (24h)</div>
+        </div>`;
+    })()
+    : `<div class="card stat">
+        <div class="stat-value">$${dailySpent.toFixed(2)}</div>
+        <div class="stat-label">Daily Spend (24h)</div>
+      </div>`;
+
   const stats = `
     <div class="stat-grid">
       <div class="card stat">
@@ -559,10 +592,7 @@ export function dashboardContent(data: DashboardData): string {
         <div class="stat-value">${pendingTasks}</div>
         <div class="stat-label">Pending Tasks</div>
       </div>
-      <div class="card stat">
-        <div class="stat-value">$${totalCost.toFixed(2)}</div>
-        <div class="stat-label">Total Cost</div>
-      </div>
+      ${dailySpendHtml}
       <div class="card stat">
         <div class="stat-value">${successRate}%</div>
         <div class="stat-label">Success Rate (recent)</div>

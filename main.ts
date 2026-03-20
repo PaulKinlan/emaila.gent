@@ -41,6 +41,7 @@ import {
   deleteScheduledTaskAdmin,
   forceStopExecution,
   getAgentById,
+  getDailySpendInfo,
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
@@ -482,18 +483,20 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       if (!user) return redirect("/login");
 
       return streamingHtmlResponse("Dashboard", user, async () => {
-        const [executions, scheduledTasks, statsResult, agents] = await Promise
-          .all([
-            sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
+        const [executions, scheduledTasks, statsResult, agents, dailySpend] =
+          await Promise
+            .all([
+              sql`SELECT se.*, a.agent_name, a.agent_address FROM sandbox_executions se
               LEFT JOIN agents a ON se.agent_id = a.id
               WHERE se.user_id = ${user.id} ORDER BY se.created_at DESC LIMIT 50`,
-            sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
+              sql`SELECT st.*, a.agent_name, a.agent_address FROM scheduled_tasks st
               LEFT JOIN agents a ON st.agent_id = a.id
               WHERE st.user_id = ${user.id}
               ORDER BY CASE WHEN st.status = 'pending' THEN 0 ELSE 1 END, st.next_run_at DESC LIMIT 50`,
-            sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${user.id}`,
-            getUserAgents(user.id),
-          ]);
+              sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions WHERE user_id = ${user.id}`,
+              getUserAgents(user.id),
+              getDailySpendInfo(user.id, user.daily_spend_limit_usd),
+            ]);
 
         return dashboardContent({
           user,
@@ -505,6 +508,8 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           >[],
           totalExecutions: Number(statsResult[0].count),
           totalCost: Number(statsResult[0].total),
+          dailySpent: dailySpend.spent,
+          dailyLimit: dailySpend.limit,
         });
       });
     }

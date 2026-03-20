@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -237,6 +237,18 @@ async function migrateSchema(tx: typeof sql) {
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS sandbox_id TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS stop_reason TEXT`;
 
+  // V9: Cost alerts table — tracks spend threshold notifications to avoid duplicates
+  await tx`
+    CREATE TABLE IF NOT EXISTS cost_alerts (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      threshold_pct INTEGER NOT NULL,
+      alert_date DATE NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE(user_id, threshold_pct, alert_date)
+    )
+  `;
+
   // Backfill worker_status for existing agents
   await tx`UPDATE agents SET worker_status = 'idle' WHERE worker_status IS NULL`;
 
@@ -273,6 +285,7 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_agents_address ON agents(agent_address)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_worker_status ON agents(worker_status) WHERE worker_status IN ('starting', 'running', 'stopping')`,
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_active ON sandbox_executions(status) WHERE status IN ('queued', 'started', 'running')`,
+    `CREATE INDEX IF NOT EXISTS idx_cost_alerts_user_date ON cost_alerts(user_id, alert_date)`,
   ];
 
   for (const idx of indexes) {
@@ -1361,6 +1374,59 @@ export async function checkDailySpendLimit(
   return { allowed: spent < limit, spent, limit };
 }
 
+// ============ COST ALERT QUERIES ============
+
+/** Cost alert threshold percentages. */
+export const COST_ALERT_THRESHOLDS = [75, 90] as const;
+
+/**
+ * Get the user's daily spend and limit for dashboard display.
+ */
+export async function getDailySpendInfo(
+  userId: number,
+  userDailyLimit?: number | null,
+): Promise<{ spent: number; limit: number | null }> {
+  const limit = userDailyLimit === undefined
+    ? DEFAULT_DAILY_SPEND_LIMIT_USD
+    : userDailyLimit;
+  const [row] = await sql`
+    SELECT COALESCE(SUM(cost_usd), 0) as spent
+    FROM sandbox_executions
+    WHERE user_id = ${userId}
+      AND created_at > NOW() - INTERVAL '24 hours'
+  `;
+  return { spent: Number(row.spent), limit };
+}
+
+/**
+ * Atomically record a cost alert for a threshold, returning true if the alert
+ * was newly created (i.e., we should send the email). Returns false if the
+ * alert was already sent today.
+ */
+export async function tryRecordCostAlert(
+  userId: number,
+  thresholdPct: number,
+): Promise<boolean> {
+  const result = await sql`
+    INSERT INTO cost_alerts (user_id, threshold_pct, alert_date)
+    VALUES (${userId}, ${thresholdPct}, CURRENT_DATE)
+    ON CONFLICT (user_id, threshold_pct, alert_date) DO NOTHING
+    RETURNING id
+  `;
+  return result.length > 0;
+}
+
+/**
+ * Clean up old cost alerts (older than 7 days).
+ */
+export async function cleanupOldCostAlerts(): Promise<number> {
+  const result = await sql`
+    DELETE FROM cost_alerts
+    WHERE alert_date < CURRENT_DATE - INTERVAL '7 days'
+  `;
+  return result.count;
+}
+
 /**
  * Atomically check and create a verification token if cooldown has passed.
  * Cooldown: 1 per 10 minutes. Uses INSERT ... SELECT to avoid TOCTOU races.
@@ -1455,6 +1521,7 @@ export async function cleanupStaleEmailData(): Promise<{
     await tx`DELETE FROM sessions WHERE user_id = ANY(${userIds})`;
     await tx`DELETE FROM sandbox_executions WHERE user_id = ANY(${userIds})`;
     await tx`DELETE FROM scheduled_tasks WHERE user_id = ANY(${userIds})`;
+    await tx`DELETE FROM cost_alerts WHERE user_id = ANY(${userIds})`;
     await tx`DELETE FROM agents WHERE user_id = ANY(${userIds})`;
 
     // Now safe to delete the users
