@@ -872,15 +872,18 @@ async function takeNextQueueItem() {
   const raw = await readFile(from, "utf-8");
   const parsed = JSON.parse(raw);
   const { __signature, ...item } = parsed;
-  // Security: verify HMAC signature to detect tampered queue items
-  if (__signature) {
-    const itemJson = JSON.stringify(item, null, 2);
-    const valid = await verifyQueueItemHmac(itemJson, __signature);
-    if (!valid) {
-      console.error("[" + ts() + "] ⛔ Queue item HMAC mismatch, rejecting: " + name);
-      await unlink(from);
-      return null;
-    }
+  // Security: require and verify HMAC signature to detect tampered/forged queue items
+  if (!__signature) {
+    console.error("[" + ts() + "] ⛔ Queue item missing signature, rejecting: " + name);
+    await unlink(from);
+    return null;
+  }
+  const itemJson = JSON.stringify(item, null, 2);
+  const valid = await verifyQueueItemHmac(itemJson, __signature);
+  if (!valid) {
+    console.error("[" + ts() + "] ⛔ Queue item HMAC mismatch, rejecting: " + name);
+    await unlink(from);
+    return null;
   }
   const to = join(QUEUE_PROCESSING_DIR, String(item.executionId) + ".json");
   await rename(from, to);
@@ -1061,10 +1064,19 @@ async function runExecution(item, processingPath) {
     message: "Execution started",
   });
 
+  // Security: strip callback secret and sandbox infrastructure vars from agent env
+  // to prevent a prompt-injected agent from reading the HMAC signing key
+  const agentEnv = { ...process.env };
+  delete agentEnv.EMAILAGENT_CALLBACK_SECRET;
+  delete agentEnv.EMAILAGENT_CALLBACK_URL;
+  delete agentEnv.EMAILAGENT_SANDBOX_ID;
+  delete agentEnv.EMAILAGENT_AGENT_ID;
+  delete agentEnv.EMAILAGENT_WORKER_IDLE_TIMEOUT_MS;
+
   const child = spawn("node", [AGENT_SCRIPT], {
     cwd: HOME,
     env: {
-      ...process.env,
+      ...agentEnv,
       HOME: HOME,
       AGENT_MODEL: MODEL,
       AGENT_MAX_TURNS: String(MAX_TURNS),

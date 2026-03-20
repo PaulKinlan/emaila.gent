@@ -433,6 +433,44 @@ async function ensureAgentLoop(
       agentAddress: agent.agent_address,
     });
     await sandbox.fs.writeTextFile(`${USER_HOME}/CLAUDE.system.md`, systemMd);
+
+    // Migrate legacy volumes: if CLAUDE.md contains old system instructions
+    // (pre-split format), replace it with the new agent-editable version.
+    // This ensures prompt injection from the old single-file CLAUDE.md is cleared.
+    try {
+      const existingClaudeMd = await sandbox.fs.readTextFile(
+        `${USER_HOME}/CLAUDE.md`,
+      );
+      // Detect legacy format by checking for the old header
+      if (existingClaudeMd.startsWith("# Agent Workspace\n")) {
+        // Extract user preferences from old format if present
+        let userPrefs: string | undefined;
+        const prefsMarker = "## User's Personal Instructions\n\n";
+        const prefsIdx = existingClaudeMd.indexOf(prefsMarker);
+        if (prefsIdx !== -1) {
+          const afterMarker = existingClaudeMd.slice(
+            prefsIdx + prefsMarker.length,
+          );
+          const endIdx = afterMarker.indexOf("\n---\n");
+          const extracted = endIdx !== -1
+            ? afterMarker.slice(0, endIdx).trim()
+            : afterMarker.trim();
+          // Only keep if it's not the default placeholder
+          if (extracted && !extracted.startsWith("_No custom instructions")) {
+            userPrefs = extracted;
+          }
+        }
+        const newClaudeMd = buildSandboxClaudeMd({
+          userPreferences: userPrefs,
+        });
+        await sandbox.fs.writeTextFile(`${USER_HOME}/CLAUDE.md`, newClaudeMd);
+        console.log(
+          `🔄 Migrated legacy CLAUDE.md to split format for agent ${agentId}`,
+        );
+      }
+    } catch {
+      // CLAUDE.md doesn't exist yet — that's fine, initializeVolume will create it
+    }
   }
 
   if (isNew) {

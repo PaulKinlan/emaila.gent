@@ -951,10 +951,14 @@ export async function handleSandboxCallback(
       MAX_SCHEDULE_REQUESTS_PER_EXECUTION,
     );
     payload.scheduleRequests = payload.scheduleRequests.filter((sr) => {
+      // Guard: reject non-object items (null, primitives, arrays)
+      if (sr == null || typeof sr !== "object" || Array.isArray(sr)) {
+        return false;
+      }
       if (typeof sr.title !== "string" || sr.title.length > 200) return false;
       if (
         sr.description != null && typeof sr.description !== "string" ||
-        (sr.description && sr.description.length > 5000)
+        (typeof sr.description === "string" && sr.description.length > 5000)
       ) return false;
       if (typeof sr.schedule !== "string" || sr.schedule.length > 500) {
         return false;

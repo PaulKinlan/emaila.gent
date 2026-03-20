@@ -3,12 +3,12 @@
 ## Context
 
 The emaila.gent sandbox architecture has a fundamental trust boundary problem:
-the agent-loop (Claude) and queue-worker run as the **same process/user** on a
-shared persistent volume. The orchestrator writes task data to the volume and
-later reads results from it, trusting the output. A prompt-injected agent (via
-malicious email) could manipulate inbox/outbox files, queue items, or persistent
-config to exfiltrate data, redirect emails, poison future sessions, or bypass
-cost controls.
+the agent-loop (Claude) and queue-worker run as separate processes under the
+**same OS user** and share a persistent volume. The orchestrator writes task
+data to the volume and later reads results from it, trusting the output. A
+prompt-injected agent (via malicious email) could manipulate inbox/outbox files,
+queue items, or persistent config to exfiltrate data, redirect emails, poison
+future sessions, or bypass cost controls.
 
 This plan identifies 10 vulnerabilities and provides prioritised fixes.
 
@@ -83,10 +83,14 @@ This plan identifies 10 vulnerabilities and provides prioritised fixes.
 - **Fix**: Add validation at the top of the callback handler:
   - Clamp `turns` to 0–500, `costUsd` to 0–50, `elapsedMs` to 0–3,600,000
   - Cap `scheduleRequests` array to 5 items, validate title length (≤200),
-    description length (≤5000)
+    description length (≤5000); reject non-object items (null, primitives)
   - Cap `scheduleManages` array to 5 items
   - Cap `fileAttachments` to 10 items
   - Remove/ignore `senderEmail` from outbox responses (covered by V4)
+- **Known limitation**: Clamping bounds-checks the values but a compromised
+  sandbox can still under-report costs (e.g. `costUsd: 0`). A fully trusted cost
+  source would require the orchestrator to independently track API usage, which
+  is out of scope for this hardening pass.
 - **Effort**: ~50 lines
 
 ### P1 — This Week
@@ -95,9 +99,9 @@ This plan identifies 10 vulnerabilities and provides prioritised fixes.
 
 - **Risk**: Agent writes `response-{id}.files.json` listing `.env.agent` or
   `.ssh/id_ed25519` as attachments → secrets exfiltrated via email.
-- **Files**: `lib/sandbox-agent-loop.ts` — queue-worker's `readOutboxFiles()`
-  (~line 920); `lib/sandbox-orchestrator.ts` — `readFileAttachments()`
-  (~line 1844)
+- **Files**: `lib/sandbox-agent-loop.ts` — queue-worker's
+  `readFileAttachments(item)` (~line 920); `lib/sandbox-orchestrator.ts` —
+  `readFileAttachments()` (~line 1844)
 - **Fix**: In both locations, add a blocked-path pattern list:
   ```javascript
   const BLOCKED_PATTERNS = [
@@ -136,10 +140,12 @@ This plan identifies 10 vulnerabilities and provides prioritised fixes.
 - **Files**: `lib/sandbox-orchestrator.ts` — `enqueueTaskFile()` (~line 1128);
   `lib/sandbox-agent-loop.ts` — `takeNextQueueItem()` in QUEUE_WORKER_SOURCE
   (~line 828)
-- **Fix**: HMAC-sign queue items using `SANDBOX_CALLBACK_SECRET`:
-  - Orchestrator:
-    `const sig = hmac('sha256', secret, JSON.stringify(item)); item.__signature = sig;`
-  - Worker: verify signature before processing, reject tampered items.
+- **Fix**: HMAC-sign queue items with a shared secret. The orchestrator reads
+  `SANDBOX_CALLBACK_SECRET` and computes the HMAC; the worker (which receives
+  the same secret as `EMAILAGENT_CALLBACK_SECRET`) verifies before processing.
+  Unsigned or tampered items are rejected. The signing secret is stripped from
+  the agent-loop's environment (via `delete agentEnv.EMAILAGENT_CALLBACK_SECRET`
+  in the worker's `spawn()` call) so a prompt-injected agent cannot read it.
 - **Effort**: ~30 lines
 
 ### P2 — Next Sprint
@@ -173,10 +179,12 @@ This plan identifies 10 vulnerabilities and provides prioritised fixes.
 
 #### V10: Config Staleness on Reconnect
 
-- **Risk**: Warm sandbox keeps stale `AGENT_MAX_TURNS` /
-  `AGENT_EXECUTION_TIMEOUT` if admin changes limits.
-- **Status**: Already mostly handled — worker spawn passes current values.
-  Document as known limitation for sandbox-level env.
+- **Risk**: Warm sandbox keeps stale `AGENT_MAX_TURNS` / timeout limits if admin
+  changes them. Note: the worker passes `AGENT_EXECUTION_TIMEOUT` while the
+  agent-loop reads `AGENT_EXECUTION_TIMEOUT_S` — these are currently the same
+  value but use different env var names.
+- **Status**: Already mostly handled — worker spawn passes current values via
+  env. Document this naming split as a known limitation until standardized.
 - **Effort**: Documentation only
 
 ### P3 — Architectural (Future)
@@ -192,6 +200,8 @@ This plan identifies 10 vulnerabilities and provides prioritised fixes.
   - `.mail/outbox/` mode `1733` (sticky) → agent can write, worker can read
   - `CLAUDE.system.md` owned by `root` mode `0444` → agent can't modify
   - `.env.agent` owned by `root` mode `0444` → agent can read but not modify
+    (NOTE: this removes the agent's ability to save user-provided secrets.
+    Requires a new outbox-based mechanism — see GitHub issue #90 Step 6.)
 - **Impact**: Eliminates V5 (queue tampering) and V6 (system prompt poisoning)
   at the OS level. Reduces V1 (env injection) since agent can't write
   `.env.agent`.
