@@ -445,7 +445,7 @@ export function magicLinkSentPage(email: string): string {
       <div style="font-size: 3em; margin-bottom: 12px;">📬</div>
       <h2>Check your email</h2>
       <p>We sent a sign-in link to <strong>${escapeHtml(email)}</strong></p>
-      <p class="text-muted text-sm">Click the link in the email to sign in. It expires in 15 minutes.</p>
+      <p class="text-muted text-sm">Click the link in the email to sign in. It expires in 1 hour.</p>
       <br>
       <a href="/login" class="text-sm" style="color: var(--primary);">Try a different email</a>
     </div>

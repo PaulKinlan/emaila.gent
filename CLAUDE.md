@@ -390,7 +390,7 @@ magic_tokens (
   used_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 )
--- 15-minute expiry. For web dashboard login only.
+-- 1-hour expiry. For web dashboard login only.
 ```
 
 #### sessions
