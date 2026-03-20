@@ -13,6 +13,7 @@ import sql from "./db/client.ts";
 import {
   cleanupStaleEmailData,
   clearAgentWorkerState,
+  getAgentById,
   getStaleWorkerAgents,
   updateAgentSandboxId,
 } from "./db/schema.ts";
@@ -122,21 +123,36 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
   try {
     const staleWorkerAgents = await getStaleWorkerAgents(45);
     staleWorkerCount = staleWorkerAgents.length;
-    for (const agent of staleWorkerAgents) {
+    for (const staleAgent of staleWorkerAgents) {
+      // Re-read agent state to check if dispatch has already replaced the worker.
+      // The staleWorkerAgents snapshot may be stale by the time we get here.
+      const agent = (await getAgentById(staleAgent.id)) ?? staleAgent;
+      if (
+        agent.worker_status === "running" &&
+        agent.worker_last_heartbeat_at &&
+        (Date.now() - Date.parse(agent.worker_last_heartbeat_at)) <=
+          45_000
+      ) {
+        // Worker was replaced with a fresh one since we queried — skip
+        console.log(
+          `🧹 Agent ${agent.id} worker was refreshed since stale check, skipping`,
+        );
+        continue;
+      }
+
       console.log(
         `🧹 Stale worker for agent ${agent.id} (${agent.agent_name}), killing process + clearing state`,
       );
-      // Kill the stale worker process inside the sandbox before clearing state.
-      // Without this, a replacement worker spawned by dispatch would race with
-      // the still-running stale worker on the same queue directory.
+      // Kill only the specific stale worker PID — NOT a blanket pkill.
+      // A blanket `pkill -f "queue-worker.mjs"` would race with dispatch:
+      // if dispatch spawned a fresh replacement between our DB query and now,
+      // pkill would kill the brand-new worker.
       if (agent.sandbox_id && agent.worker_pid) {
         try {
           const sbx = await Sandbox.connect({ id: agent.sandbox_id });
           try {
             await sbx
               .sh`kill ${String(agent.worker_pid)} 2>/dev/null || true`;
-            await sbx
-              .sh`pkill -f "queue-worker.mjs" 2>/dev/null || true`;
             console.log(
               `🧹 Killed stale worker pid=${agent.worker_pid} in sandbox ${agent.sandbox_id}`,
             );

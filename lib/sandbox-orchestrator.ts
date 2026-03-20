@@ -1378,20 +1378,36 @@ export async function recoverProcessingQueueFiles(
   let sandbox: Sandbox | null = null;
   let createdTemp = false;
   try {
-    // Try to reuse the agent's existing sandbox to avoid volume conflicts
+    // Try to reuse the agent's existing sandbox to avoid volume conflicts.
+    // Retry transient connect failures — the control plane may be briefly unreachable
+    // but the sandbox is still alive. Without retries, items stuck in processing/
+    // would remain stranded until the 45-minute execution timeout.
     if (agent.sandbox_id) {
-      try {
-        sandbox = await Sandbox.connect({ id: agent.sandbox_id });
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        if (!isSandboxDefinitelyGone(errMsg)) {
-          // Sandbox exists but is unreachable — can't safely create a competing one
+      let lastConnectErr = "";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          sandbox = await Sandbox.connect({ id: agent.sandbox_id });
+          break; // connected successfully
+        } catch (err) {
+          lastConnectErr = err instanceof Error ? err.message : String(err);
+          if (isSandboxDefinitelyGone(lastConnectErr)) {
+            // Sandbox is definitively gone, safe to create a temp one
+            break;
+          }
           console.warn(
-            `⚠️ Cannot recover queue for agent ${agent.id}: sandbox ${agent.sandbox_id} unreachable (${errMsg})`,
+            `⚠️ Queue recovery connect attempt ${attempt + 1}/3 for agent ${agent.id}: ${lastConnectErr}`,
           );
-          return [];
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+          }
         }
-        // Sandbox is definitively gone, safe to create a temp one
+      }
+      if (!sandbox && !isSandboxDefinitelyGone(lastConnectErr) && lastConnectErr) {
+        // All retries failed with transient errors — can't safely create a competing sandbox
+        console.warn(
+          `⚠️ Cannot recover queue for agent ${agent.id}: sandbox ${agent.sandbox_id} unreachable after 3 attempts (${lastConnectErr})`,
+        );
+        return [];
       }
     }
 
@@ -1663,7 +1679,9 @@ async function _dispatchSandboxTaskInner(
         console.log(
           `[${tid}] Stale worker for agent ${agent.id}, killing old worker process + clearing state`,
         );
-        // Try to kill the stale worker process inside the sandbox
+        // Kill only the specific stale worker PID — avoid blanket pkill which
+        // could race with a replacement worker (even though we hold locks here,
+        // keeping the pattern consistent with the monitor avoids surprises).
         if (lockedAgent.worker_pid) {
           try {
             const tempSandbox = await Sandbox.connect({
@@ -1672,9 +1690,6 @@ async function _dispatchSandboxTaskInner(
             try {
               await tempSandbox
                 .sh`kill ${String(lockedAgent.worker_pid)} 2>/dev/null || true`;
-              // Also kill any orphaned queue-worker.mjs processes
-              await tempSandbox
-                .sh`pkill -f "queue-worker.mjs" 2>/dev/null || true`;
               console.log(
                 `[${tid}] Killed stale worker pid=${lockedAgent.worker_pid} in sandbox ${lockedAgent.sandbox_id}`,
               );
