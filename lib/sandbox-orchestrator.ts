@@ -1193,6 +1193,37 @@ async function ensureWorkerDirectories(sandbox: Sandbox): Promise<void> {
     .sh`mkdir -p ${USER_HOME}/queue/pending ${USER_HOME}/queue/processing`;
 }
 
+/** Build a QueueTaskItem from dispatch parameters. */
+function buildQueueItem(
+  executionId: number,
+  agent: AgentV2,
+  user: UserV2,
+  task: SandboxTaskInput,
+  trigger: { type: string; triggerId?: string | null },
+): QueueTaskItem {
+  return {
+    executionId,
+    agentId: agent.id,
+    userId: user.id,
+    triggerType: trigger.type,
+    triggerId: trigger.triggerId ?? null,
+    title: task.title,
+    description: task.description,
+    senderEmail: task.context || user.email,
+    subject: task.title,
+    replyMessageId: trigger.type === "email"
+      ? (trigger.triggerId ?? null)
+      : null,
+    enqueuedAt: new Date().toISOString(),
+    scheduledTaskId: trigger.type === "scheduled_task" &&
+        trigger.triggerId &&
+        /^\d+$/.test(trigger.triggerId)
+      ? Number(trigger.triggerId)
+      : null,
+    attachments: [],
+  };
+}
+
 async function connectOrCreateWorkerSandbox(
   user: UserV2,
   agent: AgentV2,
@@ -1454,28 +1485,18 @@ export async function dispatchSandboxTask(
     if (freshAgent.sandbox_id) {
       try {
         const sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
-        const queueItem: QueueTaskItem = {
+        const queueItem = buildQueueItem(
           executionId,
-          agentId: freshAgent.id,
-          userId: user.id,
-          triggerType: trigger.type,
-          triggerId: trigger.triggerId ?? null,
-          title: task.title,
-          description: task.description,
-          senderEmail: task.context || user.email,
-          subject: task.title,
-          replyMessageId: trigger.type === "email"
-            ? (trigger.triggerId ?? null)
-            : null,
-          enqueuedAt: new Date().toISOString(),
-          scheduledTaskId: trigger.type === "scheduled_task" &&
-              trigger.triggerId &&
-              /^\d+$/.test(trigger.triggerId)
-            ? Number(trigger.triggerId)
-            : null,
-          attachments: [],
-        };
+          freshAgent,
+          user,
+          task,
+          trigger,
+        );
         await enqueueTaskFile(sandbox, queueItem);
+        await updateExecutionLiveState(executionId, {
+          status: "queued",
+          logOutput: `[${new Date().toISOString()}] Queued in sandbox ${freshAgent.sandbox_id} (cross-isolate)\n`,
+        });
         await updateExecutionSandboxId(executionId, freshAgent.sandbox_id);
         console.log(
           `[${tid}] Enqueued task on existing sandbox ${freshAgent.sandbox_id} (cross-isolate)`,
@@ -1519,6 +1540,44 @@ async function _dispatchSandboxTaskInner(
 
   try {
     const freshAgent = (await getAgentById(agent.id)) ?? agent;
+
+    // Fast path: if worker is healthy, just connect and enqueue — skip all init work.
+    // The worker is already running, directories exist, scripts are written.
+    if (freshAgent.sandbox_id && hasFreshWorkerLease(freshAgent)) {
+      try {
+        sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
+        runningWorkers.set(freshAgent.id, { sandbox });
+
+        const queueItem = buildQueueItem(
+          executionId,
+          freshAgent,
+          user,
+          task,
+          trigger,
+        );
+        await enqueueTaskFile(sandbox, queueItem);
+        await updateExecutionLiveState(executionId, {
+          status: "queued",
+          logOutput: `[${new Date().toISOString()}] Queued in sandbox ${sandbox.id} (fast path)\n`,
+        });
+        await updateExecutionSandboxId(executionId, sandbox.id);
+
+        console.log(
+          `[${tid}] Fast path: enqueued on active worker for agent ${agent.id}: sandbox=${sandbox.id}`,
+        );
+        return { executionId, sandboxId: sandbox.id };
+      } catch (fastErr) {
+        const errMsg = fastErr instanceof Error
+          ? fastErr.message
+          : String(fastErr);
+        console.warn(
+          `[${tid}] Fast path failed (falling through to full init): ${errMsg}`,
+        );
+        sandbox = null;
+        // Fall through to full initialization path
+      }
+    }
+
     const client = new Client();
     const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
 
@@ -1590,30 +1649,15 @@ async function _dispatchSandboxTaskInner(
       QUEUE_WORKER_SOURCE,
     );
 
-    // Build queue item
-    const queueItem: QueueTaskItem = {
+    // Build and enqueue task
+    const queueItem = buildQueueItem(
       executionId,
-      agentId: freshAgent.id,
-      userId: user.id,
-      triggerType: trigger.type,
-      triggerId: trigger.triggerId ?? null,
-      title: task.title,
-      description: task.description,
-      senderEmail: task.context || user.email,
-      subject: task.title,
-      replyMessageId: trigger.type === "email"
-        ? (trigger.triggerId ?? null)
-        : null,
-      enqueuedAt: new Date().toISOString(),
-      scheduledTaskId: trigger.type === "scheduled_task" &&
-          trigger.triggerId &&
-          /^\d+$/.test(trigger.triggerId)
-        ? Number(trigger.triggerId)
-        : null,
-      attachments: [], // TODO: handle inbound attachments
-    };
-
-    const _queuePath = await enqueueTaskFile(sandbox, queueItem);
+      freshAgent,
+      user,
+      task,
+      trigger,
+    );
+    await enqueueTaskFile(sandbox, queueItem);
     await updateExecutionLiveState(executionId, {
       status: "queued",
       logOutput: `[${
