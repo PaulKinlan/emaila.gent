@@ -447,7 +447,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       // the redirect. Same as the webhook fix: on Deno Deploy the isolate can be
       // shut down once the response is sent, so we must await this work.
       if (user) {
-        // Send onboarding email first so it arrives before agent replies
+        // Send onboarding email before queueing any pending agent replies
         try {
           await sendWelcomeEmail(user);
         } catch (err) {
