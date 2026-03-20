@@ -21,13 +21,13 @@ You are running a scheduled daily review. This is NOT a response to a user email
 
 Before scanning files, read your cross-session data for pattern detection:
 
-1. **Activity log** — Read the last 30 entries from \`.agent-journal/activity-log.jsonl\` (use \`tail -30\`). Look for:
-   - **Repeated topics**: Topics appearing 3+ times without a dedicated workspace or completed action
+1. **Activity log** — If \`.agent-journal/activity-log.jsonl\` exists, read the last 30 entries (use \`tail -30\`). If the file doesn't exist yet (new user), skip to Step 2. When analyzing, **filter out entries where trigger is "scheduled_task"** — only count user-initiated (email) entries for pattern detection. Look for:
+   - **Repeated topics**: Topics appearing 3+ times in email-triggered entries without a dedicated workspace or completed action
    - **Forgotten pending items**: Items listed as \`pending_items\` 3+ days ago with no follow-up
    - **Momentum**: Topics the user has been actively working on in the last few sessions
    - **Temporal patterns**: Topics that cluster on specific days or times
 
-2. **Previous suggestions** — Read \`.agent-journal/suggestions-log.jsonl\` (use \`tail -5\` for last 5 entries). For each previous suggestion:
+2. **Previous suggestions** — If \`.agent-journal/suggestions-log.jsonl\` exists, read the last 5 entries (use \`tail -5\`). If the file doesn't exist yet, skip to Step 2. For each previous suggestion:
    - Was it acted upon? (check if the relevant file/TODO changed) → Don't re-suggest
    - Ignored 2+ times? → Either escalate with more context or drop it entirely
    - Still relevant? → Re-suggest with updated framing
@@ -90,7 +90,7 @@ export async function seedProactiveSuggestionsTask(
     await tx`SELECT pg_advisory_xact_lock(${userId + 1_000_000})`;
 
     const existing = await tx`
-      SELECT 1 FROM scheduled_tasks
+      SELECT id, description FROM scheduled_tasks
       WHERE user_id = ${userId}
         AND agent_id = ${agentId}
         AND title = ${PROACTIVE_TASK_TITLE}
@@ -99,6 +99,17 @@ export async function seedProactiveSuggestionsTask(
     `;
 
     if (existing.length > 0) {
+      // Update the description if the prompt has changed (e.g. after a deploy)
+      if (existing[0].description !== PROACTIVE_TASK_DESCRIPTION) {
+        await tx`
+          UPDATE scheduled_tasks
+          SET description = ${PROACTIVE_TASK_DESCRIPTION}, updated_at = NOW()
+          WHERE id = ${existing[0].id}
+        `;
+        console.log(
+          `🔄 Updated proactive suggestions prompt for user ${userId}`,
+        );
+      }
       return false;
     }
 
