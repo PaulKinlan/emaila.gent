@@ -124,8 +124,35 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     staleWorkerCount = staleWorkerAgents.length;
     for (const agent of staleWorkerAgents) {
       console.log(
-        `🧹 Stale worker for agent ${agent.id} (${agent.agent_name}), clearing`,
+        `🧹 Stale worker for agent ${agent.id} (${agent.agent_name}), killing process + clearing state`,
       );
+      // Kill the stale worker process inside the sandbox before clearing state.
+      // Without this, a replacement worker spawned by dispatch would race with
+      // the still-running stale worker on the same queue directory.
+      if (agent.sandbox_id && agent.worker_pid) {
+        try {
+          const sbx = await Sandbox.connect({ id: agent.sandbox_id });
+          try {
+            await sbx
+              .sh`kill ${String(agent.worker_pid)} 2>/dev/null || true`;
+            await sbx
+              .sh`pkill -f "queue-worker.mjs" 2>/dev/null || true`;
+            console.log(
+              `🧹 Killed stale worker pid=${agent.worker_pid} in sandbox ${agent.sandbox_id}`,
+            );
+          } finally {
+            try {
+              await sbx.close();
+            } catch { /* ignore */ }
+          }
+        } catch (killErr) {
+          console.warn(
+            `⚠️ Could not kill stale worker for agent ${agent.id}: ${
+              killErr instanceof Error ? killErr.message : String(killErr)
+            }`,
+          );
+        }
+      }
       await clearAgentWorkerState(agent.id);
       // Try to recover processing queue items
       try {

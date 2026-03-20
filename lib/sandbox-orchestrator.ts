@@ -183,36 +183,49 @@ function withSandboxAcquisitionLock<T>(
 
 /**
  * DB-backed advisory lock — coordinates across Deno Deploy isolates.
- * Uses pg_try_advisory_xact_lock (transaction-scoped, non-blocking) inside a
- * short transaction to probe whether another isolate is working on this agent.
- * Returns false if the lock cannot be acquired (another isolate holds it).
+ * Uses pg_try_advisory_lock (session-level, non-blocking) on a reserved
+ * connection to prevent two isolates from racing on sandbox connect/create
+ * for the same agent.
  *
- * IMPORTANT: This does NOT hold a DB connection for the duration of fn().
- * The transaction-scoped lock auto-releases on commit, so the reserved
- * connection is returned to the pool immediately. The in-memory per-agent
- * lock (withSandboxAcquisitionLock) serializes within the same isolate,
- * while this DB probe prevents cross-isolate races during sandbox creation.
+ * The lock is held for the duration of fn(). To avoid pool exhaustion:
+ * - The reserved connection is ONLY used for lock acquire/release
+ * - fn() uses the shared sql pool for its own queries
+ * - Callers must keep fn() scoped to just the sandbox acquisition window
+ *   (connect or create), NOT the entire dispatch (which includes slow
+ *   operations like npm install, dir init, worker spawn)
  *
+ * Returns null if the lock cannot be acquired (another isolate holds it).
  * Namespace 100001 is distinct from schema migration lock (8675309).
  */
 const SANDBOX_LOCK_NAMESPACE = 100001;
 
-async function tryAcquireDbSandboxLock(agentId: number): Promise<boolean> {
+async function withDbSandboxLock<T>(
+  agentId: number,
+  fn: () => Promise<T>,
+): Promise<T | null> {
+  const reserved = await sql.reserve();
   try {
-    const [{ acquired }] = await sql`
-      SELECT pg_try_advisory_xact_lock(${SANDBOX_LOCK_NAMESPACE}, ${agentId}) AS acquired
+    const [{ acquired }] = await reserved`
+      SELECT pg_try_advisory_lock(${SANDBOX_LOCK_NAMESPACE}, ${agentId}) AS acquired
     `;
-    return !!acquired;
-  } catch (err) {
-    console.error(
-      `⚠️ DB advisory lock probe failed for agent ${agentId}: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
-    // If the DB check fails, proceed optimistically — the in-memory lock
-    // still serializes within this isolate, and sandbox connect retries
-    // handle the cross-isolate case.
-    return true;
+    if (!acquired) {
+      return null; // Another isolate is handling this agent
+    }
+    try {
+      return await fn();
+    } finally {
+      await reserved`
+        SELECT pg_advisory_unlock(${SANDBOX_LOCK_NAMESPACE}, ${agentId})
+      `.catch((err: unknown) => {
+        console.error(
+          `⚠️ Failed to release advisory lock for agent ${agentId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
+    }
+  } finally {
+    reserved.release();
   }
 }
 
@@ -1460,102 +1473,114 @@ export async function dispatchSandboxTask(
 
   const tid = `dispatch-${executionId}`;
 
-  // Serialize sandbox operations per agent (in-memory lock + DB advisory lock)
+  // Serialize sandbox operations per agent (in-memory lock for intra-isolate)
   return await withSandboxAcquisitionLock(agent.id, async () => {
-    // DB-backed lock probe prevents cross-isolate races on Deno Deploy.
-    // Uses a transaction-scoped advisory lock that auto-releases, so we
-    // don't hold a DB connection for the entire dispatch (which would
-    // exhaust the pool under concurrent load).
-    const dbLockAcquired = await tryAcquireDbSandboxLock(agent.id);
-
-    if (dbLockAcquired) {
-      return await _dispatchSandboxTaskInner(
-        user,
-        agent,
-        task,
-        trigger,
-        baseUrl,
-        executionId,
-        tid,
-      );
-    }
-
-    // Lock not acquired — another isolate is handling this agent.
-    // Try to enqueue the task file on the existing sandbox so the running worker picks it up.
-    // Retry with backoff: the other isolate may still be cold-starting the sandbox,
-    // so sandbox_id might not be set yet.
-    console.log(
-      `[${tid}] DB lock not acquired for agent ${agent.id} — another isolate is active. Attempting enqueue-only with retries.`,
-    );
-
-    const CROSS_ISOLATE_RETRIES = 5;
-    const CROSS_ISOLATE_BACKOFF_MS = 2000;
-    let lastErr = "";
-
-    for (let attempt = 0; attempt < CROSS_ISOLATE_RETRIES; attempt++) {
-      const freshAgent = (await getAgentById(agent.id)) ?? agent;
-      if (freshAgent.sandbox_id) {
-        let sandbox: Sandbox | null = null;
-        try {
-          sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
-          const queueItem = buildQueueItem(
-            executionId,
-            freshAgent,
-            user,
-            task,
-            trigger,
-          );
-          await enqueueTaskFile(sandbox, queueItem);
-          await updateExecutionLiveState(executionId, {
-            status: "queued",
-            logOutput: `[${new Date().toISOString()}] Queued in sandbox ${freshAgent.sandbox_id} (cross-isolate)\n`,
-          });
-          await updateExecutionSandboxId(executionId, freshAgent.sandbox_id);
-          console.log(
-            `[${tid}] Enqueued task on existing sandbox ${freshAgent.sandbox_id} (cross-isolate, attempt ${attempt + 1})`,
-          );
-          return { executionId, sandboxId: freshAgent.sandbox_id };
-        } catch (err) {
-          lastErr = err instanceof Error ? err.message : String(err);
-          console.error(
-            `[${tid}] Cross-isolate enqueue attempt ${attempt + 1}/${CROSS_ISOLATE_RETRIES} failed: ${lastErr}`,
-          );
-        } finally {
-          if (sandbox) {
-            try {
-              await sandbox.close();
-            } catch { /* ignore */ }
-          }
-        }
-      } else {
-        lastErr = "sandbox_id not yet set (other isolate still starting)";
-        console.log(
-          `[${tid}] Cross-isolate attempt ${attempt + 1}/${CROSS_ISOLATE_RETRIES}: ${lastErr}`,
-        );
-      }
-
-      // Backoff before retry
-      if (attempt < CROSS_ISOLATE_RETRIES - 1) {
-        await new Promise((r) =>
-          setTimeout(r, CROSS_ISOLATE_BACKOFF_MS * (attempt + 1))
-        );
-      }
-    }
-
-    // All retries exhausted — fail the execution so it can be retried later
-    await completeSandboxExecution(executionId, {
-      status: "failure",
-      errorMessage:
-        `Agent is being processed by another server instance (${CROSS_ISOLATE_RETRIES} enqueue attempts failed: ${lastErr}). Please try again shortly.`,
-      stopReason: "error",
-    });
-    throw new Error(
-      `Agent ${agent.id} is being processed by another isolate (retries exhausted: ${lastErr})`,
+    return await _dispatchSandboxTaskInner(
+      user,
+      agent,
+      task,
+      trigger,
+      baseUrl,
+      executionId,
+      tid,
     );
   });
 }
 
-/** Inner dispatch logic, runs under both in-memory and DB locks. */
+/**
+ * Cross-isolate enqueue fallback: when the DB advisory lock is held by another
+ * isolate, retry connecting to the agent's sandbox to enqueue the task.
+ * The other isolate may still be cold-starting, so sandbox_id might not be set yet.
+ */
+async function _crossIsolateEnqueue(
+  agent: AgentV2,
+  user: UserV2,
+  task: SandboxTaskInput,
+  trigger: {
+    type: "email" | "scheduled_task" | "admin";
+    triggerId?: string | null;
+  },
+  executionId: number,
+  tid: string,
+): Promise<SandboxDispatchResult> {
+  console.log(
+    `[${tid}] DB lock not acquired for agent ${agent.id} — another isolate is active. Attempting enqueue-only with retries.`,
+  );
+
+  const CROSS_ISOLATE_RETRIES = 5;
+  const CROSS_ISOLATE_BACKOFF_MS = 2000;
+  let lastErr = "";
+
+  for (let attempt = 0; attempt < CROSS_ISOLATE_RETRIES; attempt++) {
+    const freshAgent = (await getAgentById(agent.id)) ?? agent;
+    if (freshAgent.sandbox_id) {
+      let sandbox: Sandbox | null = null;
+      try {
+        sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
+        const queueItem = buildQueueItem(
+          executionId,
+          freshAgent,
+          user,
+          task,
+          trigger,
+        );
+        await enqueueTaskFile(sandbox, queueItem);
+        await updateExecutionLiveState(executionId, {
+          status: "queued",
+          logOutput: `[${new Date().toISOString()}] Queued in sandbox ${freshAgent.sandbox_id} (cross-isolate)\n`,
+        });
+        await updateExecutionSandboxId(executionId, freshAgent.sandbox_id);
+        console.log(
+          `[${tid}] Enqueued task on existing sandbox ${freshAgent.sandbox_id} (cross-isolate, attempt ${attempt + 1})`,
+        );
+        return { executionId, sandboxId: freshAgent.sandbox_id };
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+        console.error(
+          `[${tid}] Cross-isolate enqueue attempt ${attempt + 1}/${CROSS_ISOLATE_RETRIES} failed: ${lastErr}`,
+        );
+      } finally {
+        if (sandbox) {
+          try {
+            await sandbox.close();
+          } catch { /* ignore */ }
+        }
+      }
+    } else {
+      lastErr = "sandbox_id not yet set (other isolate still starting)";
+      console.log(
+        `[${tid}] Cross-isolate attempt ${attempt + 1}/${CROSS_ISOLATE_RETRIES}: ${lastErr}`,
+      );
+    }
+
+    // Backoff before retry
+    if (attempt < CROSS_ISOLATE_RETRIES - 1) {
+      await new Promise((r) =>
+        setTimeout(r, CROSS_ISOLATE_BACKOFF_MS * (attempt + 1))
+      );
+    }
+  }
+
+  // All retries exhausted — fail the execution so it can be retried later
+  await completeSandboxExecution(executionId, {
+    status: "failure",
+    errorMessage:
+      `Agent is being processed by another server instance (${CROSS_ISOLATE_RETRIES} enqueue attempts failed: ${lastErr}). Please try again shortly.`,
+    stopReason: "error",
+  });
+  throw new Error(
+    `Agent ${agent.id} is being processed by another isolate (retries exhausted: ${lastErr})`,
+  );
+}
+
+/**
+ * Inner dispatch logic, runs under the in-memory per-agent lock.
+ *
+ * The DB advisory lock is used ONLY around sandbox acquisition (connect/create)
+ * to prevent cross-isolate races, then released before slow init work (npm install,
+ * dir creation, worker spawn). This avoids holding a reserved DB connection for
+ * the entire dispatch, which would exhaust the pool (max=5) under load.
+ */
 async function _dispatchSandboxTaskInner(
   user: UserV2,
   agent: AgentV2,
@@ -1579,6 +1604,7 @@ async function _dispatchSandboxTaskInner(
 
     // Fast path: if worker is healthy, just connect and enqueue — skip all init work.
     // The worker is already running, directories exist, scripts are written.
+    // No DB lock needed: we're just connecting to a known-good sandbox.
     if (freshAgent.sandbox_id && hasFreshWorkerLease(freshAgent)) {
       try {
         sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
@@ -1616,24 +1642,80 @@ async function _dispatchSandboxTaskInner(
       }
     }
 
+    // Full init path: acquire DB advisory lock to prevent cross-isolate races
+    // during sandbox connect/create. Lock is held ONLY for the acquisition window,
+    // then released before slow work (dir init, npm install, worker spawn).
     const client = new Client();
     const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
 
-    // Check for stale worker lease — only clear worker state, don't kill sandbox.
-    // The sandbox may still be alive; connectOrCreateWorkerSandbox will try to reuse it.
     let workerWasStale = false;
-    if (freshAgent.sandbox_id && !hasFreshWorkerLease(freshAgent)) {
-      console.log(
-        `[${tid}] Stale worker for agent ${agent.id}, clearing worker state (keeping sandbox)`,
+
+    // Acquire sandbox under DB lock (prevents two isolates from both creating sandboxes)
+    const acquireResult = await withDbSandboxLock(agent.id, async () => {
+      // Re-read agent state inside the lock to catch updates from other isolates
+      const lockedAgent = (await getAgentById(agent.id)) ?? freshAgent;
+
+      // Check for stale worker lease — kill old worker process, then clear state.
+      // Must kill the old worker BEFORE spawning a replacement, otherwise two
+      // workers will poll queue/pending/ concurrently and duplicate processing.
+      let stale = false;
+      if (lockedAgent.sandbox_id && !hasFreshWorkerLease(lockedAgent)) {
+        console.log(
+          `[${tid}] Stale worker for agent ${agent.id}, killing old worker process + clearing state`,
+        );
+        // Try to kill the stale worker process inside the sandbox
+        if (lockedAgent.worker_pid) {
+          try {
+            const tempSandbox = await Sandbox.connect({
+              id: lockedAgent.sandbox_id,
+            });
+            try {
+              await tempSandbox
+                .sh`kill ${String(lockedAgent.worker_pid)} 2>/dev/null || true`;
+              // Also kill any orphaned queue-worker.mjs processes
+              await tempSandbox
+                .sh`pkill -f "queue-worker.mjs" 2>/dev/null || true`;
+              console.log(
+                `[${tid}] Killed stale worker pid=${lockedAgent.worker_pid} in sandbox ${lockedAgent.sandbox_id}`,
+              );
+            } finally {
+              try {
+                await tempSandbox.close();
+              } catch { /* ignore */ }
+            }
+          } catch (killErr) {
+            console.warn(
+              `[${tid}] Could not kill stale worker (sandbox may be gone): ${
+                killErr instanceof Error ? killErr.message : String(killErr)
+              }`,
+            );
+          }
+        }
+        await clearAgentWorkerState(lockedAgent.id);
+        stale = true;
+      }
+
+      const { sandbox: workerSandbox, reused } =
+        await connectOrCreateWorkerSandbox(user, lockedAgent, volumeSlug);
+      return { sandbox: workerSandbox, reused, workerWasStale: stale };
+    });
+
+    if (acquireResult == null) {
+      // Lock not acquired — another isolate is handling this agent.
+      // Try to enqueue on the existing sandbox with retries (sandbox_id may not be set yet).
+      return await _crossIsolateEnqueue(
+        agent,
+        user,
+        task,
+        trigger,
+        executionId,
+        tid,
       );
-      await clearAgentWorkerState(freshAgent.id);
-      workerWasStale = true;
     }
 
-    const { sandbox: workerSandbox, reused } =
-      await connectOrCreateWorkerSandbox(user, freshAgent, volumeSlug);
-    sandbox = workerSandbox;
-    sandboxWasReused = reused;
+    sandbox = acquireResult.sandbox;
+    sandboxWasReused = acquireResult.reused;
+    workerWasStale = acquireResult.workerWasStale;
     runningWorkers.set(freshAgent.id, { sandbox });
 
     // Ensure workspace is initialized
@@ -1679,7 +1761,7 @@ async function _dispatchSandboxTaskInner(
     if (needsInit) {
       await initializeVolume(sandbox, user, agent);
     } else {
-      await ensureAgentLoop(sandbox, agent.id, !reused);
+      await ensureAgentLoop(sandbox, agent.id, !sandboxWasReused);
     }
 
     // Also write the queue-worker.mjs script
@@ -1706,7 +1788,7 @@ async function _dispatchSandboxTaskInner(
     await updateExecutionSandboxId(executionId, sandbox.id);
 
     // If worker is already running with fresh heartbeat, just enqueue
-    const healthyWorker = reused && hasFreshWorkerLease(freshAgent);
+    const healthyWorker = sandboxWasReused && hasFreshWorkerLease(freshAgent);
     if (healthyWorker) {
       console.log(
         `[${tid}] Reusing active worker for agent ${agent.id}: sandbox=${sandbox.id}`,
