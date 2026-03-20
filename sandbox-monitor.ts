@@ -16,22 +16,10 @@ import {
   getStaleWorkerAgents,
   updateAgentSandboxId,
 } from "./db/schema.ts";
-import { recoverProcessingQueueFiles } from "./lib/sandbox-orchestrator.ts";
-
-/** Error messages that indicate the sandbox is definitively gone (not a transient failure). */
-const DEFINITIVE_GONE_PATTERNS = [
-  "not found",
-  "terminated",
-  "does not exist",
-  "no such sandbox",
-  "404",
-  "gone",
-];
-
-function isSandboxDefinitelyGone(errMsg: string): boolean {
-  const lower = errMsg.toLowerCase();
-  return DEFINITIVE_GONE_PATTERNS.some((p) => lower.includes(p));
-}
+import {
+  isSandboxDefinitelyGone,
+  recoverProcessingQueueFiles,
+} from "./lib/sandbox-orchestrator.ts";
 
 /** Run a health check command with a timeout, cleaning up the timer properly. */
 async function healthCheckWithTimeout(
