@@ -714,6 +714,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions`,
           sql`SELECT u.email, u.name, COUNT(se.id) as execution_count, COALESCE(SUM(se.cost_usd), 0) as total_cost
               FROM users u LEFT JOIN sandbox_executions se ON se.user_id = u.id
+              WHERE u.status = 'verified'
               GROUP BY u.id, u.email, u.name ORDER BY total_cost DESC`,
           sql`SELECT COUNT(*) as count FROM users WHERE status = 'pending_verification'`,
           sql`SELECT COUNT(*) as count FROM scheduled_tasks WHERE status = 'pending'`,
