@@ -15,6 +15,7 @@
  *   POST /admin/agent/:id/kill-sandbox — Kill an agent's sandbox
  *   POST /admin/agent/:id/stop-executions — Stop running executions (keep sandbox)
  *   POST /admin/execution/:id/stop — Stop a single execution
+ *   DELETE /admin/scheduled-tasks/:id — Admin delete any scheduled task
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
@@ -37,6 +38,7 @@ import sql from "./db/client.ts";
 import {
   deleteAgent,
   deleteScheduledTask,
+  deleteScheduledTaskAdmin,
   forceStopExecution,
   getAgentById,
   getOrCreateAgent,
@@ -75,6 +77,7 @@ import {
   htmlResponse,
   jsonResponse,
   loginPage,
+  magicLinkConfirmPage,
   magicLinkSentPage,
   redirect,
   streamingHtmlResponse,
@@ -338,8 +341,28 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       return htmlResponse(magicLinkSentPage(email));
     }
 
-    if (url.pathname === "/auth/verify") {
+    if (url.pathname === "/auth/verify" && req.method === "GET") {
       const token = url.searchParams.get("token") || "";
+      if (!token) {
+        return htmlResponse(authErrorPage("No token provided."), 400);
+      }
+      // Show confirmation page — don't consume the token on GET.
+      // Email security scanners (Mimecast, etc.) prefetch links via GET,
+      // which would invalidate the token before the user clicks it.
+      return htmlResponse(magicLinkConfirmPage(token, "login"), 200, {
+        "Cache-Control": "private, no-store",
+      });
+    }
+
+    if (url.pathname === "/auth/verify" && req.method === "POST") {
+      let formData: FormData;
+      try {
+        formData = await req.formData();
+      } catch {
+        return htmlResponse(authErrorPage("Invalid request."), 400);
+      }
+      const tokenValue = formData.get("token");
+      const token = typeof tokenValue === "string" ? tokenValue.trim() : "";
       if (!token) {
         return htmlResponse(authErrorPage("No token provided."), 400);
       }
@@ -367,8 +390,34 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     // ============ EMAIL VERIFICATION ============
 
-    if (url.pathname === "/verify-email") {
+    if (url.pathname === "/verify-email" && req.method === "GET") {
       const token = url.searchParams.get("token") || "";
+      if (!token) {
+        return htmlResponse(
+          authErrorPage("No verification token provided."),
+          400,
+        );
+      }
+      // Show confirmation page — don't consume the token on GET.
+      // Email security scanners (Mimecast, etc.) prefetch links via GET,
+      // which would invalidate the token before the user clicks it.
+      return htmlResponse(magicLinkConfirmPage(token, "verify-email"), 200, {
+        "Cache-Control": "private, no-store",
+      });
+    }
+
+    if (url.pathname === "/verify-email" && req.method === "POST") {
+      let formData: FormData;
+      try {
+        formData = await req.formData();
+      } catch {
+        return htmlResponse(
+          authErrorPage("Invalid request."),
+          400,
+        );
+      }
+      const tokenValue = formData.get("token");
+      const token = typeof tokenValue === "string" ? tokenValue.trim() : "";
       if (!token) {
         return htmlResponse(
           authErrorPage("No verification token provided."),
@@ -665,6 +714,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           sql`SELECT COUNT(*) as count, COALESCE(SUM(cost_usd), 0) as total FROM sandbox_executions`,
           sql`SELECT u.email, u.name, COUNT(se.id) as execution_count, COALESCE(SUM(se.cost_usd), 0) as total_cost
               FROM users u LEFT JOIN sandbox_executions se ON se.user_id = u.id
+              WHERE u.status = 'verified'
               GROUP BY u.id, u.email, u.name ORDER BY total_cost DESC`,
           sql`SELECT COUNT(*) as count FROM users WHERE status = 'pending_verification'`,
           sql`SELECT COUNT(*) as count FROM scheduled_tasks WHERE status = 'pending'`,
@@ -1013,6 +1063,26 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       );
 
       return jsonResponse({ ok: true, execution_stopped: executionId });
+    }
+
+    // ============ ADMIN: DELETE SCHEDULED TASK ============
+
+    const adminDeleteTaskMatch = url.pathname.match(
+      /^\/admin\/scheduled-tasks\/(\d+)$/,
+    );
+    if (adminDeleteTaskMatch && req.method === "DELETE") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const taskId = Number(adminDeleteTaskMatch[1]);
+      const deleted = await deleteScheduledTaskAdmin(taskId);
+      if (!deleted) return jsonResponse({ error: "Task not found" }, 404);
+
+      console.log(
+        `🗑️ Admin ${user.email} deleted scheduled task ${taskId}`,
+      );
+      return jsonResponse({ ok: true });
     }
 
     // ============ ADMIN: Audit/sync all sandbox state ============

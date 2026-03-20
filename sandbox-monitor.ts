@@ -13,25 +13,14 @@ import sql from "./db/client.ts";
 import {
   cleanupStaleEmailData,
   clearAgentWorkerState,
+  getAgentById,
   getStaleWorkerAgents,
   updateAgentSandboxId,
 } from "./db/schema.ts";
-import { recoverProcessingQueueFiles } from "./lib/sandbox-orchestrator.ts";
-
-/** Error messages that indicate the sandbox is definitively gone (not a transient failure). */
-const DEFINITIVE_GONE_PATTERNS = [
-  "not found",
-  "terminated",
-  "does not exist",
-  "no such sandbox",
-  "404",
-  "gone",
-];
-
-function isSandboxDefinitelyGone(errMsg: string): boolean {
-  const lower = errMsg.toLowerCase();
-  return DEFINITIVE_GONE_PATTERNS.some((p) => lower.includes(p));
-}
+import {
+  isSandboxDefinitelyGone,
+  recoverProcessingQueueFiles,
+} from "./lib/sandbox-orchestrator.ts";
 
 /** Run a health check command with a timeout, cleaning up the timer properly. */
 async function healthCheckWithTimeout(
@@ -134,10 +123,55 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
   try {
     const staleWorkerAgents = await getStaleWorkerAgents(45);
     staleWorkerCount = staleWorkerAgents.length;
-    for (const agent of staleWorkerAgents) {
+    for (const staleAgent of staleWorkerAgents) {
+      // Re-read agent state to check if dispatch has already replaced the worker.
+      // The staleWorkerAgents snapshot may be stale by the time we get here.
+      // Check both 'running' and 'starting' — a worker in 'starting' state was
+      // just spawned by dispatch and hasn't sent its first heartbeat yet.
+      const agent = (await getAgentById(staleAgent.id)) ?? staleAgent;
+      if (
+        (agent.worker_status === "running" ||
+          agent.worker_status === "starting") &&
+        agent.worker_last_heartbeat_at &&
+        (Date.now() - Date.parse(agent.worker_last_heartbeat_at)) <=
+          45_000
+      ) {
+        // Worker was replaced with a fresh one since we queried — skip
+        console.log(
+          `🧹 Agent ${agent.id} worker was refreshed since stale check, skipping`,
+        );
+        continue;
+      }
+
       console.log(
-        `🧹 Stale worker for agent ${agent.id} (${agent.agent_name}), clearing`,
+        `🧹 Stale worker for agent ${agent.id} (${agent.agent_name}), killing process + clearing state`,
       );
+      // Kill only the specific stale worker PID — NOT a blanket pkill.
+      // A blanket `pkill -f "queue-worker.mjs"` would race with dispatch:
+      // if dispatch spawned a fresh replacement between our DB query and now,
+      // pkill would kill the brand-new worker.
+      if (agent.sandbox_id && agent.worker_pid) {
+        try {
+          const sbx = await Sandbox.connect({ id: agent.sandbox_id });
+          try {
+            await sbx
+              .sh`kill ${String(agent.worker_pid)} 2>/dev/null || true`;
+            console.log(
+              `🧹 Killed stale worker pid=${agent.worker_pid} in sandbox ${agent.sandbox_id}`,
+            );
+          } finally {
+            try {
+              await sbx.close();
+            } catch { /* ignore */ }
+          }
+        } catch (killErr) {
+          console.warn(
+            `⚠️ Could not kill stale worker for agent ${agent.id}: ${
+              killErr instanceof Error ? killErr.message : String(killErr)
+            }`,
+          );
+        }
+      }
       await clearAgentWorkerState(agent.id);
       // Try to recover processing queue items
       try {

@@ -471,6 +471,38 @@ export function emailVerifiedPage(email: string): string {
   );
 }
 
+export function magicLinkConfirmPage(
+  token: string,
+  type: "login" | "verify-email",
+): string {
+  const isLogin = type === "login";
+  const title = isLogin ? "Sign In" : "Verify Your Email";
+  const heading = isLogin ? "Confirm sign-in" : "Confirm email verification";
+  const description = isLogin
+    ? "Click the button below to sign in to your dashboard."
+    : "Click the button below to verify your email address and activate your account.";
+  const buttonText = isLogin ? "Sign In to Dashboard" : "Verify My Email";
+  const action = isLogin ? "/auth/verify" : "/verify-email";
+
+  return baseLayout(
+    title,
+    `
+    <div class="form-card card" style="text-align:center;">
+      <div style="font-size: 3em; margin-bottom: 12px;">${
+      isLogin ? "🔐" : "✉️"
+    }</div>
+      <h2>${heading}</h2>
+      <p class="text-muted">${description}</p>
+      <br>
+      <form method="POST" action="${action}">
+        <input type="hidden" name="token" value="${escapeHtml(token)}">
+        <button type="submit" class="btn btn-primary" style="width:100%">${buttonText}</button>
+      </form>
+    </div>
+  `,
+  );
+}
+
 export function authErrorPage(message: string): string {
   return baseLayout(
     "Auth Error",
@@ -1159,18 +1191,21 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
     const taskRows = scheduledTasks.map((t) => {
       const nextRun = String(t.next_run_at || "");
       const recurring = t.is_recurring === true ? "🔄 Yes" : "—";
+      const agentName = (t.agent_name as string) || null;
       return `<tr><td class="truncate" title="${
         escapeHtml(t.title as string)
-      }">${escapeHtml(t.title as string)}</td><td>${
+      }">${escapeHtml(t.title as string)}${agentBadge(agentName)}</td><td>${
         statusBadge(t.status as string)
       }</td><td>${recurring}</td><td class="text-sm text-muted truncate">${
         escapeHtml(String(t.schedule_description || "—"))
       }</td><td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${
         timeAgo(nextRun)
-      }</td></tr>`;
+      }</td><td>
+        <button class="btn-delete-task" data-task-id="${t.id}" onclick="adminDeleteTask(this)">Delete</button>
+      </td></tr>`;
     }).join("");
     tasksHtml =
-      `<div style="overflow-x: auto;"><table><thead><tr><th>Title</th><th>Status</th><th>Recurring</th><th>Schedule</th><th>Next Run</th></tr></thead><tbody>${taskRows}</tbody></table></div>`;
+      `<div style="overflow-x: auto;"><table><thead><tr><th>Title</th><th>Status</th><th>Recurring</th><th>Schedule</th><th>Next Run</th><th></th></tr></thead><tbody>${taskRows}</tbody></table></div>`;
   }
 
   let agentsHtml: string;
@@ -1377,7 +1412,24 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
     </div>
     <div class="card"><div class="card-header"><h2>Agents (${agents.length})</h2></div>${agentsHtml}</div>
     <div class="card"><div class="card-header"><h2>Executions</h2></div>${executionsHtml}</div>
-    <div class="card"><div class="card-header"><h2>Scheduled Tasks</h2></div>${tasksHtml}</div>
+    <div class="card"><div class="card-header"><h2>Scheduled Tasks (${scheduledTasks.length})</h2></div>${tasksHtml}</div>
+    <script>
+      async function adminDeleteTask(btn) {
+        if (!confirm('Delete this scheduled task?')) return;
+        var taskId = btn.dataset.taskId;
+        btn.disabled = true;
+        btn.textContent = 'Deleting\u2026';
+        try {
+          var res = await fetch('/admin/scheduled-tasks/' + taskId, { method: 'DELETE' });
+          if (!res.ok) { var d = await res.json(); throw new Error(d.error || 'Failed'); }
+          btn.closest('tr').remove();
+        } catch (err) {
+          alert(err.message || 'Failed to delete task');
+          btn.textContent = 'Delete';
+          btn.disabled = false;
+        }
+      }
+    </script>
   `;
 }
 

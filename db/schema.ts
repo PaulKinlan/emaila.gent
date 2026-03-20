@@ -649,6 +649,36 @@ export async function addScheduledTask(opts: {
   isRecurring?: boolean;
   agentId?: number;
 }): Promise<number> {
+  // Check for existing task with same title for this user+agent that is still active.
+  // This prevents duplicate crons when the agent outputs the same schedule.json on every execution.
+  const existing = await sql`
+    SELECT id FROM scheduled_tasks
+    WHERE user_id = ${opts.userId}
+      AND agent_id ${
+    opts.agentId != null ? sql`= ${opts.agentId}` : sql`IS NULL`
+  }
+      AND title = ${opts.title}
+      AND status IN ('pending', 'running')
+    LIMIT 1
+  `;
+  if (existing.length > 0) {
+    // Update the existing task instead of creating a duplicate
+    const existingId = existing[0].id as number;
+    await sql`
+      UPDATE scheduled_tasks
+      SET description = ${opts.description},
+          next_run_at = ${opts.nextRunAt},
+          schedule_description = ${opts.scheduleDescription || null},
+          is_recurring = ${opts.isRecurring ?? false},
+          updated_at = NOW()
+      WHERE id = ${existingId}
+    `;
+    console.log(
+      `⏰ Deduplicated scheduled task "${opts.title}" (updated existing id=${existingId})`,
+    );
+    return existingId;
+  }
+
   const result = await sql`
     INSERT INTO scheduled_tasks (user_id, title, description, next_run_at, schedule_description, is_recurring, agent_id)
     VALUES (${opts.userId}, ${opts.title}, ${opts.description}, ${opts.nextRunAt},
@@ -746,6 +776,15 @@ export async function deleteScheduledTask(
 ): Promise<boolean> {
   const result = await sql`
     DELETE FROM scheduled_tasks WHERE id = ${taskId} AND user_id = ${userId} RETURNING id
+  `;
+  return result.length > 0;
+}
+
+export async function deleteScheduledTaskAdmin(
+  taskId: number,
+): Promise<boolean> {
+  const result = await sql`
+    DELETE FROM scheduled_tasks WHERE id = ${taskId} RETURNING id
   `;
   return result.length > 0;
 }
@@ -910,6 +949,29 @@ export async function completeSandboxExecution(
   `;
 }
 
+/**
+ * Fail all queued/started executions for an agent (orphaned by a stale worker).
+ * Returns the list of execution IDs that were failed.
+ */
+export async function failOrphanedExecutionsForAgent(
+  agentId: number,
+  excludeExecutionId?: number,
+): Promise<number[]> {
+  const excludeId = excludeExecutionId ?? null;
+  const rows = await sql`
+    UPDATE sandbox_executions
+    SET status = 'failure',
+        error_message = 'Worker was stale — execution was orphaned in queue',
+        stop_reason = 'error',
+        completed_at = NOW()
+    WHERE agent_id = ${agentId}
+      AND status IN ('queued', 'started')
+      AND (${excludeId} IS NULL OR id <> ${excludeId})
+    RETURNING id
+  `;
+  return rows.map((r) => r.id as number);
+}
+
 export async function updateExecutionLog(
   executionId: number,
   logOutput: string,
@@ -1029,7 +1091,7 @@ export interface AgentV2 {
   updated_at: string;
 }
 
-function rowToAgent(row: Record<string, unknown>): AgentV2 {
+export function rowToAgent(row: Record<string, unknown>): AgentV2 {
   return {
     id: row.id as number,
     user_id: row.user_id as number,
