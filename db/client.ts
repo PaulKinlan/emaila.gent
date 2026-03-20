@@ -21,7 +21,7 @@ if (!DATABASE_URL) {
     console.log(
       `🔌 Database: connecting to ${dbUrl.hostname}:${dbUrl.port || 5432}/${
         dbUrl.pathname.slice(1)
-      } (pool max=5, connect_timeout=10s)`,
+      } (pool max=8, connect_timeout=10s)`,
     );
   } catch {
     console.log(
@@ -38,7 +38,7 @@ if (!DATABASE_URL) {
  * instances share the same database.
  */
 const sql = postgres(DATABASE_URL || "", {
-  max: 5,
+  max: 8,
   idle_timeout: 20,
   connect_timeout: 10,
   onnotice: () => {},
