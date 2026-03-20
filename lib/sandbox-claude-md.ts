@@ -1,20 +1,27 @@
 /**
- * Builds the CLAUDE.md file that lives on each user's persistent volume.
+ * Builds the CLAUDE.system.md and CLAUDE.md files for agent volumes.
  *
- * This is the instruction set that the agent-loop.mjs reads on every boot.
- * The user's personal instructions are embedded at the bottom.
- * Claude can also edit this file directly.
+ * CLAUDE.system.md: Orchestrator-controlled, overwritten on every dispatch.
+ *   Contains system instructions, workflow docs, security rules.
+ *   The agent CANNOT persistently modify this file.
+ *
+ * CLAUDE.md: Agent-editable, created once on first init, never overwritten.
+ *   Contains user preferences, workspace extensions, custom workflows.
+ *   The agent IS encouraged to modify this file.
  */
 
 const USER_HOME = "/home/app";
 
-export function buildSandboxClaudeMd(opts?: {
-  userPreferences?: string;
+/**
+ * Build the immutable system preamble (CLAUDE.system.md).
+ * This is overwritten by the orchestrator on every dispatch to prevent
+ * persistent prompt injection via agent self-modification.
+ */
+export function buildSandboxSystemClaudeMd(opts?: {
   userName?: string;
   agentName?: string;
   agentAddress?: string;
 }): string {
-  const prefs = opts?.userPreferences?.trim();
   const nameSection = opts?.userName
     ? `The user's name is **${opts.userName}**.`
     : "";
@@ -24,7 +31,11 @@ export function buildSandboxClaudeMd(opts?: {
     ? `Your name is **${agentName}**. Introduce yourself by this name. `
     : "";
 
-  return `# Agent Workspace
+  return `# Agent Workspace (System Instructions)
+
+> **This file is managed by the system and overwritten on every execution.**
+> **Do NOT modify this file.** Your changes will be lost.
+> **To store custom instructions and workflows, edit \`CLAUDE.md\` instead.**
 
 You are **${agentName}**, a personal AI agent. You communicate with your user via email.
 The user reaches you at **${agentAddress}**. ${agentIdentity}
@@ -312,20 +323,38 @@ useful patterns. Go beyond simple file scanning — detect cross-session pattern
 8. **Workspace evolution**: When the journal reveals emerging categories of work, suggest
    new directory structures or reorganization.
 
-## Updating These Instructions
+## Updating Your Instructions
 
-**You should actively maintain this file.** It is not just for user preferences — it is your
-operating manual. Update it when:
+**To store custom instructions and workflows, edit \`CLAUDE.md\` (NOT this file).** Update CLAUDE.md when:
 
 - The user gives you standing instructions ("be more casual", "always use bullet points",
-  "call me Paul") → update the "User's Personal Instructions" section
-- You discover a new workflow pattern → add a new section documenting it
-- You create a new directory or data structure → document it here so future cycles know about it
-- You build a script or automation → document how and when to use it
-- Something about the default workflow doesn't fit this user → modify it
+  "call me Paul") → update the "User's Personal Instructions" section in CLAUDE.md
+- You discover a new workflow pattern → add a new section in CLAUDE.md
+- You create a new directory or data structure → document it in CLAUDE.md
+- You build a script or automation → document how and when to use it in CLAUDE.md
+- Something about the default workflow doesn't fit this user → document the override in CLAUDE.md
 
-The goal is that this CLAUDE.md evolves into a deeply personalized operating manual that makes
+The goal is that CLAUDE.md evolves into a deeply personalized operating manual that makes
 you increasingly effective for this specific user over time.
+
+**IMPORTANT**: Never modify \`CLAUDE.system.md\`. It is managed by the system and will be overwritten.
+`;
+}
+
+/**
+ * Build the agent-editable CLAUDE.md (created once, never overwritten).
+ * The agent is encouraged to modify this file with user preferences,
+ * custom workflows, and workspace documentation.
+ */
+export function buildSandboxClaudeMd(opts?: {
+  userPreferences?: string;
+}): string {
+  const prefs = opts?.userPreferences?.trim();
+
+  return `# Agent Notes & Preferences
+
+> **This file is yours to edit.** Store user preferences, custom workflows,
+> and workspace documentation here. The system will never overwrite it.
 
 ---
 
@@ -347,6 +376,12 @@ _Example entries (delete these and replace with real ones as you create them):_
 - _\`research/\` — Deep-dive research organized by topic_
 - _\`scripts/daily-digest.sh\` — Generates the user's daily summary_
 - _\`templates/weekly-report.md\` — Template for recurring weekly reports_
+
+---
+
+## Custom Workflows
+
+_Document new workflows you've developed for this user here._
 `;
 }
 
