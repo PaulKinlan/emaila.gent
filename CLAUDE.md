@@ -7,6 +7,11 @@ Sandboxes with full Linux tooling.
 
 ## Architecture Overview
 
+> **Deep-dive docs**: See `docs/architecture/` for detailed design documents
+> on individual components. Start with
+> [task-lifecycle.md](docs/architecture/task-lifecycle.md) for the full
+> dispatch → execution → callback → reply flow.
+
 ```
 ┌────────────────────────────────────────────────────────────────┐
 │                   DENO DEPLOY (orchestrator)                    │
@@ -117,6 +122,9 @@ emaila.gent/
   CLAUDE.md                    — This file. System docs and conventions.
   PLAN.md                      — Project vision, roadmap, and feature backlog.
   README.md                    — Project overview
+  docs/
+    architecture/
+      task-lifecycle.md        — Deep-dive: dispatch → execution → callbacks → reply
   main.ts                      — HTTP server: routes, auth, dashboard, cron (Deno Deploy entry)
   email-handler.ts             — Email ingestion → filtering → verification or sandbox execution
   task-runner.ts               — Scheduled task polling → sandbox execution
