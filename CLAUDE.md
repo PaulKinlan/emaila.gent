@@ -21,8 +21,11 @@ Sandboxes with full Linux tooling.
 │       ├─ Route to agent (get/create from recipient address)    │
 │       ├─ dispatchSandboxTask() → enqueue + return immediately  │
 │       │    ├─ Create execution (status=queued)                 │
-│       │    ├─ Write queue item JSON to volume                  │
-│       │    └─ Spawn/reuse queue-worker.mjs in sandbox          │
+│       │    ├─ Fast path: connect + write queue file (if worker │
+│       │    │  healthy) — no init, no script writes             │
+│       │    ├─ Full path: provision volume, init dirs, deploy   │
+│       │    │  scripts, create sandbox, spawn worker            │
+│       │    └─ Cross-isolate: DB advisory lock coordinates      │
 │       └─ (callback handler sends reply when execution done)    │
 │                                                                │
 │  email-handler.ts (callback) → /internal/sandbox-callback      │
@@ -217,13 +220,57 @@ Communication between Deno Deploy and the sandbox is via files:
 - **Schedule requests**: agent writes `.mail/outbox/schedule.json`
 - **File attachments**: agent writes `.mail/outbox/response-{id}.files.json`
 
-### 6. Sandbox Warm-Keep Strategy
+### 6. Sandbox Warm-Keep Strategy & Dispatch Design
 
 Sandboxes are **not killed** after execution — they are disconnected but kept
 alive with a dynamic lifetime (execution timeout + 15 min buffer, minimum 60
 min). Subsequent requests reconnect to the existing sandbox via
 `Sandbox.connect({ id })`, reducing boot latency. The sandbox monitor cleans up
 stale references.
+
+#### The Core Dispatch Invariant
+
+**If a sandbox is already running with a healthy worker, a new task MUST just
+connect to that sandbox and drop a queue file — nothing more.** The worker's
+FIFO polling loop (2s interval) picks it up automatically. Do NOT kill, replace,
+or reinitialize the sandbox. Do NOT re-run directory creation, script writing,
+or volume provisioning. This is the most common dispatch path and must be fast.
+
+`dispatchSandboxTask()` has three paths, ordered by priority:
+
+1. **Fast path** (worker healthy + sandbox_id known): `Sandbox.connect()` →
+   write queue file → return. ~3 operations. No init, no dir creation, no
+   script writing. This is the happy path for concurrent/sequential tasks.
+2. **Cross-isolate fallback** (DB advisory lock held by another isolate):
+   Connect to the known sandbox, enqueue the file, return. The running worker
+   picks it up. Avoids creating a competing sandbox.
+3. **Full init path** (no worker, stale worker, or first boot): Full volume
+   provisioning, directory setup, script deployment, sandbox creation, worker
+   spawn. Only needed when no sandbox exists or the existing one is
+   definitively gone.
+
+#### Concurrency Safety
+
+- **In-memory lock** (`sandboxAcquisitionLocks` Map): Serializes within a
+  single Deno Deploy isolate. Fast path, prevents intra-isolate races.
+- **DB advisory lock** (`pg_try_advisory_lock(100001, agentId)`): Coordinates
+  across Deno Deploy isolates. Non-blocking — if another isolate holds the
+  lock, the current isolate falls back to enqueue-only (path 2 above).
+- **Volume mount exclusivity**: Only one sandbox can mount a volume at a time.
+  Never create a new sandbox while another sandbox has the same volume mounted.
+  Always try `Sandbox.connect()` first with retries for transient failures.
+  Only `Sandbox.create()` if the old sandbox is **definitively gone** (404,
+  terminated, etc.), never on transient WebSocket errors.
+
+#### Why This Matters
+
+The queue-worker inside the sandbox is a long-lived process that polls
+`queue/pending/` every 2 seconds and processes tasks sequentially. Multiple
+tasks for the same agent are handled by the same worker — they just queue up
+as files. There is no need to create a new sandbox or spawn a new worker when
+one is already running. Attempting to do so causes volume mount conflicts
+(`SANDBOX_WEBSOCKET_HANDSHAKE_ERROR: 500`) because the Deno Sandbox SDK
+enforces that a volume can only be mounted by one sandbox at a time.
 
 ## Database
 
@@ -438,11 +485,13 @@ schema_version (
    recipient address (e.g., `research@emaila.gent`) d. Call
    `dispatchSandboxTask()` (non-blocking):
    - Create execution record (status=`queued`)
-   - Get/create agent's volume (provisions if first time)
-   - Per-agent acquisition lock (prevents duplicate sandbox creation)
-   - Write queue item JSON to `queue/pending/{timestamp}-{executionId}.json`
-   - If healthy worker exists (fresh heartbeat) → return immediately
-   - Otherwise → spawn queue-worker.mjs in sandbox
+   - Acquire in-memory + DB advisory lock (cross-isolate safe)
+   - **Fast path**: if worker healthy → `Sandbox.connect()` + write queue file
+     + return (skips all init — see "Sandbox Warm-Keep Strategy" above)
+   - **Full path**: get/create volume → connect or create sandbox → init dirs →
+     write scripts → enqueue → spawn queue-worker.mjs
+   - **Cross-isolate fallback**: if DB lock held → connect to known sandbox →
+     enqueue → return
    - Return immediately with executionId + sandboxId e. **Worker processes task
      asynchronously**:
    - Worker picks up queue item, clears inbox/outbox
@@ -748,6 +797,20 @@ that MUST be checked before submission.
 - **Avoid re-entrant lock calls**: Never call a function that acquires a lock
   from within the same lock's callback. This creates a deadlock (promise that
   never resolves).
+- **Never create a new sandbox when one is already running for an agent**: If
+  the agent has a `sandbox_id` and the existing sandbox might still be alive,
+  always try `Sandbox.connect()` (with retries for transient failures) before
+  falling back to `Sandbox.create()`. Only create a new sandbox if the old one
+  is **definitively gone** (404, "not found", "terminated"). Creating a second
+  sandbox with the same volume causes `SANDBOX_WEBSOCKET_HANDSHAKE_ERROR` (500)
+  because volume mounts are exclusive. This applies to ALL sandbox operations:
+  dispatch, SSH, recovery, and monitoring.
+- **Use the fast path for healthy workers**: When dispatching a task to an agent
+  that already has a running worker (fresh heartbeat), just connect and write a
+  queue file. Do NOT re-run volume provisioning, directory creation, CLAUDE.md
+  checks, or script deployment. The worker's 2s poll loop picks up the file.
+  See `_dispatchSandboxTaskInner()` fast path and "Sandbox Warm-Keep Strategy"
+  in this document.
 
 ### Input Validation & Error Handling
 
@@ -781,6 +844,16 @@ that MUST be checked before submission.
   (already-running) sandbox, environment variables and configuration (e.g.,
   `AGENT_MAX_TURNS`, `AGENT_EXECUTION_TIMEOUT`) set only at creation time will
   be stale. Either re-apply config on reconnect or document the limitation.
+- **Never kill a sandbox just because the worker is stale**: A stale worker
+  heartbeat means the worker process may have died, not that the sandbox is
+  gone. Clear the worker state columns and let `connectOrCreateWorkerSandbox()`
+  reconnect to the existing sandbox and spawn a fresh worker. Killing the
+  sandbox forces an expensive full re-creation and risks volume mount conflicts
+  if another isolate is still connected.
+- **`closeAgentWorkerSandbox()` defaults to disconnect, not kill**: Use
+  `{ kill: true }` only for explicit admin force-stop. Normal worker shutdown
+  (idle timeout) should disconnect (`close()`) to keep the sandbox warm for
+  the next request.
 
 ### SSE & Streaming
 
