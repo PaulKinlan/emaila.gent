@@ -10,7 +10,9 @@ Sandboxes with full Linux tooling.
 > **Deep-dive docs**: See `docs/architecture/` for detailed design documents
 > on individual components. Start with
 > [task-lifecycle.md](docs/architecture/task-lifecycle.md) for the full
-> dispatch → execution → callback → reply flow.
+> dispatch → execution → callback → reply flow, then
+> [agent-loop.md](docs/architecture/agent-loop.md) for what happens inside the
+> sandbox (system prompt, tools, retry logic, workspace adaptation).
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
@@ -125,6 +127,7 @@ emaila.gent/
   docs/
     architecture/
       task-lifecycle.md        — Deep-dive: dispatch → execution → callbacks → reply
+      agent-loop.md            — Deep-dive: system prompt, tools, retry logic, workspace adaptation
   main.ts                      — HTTP server: routes, auth, dashboard, cron (Deno Deploy entry)
   email-handler.ts             — Email ingestion → filtering → verification or sandbox execution
   task-runner.ts               — Scheduled task polling → sandbox execution
