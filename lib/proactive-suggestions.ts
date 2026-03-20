@@ -21,13 +21,13 @@ You are running a scheduled daily review. This is NOT a response to a user email
 
 Before scanning files, read your cross-session data for pattern detection:
 
-1. **Activity log** — Read the last 30 entries from \`.agent-journal/activity-log.jsonl\` (use \`tail -30\`). Look for:
+1. **Activity log** — If \`.agent-journal/activity-log.jsonl\` exists, read the last 30 entries (use \`tail -30\`). If the file doesn't exist yet (new user), skip to Step 2. Look for:
    - **Repeated topics**: Topics appearing 3+ times without a dedicated workspace or completed action
    - **Forgotten pending items**: Items listed as \`pending_items\` 3+ days ago with no follow-up
    - **Momentum**: Topics the user has been actively working on in the last few sessions
    - **Temporal patterns**: Topics that cluster on specific days or times
 
-2. **Previous suggestions** — Read \`.agent-journal/suggestions-log.jsonl\` (use \`tail -5\` for last 5 entries). For each previous suggestion:
+2. **Previous suggestions** — If \`.agent-journal/suggestions-log.jsonl\` exists, read the last 5 entries (use \`tail -5\`). If the file doesn't exist yet, skip to Step 2. For each previous suggestion:
    - Was it acted upon? (check if the relevant file/TODO changed) → Don't re-suggest
    - Ignored 2+ times? → Either escalate with more context or drop it entirely
    - Still relevant? → Re-suggest with updated framing
