@@ -367,6 +367,8 @@ User                Orchestrator           Sandbox VM              Agent
 
 ## Related Documents
 
+- [agent-loop.md](agent-loop.md) — Agent's perspective: system prompt, tools,
+  retry logic, workspace adaptation
 - [CLAUDE.md](../../CLAUDE.md) — System overview, schema, conventions
 - [PLAN.md](../../PLAN.md) — Roadmap and feature backlog
 - `lib/sandbox-orchestrator.ts` — Dispatch implementation
