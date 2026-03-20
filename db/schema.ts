@@ -690,6 +690,17 @@ export async function addScheduledTask(opts: {
   return result[0].id as number;
 }
 
+export async function countActiveScheduledTasksForAgent(
+  agentId: number,
+): Promise<number> {
+  const result = await sql`
+    SELECT COUNT(*)::int as count FROM scheduled_tasks
+    WHERE agent_id = ${agentId}
+      AND status IN ('pending', 'running')
+  `;
+  return result[0].count as number;
+}
+
 export async function getScheduledTasksDue(): Promise<
   (ScheduledTask & {
     user_email: string;

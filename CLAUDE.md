@@ -75,7 +75,8 @@ Sandboxes with full Linux tooling.
 │  └── Mounts: agent's persistent volume at /home/app/           │
 │                                                                │
 │  /home/app/                                                    │
-│  ├── CLAUDE.md        ← agent instructions (Claude edits it!)  │
+│  ├── CLAUDE.system.md ← system instructions (overwritten each dispatch) │
+│  ├── CLAUDE.md        ← agent-editable instructions (Claude edits it!) │
 │  ├── TODO.md          ← persistent task list                   │
 │  ├── memories/        ← knowledge as markdown files            │
 │  ├── ideas/           ← captured ideas                         │
@@ -143,7 +144,10 @@ All user state lives on each agent's persistent sandbox volume as plain files:
 - **Tasks** → `TODO.md` (Claude maintains it directly)
 - **Ideas** → `ideas/*.md` (one per idea)
 - **People** → `people/*.md` (one per person)
-- **Preferences** → embedded in `CLAUDE.md` (Claude edits it!)
+- **System instructions** → `CLAUDE.system.md` (orchestrator overwrites on every
+  dispatch)
+- **Preferences** → `CLAUDE.md` (agent-editable, created once, never
+  overwritten)
 - **Secrets** → `.env.agent` (dotenv format, loaded at agent boot)
 - **Scripts** → `scripts/` (agent-created automation)
 - **SSH keys** → `.ssh/` (standard Unix location)

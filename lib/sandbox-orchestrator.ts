@@ -35,6 +35,7 @@ import {
 import {
   buildAgentPersona,
   buildSandboxClaudeMd,
+  buildSandboxSystemClaudeMd,
 } from "./sandbox-claude-md.ts";
 import { type InboundAttachment } from "./email.ts";
 import {
@@ -366,11 +367,16 @@ async function initializeVolume(
   user: UserV2,
   agent: AgentV2,
 ) {
-  const claudeMd = buildSandboxClaudeMd({
+  // Write immutable system instructions (overwritten on every dispatch)
+  const systemMd = buildSandboxSystemClaudeMd({
     userName: user.name || undefined,
     agentName: agent.agent_name,
     agentAddress: agent.agent_address,
   });
+  await sandbox.fs.writeTextFile(`${USER_HOME}/CLAUDE.system.md`, systemMd);
+
+  // Write agent-editable CLAUDE.md (only on first init, never overwritten)
+  const claudeMd = buildSandboxClaudeMd();
   await sandbox.fs.writeTextFile(`${USER_HOME}/CLAUDE.md`, claudeMd);
 
   const persona = buildAgentPersona({
@@ -410,12 +416,24 @@ async function ensureAgentLoop(
   sandbox: Sandbox,
   agentId: number,
   isNew: boolean,
+  user?: UserV2,
+  agent?: AgentV2,
 ): Promise<void> {
   await sandbox.sh`mkdir -p ${AGENT_DIR}`;
   await sandbox.fs.writeTextFile(
     `${AGENT_DIR}/agent-loop.mjs`,
     AGENT_LOOP_SOURCE,
   );
+
+  // Security: always overwrite CLAUDE.system.md to prevent persistent prompt injection
+  if (user && agent) {
+    const systemMd = buildSandboxSystemClaudeMd({
+      userName: user.name || undefined,
+      agentName: agent.agent_name,
+      agentAddress: agent.agent_address,
+    });
+    await sandbox.fs.writeTextFile(`${USER_HOME}/CLAUDE.system.md`, systemMd);
+  }
 
   if (isNew) {
     // New sandbox, volume already has CLAUDE.md — install deps if missing
@@ -533,7 +551,7 @@ export async function executeSandboxTask(
       if (needsInit) {
         await initializeVolume(sandbox, user, agent);
       } else {
-        await ensureAgentLoop(sandbox, agent.id, isNew);
+        await ensureAgentLoop(sandbox, agent.id, isNew, user, agent);
       }
 
       // Write task to inbox
@@ -1125,13 +1143,38 @@ function hasFreshWorkerLease(agent: AgentV2): boolean {
   return Date.now() - heartbeatAt <= WORKER_HEARTBEAT_STALE_MS;
 }
 
+async function computeQueueItemHmac(
+  itemJson: string,
+): Promise<string> {
+  const secret = Deno.env.get("SANDBOX_CALLBACK_SECRET") || "";
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(itemJson));
+  return [...new Uint8Array(sig)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 async function enqueueTaskFile(
   sandbox: Sandbox,
   item: QueueTaskItem,
 ): Promise<string> {
   const filename = `${Date.now()}-${item.executionId}.json`;
   const queuePath = `${USER_HOME}/queue/pending/${filename}`;
-  await sandbox.fs.writeTextFile(queuePath, JSON.stringify(item, null, 2));
+  const itemJson = JSON.stringify(item, null, 2);
+  const signature = await computeQueueItemHmac(itemJson);
+  const signedPayload = JSON.stringify(
+    { ...item, __signature: signature },
+    null,
+    2,
+  );
+  await sandbox.fs.writeTextFile(queuePath, signedPayload);
   return queuePath;
 }
 
@@ -1353,7 +1396,9 @@ export async function dispatchSandboxTask(
           );
           if (orphanedIds.length > 0) {
             console.log(
-              `[${tid}] Failed ${orphanedIds.length} orphaned executions: [${orphanedIds.join(", ")}]`,
+              `[${tid}] Failed ${orphanedIds.length} orphaned executions: [${
+                orphanedIds.join(", ")
+              }]`,
             );
           }
           // Remove any leftover queue files (pending + processing)
@@ -1376,7 +1421,7 @@ export async function dispatchSandboxTask(
       if (needsInit) {
         await initializeVolume(sandbox, user, agent);
       } else {
-        await ensureAgentLoop(sandbox, agent.id, !reused);
+        await ensureAgentLoop(sandbox, agent.id, !reused, user, agent);
       }
 
       // Also write the queue-worker.mjs script
@@ -1581,42 +1626,52 @@ export async function exposeSandboxSsh(
   user: UserV2,
   agent: AgentV2,
 ): Promise<SshConnectionInfo> {
-  const client = new Client();
-  const volumeSlug = await ensureAgentVolume(client, user, agent);
-  const { sandbox, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
+  // Security: use per-agent lock to prevent race conditions with concurrent SSH/execution requests
+  return withSandboxAcquisitionLock(agent.id, async () => {
+    const client = new Client();
+    const volumeSlug = await ensureAgentVolume(client, user, agent);
+    const freshAgent = await getAgentById(agent.id) ?? agent;
+    const { sandbox, isNew } = await getOrCreateSandbox(
+      user,
+      freshAgent,
+      volumeSlug,
+    );
 
-  try {
-    // Check if workspace needs initialization (always check, not just when isNew)
-    let needsInit = false;
     try {
-      await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
-    } catch {
-      needsInit = true;
+      // Check if workspace needs initialization (always check, not just when isNew)
+      let needsInit = false;
+      try {
+        await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+      } catch {
+        needsInit = true;
+      }
+
+      // Always ensure critical directories exist (idempotent)
+      await ensureDirectories(sandbox);
+
+      if (needsInit) {
+        await initializeVolume(sandbox, user, agent);
+      } else {
+        await ensureAgentLoop(sandbox, agent.id, isNew, user, agent);
+      }
+
+      const { hostname, username } = await sandbox.exposeSsh();
+      console.log(
+        `🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`,
+      );
+
+      return {
+        hostname,
+        username,
+        command: `ssh ${username}@${hostname}`,
+      };
+    } finally {
+      // Disconnect without killing — sandbox stays alive for SSH session
+      try {
+        await sandbox.close();
+      } catch { /* ignore */ }
     }
-
-    // Always ensure critical directories exist (idempotent)
-    await ensureDirectories(sandbox);
-
-    if (needsInit) {
-      await initializeVolume(sandbox, user, agent);
-    } else {
-      await ensureAgentLoop(sandbox, agent.id, isNew);
-    }
-
-    const { hostname, username } = await sandbox.exposeSsh();
-    console.log(`🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`);
-
-    return {
-      hostname,
-      username,
-      command: `ssh ${username}@${hostname}`,
-    };
-  } finally {
-    // Disconnect without killing — sandbox stays alive for SSH session
-    try {
-      await sandbox.close();
-    } catch { /* ignore */ }
-  }
+  });
 }
 
 /**
@@ -1841,6 +1896,28 @@ async function readLatestCycleResult(
   }
 }
 
+// Security: block sensitive file paths from being attached to outgoing emails
+const ATTACHMENT_BLOCKED_PATTERNS = [
+  /\.env/i,
+  /\.ssh\//,
+  /\.agent-results\//,
+  /\.agent-journal\//,
+  /\.mail\/inbox\//,
+  /queue\//,
+  /\.agent-heartbeat/,
+  /agent\/.*\.mjs$/,
+  /node_modules\//,
+  /package\.json$/,
+  /package-lock\.json$/,
+];
+
+function isAttachmentPathAllowed(filePath: string): boolean {
+  if (!filePath.startsWith(USER_HOME + "/")) {
+    return false;
+  }
+  return !ATTACHMENT_BLOCKED_PATTERNS.some((p) => p.test(filePath));
+}
+
 async function readFileAttachments(
   sandbox: Sandbox,
   filePaths: string[],
@@ -1849,6 +1926,10 @@ async function readFileAttachments(
   const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 
   for (const filePath of filePaths) {
+    if (!isAttachmentPathAllowed(filePath)) {
+      console.log(`⛔ Blocked sensitive file attachment: ${filePath}`);
+      continue;
+    }
     try {
       const statOutput = await sandbox.sh`stat -c '%s' ${filePath} 2>/dev/null`
         .text();

@@ -20,6 +20,7 @@ import {
   claimEmailProcessing,
   clearAgentWorkerState,
   completeSandboxExecution,
+  countActiveScheduledTasksForAgent,
   countPendingEmails,
   deletePendingEmails,
   extractEmail,
@@ -724,11 +725,22 @@ export async function processPendingEmailsForUser(user: UserV2) {
   );
 }
 
+const MAX_SCHEDULED_TASKS_PER_AGENT = 20;
+
 async function processScheduleRequest(
   userId: number,
   agentId: number,
   schedule: ScheduleRequest,
 ) {
+  // Security: cap total scheduled tasks per agent to prevent resource exhaustion
+  const existingCount = await countActiveScheduledTasksForAgent(agentId);
+  if (existingCount >= MAX_SCHEDULED_TASKS_PER_AGENT) {
+    console.warn(
+      `⚠️ Agent ${agentId} has ${existingCount} scheduled tasks (limit ${MAX_SCHEDULED_TASKS_PER_AGENT}), rejecting new one: "${schedule.title}"`,
+    );
+    return;
+  }
+
   const parsed = await parseSchedule(schedule.schedule);
   await addScheduledTask({
     userId,
@@ -909,6 +921,66 @@ export async function handleSandboxCallback(
     return;
   }
 
+  // --- Security: validate and clamp callback payload values ---
+  const MAX_TURNS = 500;
+  const MAX_COST_USD = 50;
+  const MAX_ELAPSED_MS = 3_600_000; // 1 hour
+  const MAX_SCHEDULE_REQUESTS_PER_EXECUTION = 5;
+  const MAX_SCHEDULE_MANAGES_PER_EXECUTION = 5;
+  const MAX_FILE_ATTACHMENTS_PER_EXECUTION = 10;
+
+  if (payload.turns != null) {
+    payload.turns = Math.max(0, Math.min(Math.floor(payload.turns), MAX_TURNS));
+  }
+  if (payload.costUsd != null) {
+    if (typeof payload.costUsd !== "number" || !isFinite(payload.costUsd)) {
+      payload.costUsd = 0;
+    } else {
+      payload.costUsd = Math.max(0, Math.min(payload.costUsd, MAX_COST_USD));
+    }
+  }
+  if (payload.elapsedMs != null) {
+    payload.elapsedMs = Math.max(
+      0,
+      Math.min(Math.floor(payload.elapsedMs), MAX_ELAPSED_MS),
+    );
+  }
+  if (payload.scheduleRequests) {
+    payload.scheduleRequests = payload.scheduleRequests.slice(
+      0,
+      MAX_SCHEDULE_REQUESTS_PER_EXECUTION,
+    );
+    payload.scheduleRequests = payload.scheduleRequests.filter((sr) => {
+      if (typeof sr.title !== "string" || sr.title.length > 200) return false;
+      if (
+        sr.description != null && typeof sr.description !== "string" ||
+        (sr.description && sr.description.length > 5000)
+      ) return false;
+      if (typeof sr.schedule !== "string" || sr.schedule.length > 500) {
+        return false;
+      }
+      return true;
+    });
+  }
+  if (payload.scheduleManages) {
+    payload.scheduleManages = payload.scheduleManages.slice(
+      0,
+      MAX_SCHEDULE_MANAGES_PER_EXECUTION,
+    );
+  }
+  if (payload.fileAttachments) {
+    payload.fileAttachments = payload.fileAttachments.slice(
+      0,
+      MAX_FILE_ATTACHMENTS_PER_EXECUTION,
+    );
+  }
+  if (payload.outboxResponses) {
+    for (const resp of payload.outboxResponses) {
+      // Security: never trust agent-provided senderEmail
+      delete resp.senderEmail;
+    }
+  }
+
   const stopReason = payload.stopReason ??
     (payload.event === "execution_completed" ? "completed" : "error");
   const finalStatus: "success" | "failure" | "timeout" =
@@ -1061,7 +1133,8 @@ export async function handleSandboxCallback(
   );
 
   for (const outboxResp of outboxResponses) {
-    const recipientEmail = outboxResp.senderEmail || userEmail;
+    // Security: always send to execution owner, never trust agent-provided senderEmail
+    const recipientEmail = userEmail;
     const replySubject = outboxResp.subject
       ? `Re: ${outboxResp.subject}`
       : `Re: ${currentSubject}`;

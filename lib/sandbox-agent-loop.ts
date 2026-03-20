@@ -246,6 +246,21 @@ async function ensureDirs() {
  * Standard dotenv format: KEY=VALUE, one per line, # comments, blank lines ignored.
  * Does NOT override existing env vars (system vars take precedence).
  */
+// Security: block dangerous env var names that could enable code injection
+const BLOCKED_ENV_VARS = new Set([
+  "BASH_ENV", "ENV", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS",
+  "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+  "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NODE_PATH",
+  "PYTHONSTARTUP", "PYTHONPATH",
+  "HOME", "PATH", "SHELL", "USER", "LOGNAME",
+  "ANTHROPIC_API_KEY",
+  "EMAILAGENT_CALLBACK_URL", "EMAILAGENT_CALLBACK_SECRET",
+  "EMAILAGENT_SANDBOX_ID", "EMAILAGENT_AGENT_ID",
+  "EMAILAGENT_WORKER_IDLE_TIMEOUT_MS",
+  "AGENT_MODEL", "AGENT_MAX_TURNS", "AGENT_EXECUTION_TIMEOUT_S",
+]);
+const BLOCKED_ENV_PREFIXES = ["BASH_FUNC_", "LD_"];
+
 async function loadUserEnv() {
   try {
     await access(ENV_FILE);
@@ -261,6 +276,11 @@ async function loadUserEnv() {
       // Strip surrounding quotes if present
       if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
         value = value.slice(1, -1);
+      }
+      // Security: block dangerous variable names
+      if (BLOCKED_ENV_VARS.has(key) || BLOCKED_ENV_PREFIXES.some((p) => key.startsWith(p))) {
+        console.log("[" + ts() + "] ⛔ Blocked dangerous env var from .env.agent: " + key);
+        continue;
       }
       if (!process.env[key]) {
         process.env[key] = value;
@@ -285,7 +305,7 @@ async function snapshotWorkspace() {
     const entries = await readdir(HOME, { withFileTypes: true });
     const structure = [];
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name.startsWith(".") && !entry.name.startsWith(".env")) continue;
+      if (entry.name.startsWith(".")) continue;
       if (entry.isDirectory()) {
         try {
           const children = await readdir(join(HOME, entry.name));
@@ -306,12 +326,20 @@ async function snapshotWorkspace() {
 }
 
 async function readSystemPrompt() {
-  const claudeMdPath = join(HOME, "CLAUDE.md");
+  let systemPart = "";
+  let agentPart = "";
+  // Read immutable system instructions (managed by orchestrator)
   try {
-    return await readFile(claudeMdPath, "utf-8");
-  } catch {
-    return "You are a helpful personal AI agent. Check .mail/inbox/ for tasks.";
-  }
+    systemPart = await readFile(join(HOME, "CLAUDE.system.md"), "utf-8");
+  } catch { /* no system file yet */ }
+  // Read agent-editable instructions
+  try {
+    agentPart = await readFile(join(HOME, "CLAUDE.md"), "utf-8");
+  } catch { /* no agent file yet */ }
+  // Fall back to legacy single-file if no system file exists
+  if (!systemPart && agentPart) return agentPart;
+  if (!systemPart && !agentPart) return "You are a helpful personal AI agent. Check .mail/inbox/ for tasks.";
+  return systemPart + "\\n\\n" + agentPart;
 }
 
 async function getInboxTasks() {
@@ -825,13 +853,35 @@ async function listPendingQueueFiles() {
   }
 }
 
+async function verifyQueueItemHmac(itemJson, expectedSig) {
+  try {
+    const crypto = await import("node:crypto");
+    const hmac = crypto.createHmac("sha256", CALLBACK_SECRET);
+    hmac.update(itemJson);
+    return hmac.digest("hex") === expectedSig;
+  } catch {
+    return false;
+  }
+}
+
 async function takeNextQueueItem() {
   const files = await listPendingQueueFiles();
   if (files.length === 0) return null;
   const name = files[0];
   const from = join(QUEUE_PENDING_DIR, name);
   const raw = await readFile(from, "utf-8");
-  const item = JSON.parse(raw);
+  const parsed = JSON.parse(raw);
+  const { __signature, ...item } = parsed;
+  // Security: verify HMAC signature to detect tampered queue items
+  if (__signature) {
+    const itemJson = JSON.stringify(item, null, 2);
+    const valid = await verifyQueueItemHmac(itemJson, __signature);
+    if (!valid) {
+      console.error("[" + ts() + "] ⛔ Queue item HMAC mismatch, rejecting: " + name);
+      await unlink(from);
+      return null;
+    }
+  }
   const to = join(QUEUE_PROCESSING_DIR, String(item.executionId) + ".json");
   await rename(from, to);
   return { item, path: to };
@@ -917,16 +967,43 @@ async function readScheduleManages() {
   } catch { return []; }
 }
 
+// Security: block sensitive file paths from being attached to outgoing emails
+const ATTACHMENT_BLOCKED_PATTERNS = [
+  /\\.env/i,
+  /\\.ssh\\//,
+  /\\.agent-results\\//,
+  /\\.agent-journal\\//,
+  /\\.mail\\/inbox\\//,
+  /queue\\//,
+  /\\.agent-heartbeat/,
+  /agent\\/.*\\.mjs$/,
+  /node_modules\\//,
+  /package\\.json$/,
+  /package-lock\\.json$/,
+];
+
+function isAttachmentPathAllowed(filePath) {
+  if (!filePath.startsWith(HOME + "/")) {
+    return false;
+  }
+  return !ATTACHMENT_BLOCKED_PATTERNS.some((p) => p.test(filePath));
+}
+
 async function readFileAttachments(item) {
   try {
     const raw = await readFile(join(OUTBOX_DIR, "response-" + item.executionId + ".files.json"), "utf-8");
     const filePaths = JSON.parse(raw);
     const attachments = [];
     for (const fp of filePaths) {
+      const resolvedPath = typeof fp === "string" ? fp : fp.path;
+      if (!isAttachmentPathAllowed(resolvedPath)) {
+        console.log("[" + ts() + "] ⛔ Blocked sensitive file attachment: " + resolvedPath);
+        continue;
+      }
       try {
-        const content = await readFile(typeof fp === "string" ? fp : fp.path, "utf-8");
+        const content = await readFile(resolvedPath, "utf-8");
         const filename = typeof fp === "string" ? fp.split("/").pop() : (fp.filename || fp.path.split("/").pop());
-        attachments.push({ filename, content, path: typeof fp === "string" ? fp : fp.path });
+        attachments.push({ filename, content, path: resolvedPath });
       } catch { /* skip unreadable files */ }
     }
     return attachments;
