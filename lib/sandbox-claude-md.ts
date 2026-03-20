@@ -291,8 +291,9 @@ useful patterns. Go beyond simple file scanning — detect cross-session pattern
    that have passed. Suggest prioritization, deferral, or removal.
 
 2. **Repeated themes without action**: Scan \`activity-log.jsonl\` for topics that appear 3+ times
-   without a corresponding completed action or dedicated workspace. Example: "You've mentioned
-   'project-x' in 4 recent sessions — should I create a \`projects/project-x/\` workspace?"
+   in **email-triggered entries only** (ignore entries where \`trigger\` is \`"scheduled_task"\` to
+   avoid counting your own reviews). Example: "You've mentioned 'project-x' in 4 recent sessions
+   — should I create a \`projects/project-x/\` workspace?"
 
 3. **Ignored suggestions**: Read \`suggestions-log.jsonl\` for items suggested 2+ times without
    user action. Escalate, reframe, or drop them (don't keep nagging about the same thing).
