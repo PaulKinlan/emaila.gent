@@ -72,7 +72,11 @@ At sandbox creation (`connectOrCreateSandbox` and `connectOrCreateWorkerSandbox`
 4. Merge user secrets into the existing `secrets` object
 5. Pass both to `Sandbox.create()`
 
-For the **fast path** (worker already running): User env vars were set at sandbox creation time and persist. New/changed vars won't take effect until the sandbox restarts. Document this limitation. Could add a "restart sandbox" button later.
+For the **fast path** (worker already running): User env vars were set at sandbox creation time and persist in the sandbox process environment. New/changed dashboard vars won't take effect until the sandbox is recreated. To handle this:
+
+- When the dashboard UI saves an env var change, mark the agent's sandbox as needing a config refresh (e.g., set a `env_vars_stale` flag or bump an `env_version` counter on the agent record)
+- On the fast path, check if the agent's env vars have changed since the sandbox was created. If so, gracefully stop the current worker (idle disconnect), clear `sandbox_id`, and let the next dispatch take the full init path — which will create a fresh sandbox with the updated env/secrets
+- The dashboard UI should show a notice: "Changes will take effect on the next execution" (or offer a "Restart sandbox now" button)
 
 For the **queue-worker spawn**: env vars passed to `sandbox.spawn()` should also include user plain env vars (so the worker process and child agent-loop have them).
 
@@ -110,6 +114,7 @@ For `type: 'secret'` vars, the dashboard value is injected via the SDK secrets A
 
 - Modify `loadUserEnv()` to accept a set of dashboard-managed var names (passed via a well-known file or env var at sandbox creation, e.g. `MANAGED_ENV_VARS=OPENAI_API_KEY,STRIPE_KEY`)
 - `loadUserEnv()` skips any key that is in the managed set, even if it's not in `process.env`
+- **Apply the same `validateEnvVarName()` checks to `.env.agent` entries**: `loadUserEnv()` must run the format allowlist (`/^[A-Z_][A-Z0-9_]*$/`) and dangerous-name blocklist on every key parsed from the file, skipping (with a warning log) any entry that fails validation. This closes the gap where `.env.agent` could bypass the sanitization applied to dashboard-managed vars
 - The agent's CLAUDE.md instructions should tell the agent to remove lines from `.env.agent` when the user adds them via the dashboard
 
 ## 9. Migration Strategy
