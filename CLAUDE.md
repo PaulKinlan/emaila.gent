@@ -7,10 +7,10 @@ Sandboxes with full Linux tooling.
 
 ## Architecture Overview
 
-> **Deep-dive docs**: See `docs/architecture/` for detailed design documents
-> on individual components. Start with
-> [task-lifecycle.md](docs/architecture/task-lifecycle.md) for the full
-> dispatch → execution → callback → reply flow, then
+> **Deep-dive docs**: See `docs/architecture/` for detailed design documents on
+> individual components. Start with
+> [task-lifecycle.md](docs/architecture/task-lifecycle.md) for the full dispatch
+> → execution → callback → reply flow, then
 > [agent-loop.md](docs/architecture/agent-loop.md) for what happens inside the
 > sandbox (system prompt, tools, retry logic, workspace adaptation).
 
@@ -250,38 +250,38 @@ or volume provisioning. This is the most common dispatch path and must be fast.
 `dispatchSandboxTask()` has three paths, ordered by priority:
 
 1. **Fast path** (worker healthy + sandbox_id known): `Sandbox.connect()` →
-   write queue file → return. ~3 operations. No init, no dir creation, no
-   script writing. This is the happy path for concurrent/sequential tasks.
+   write queue file → return. ~3 operations. No init, no dir creation, no script
+   writing. This is the happy path for concurrent/sequential tasks.
 2. **Cross-isolate fallback** (DB advisory lock held by another isolate):
    Connect to the known sandbox, enqueue the file, return. The running worker
    picks it up. Avoids creating a competing sandbox.
 3. **Full init path** (no worker, stale worker, or first boot): Full volume
    provisioning, directory setup, script deployment, sandbox creation, worker
-   spawn. Only needed when no sandbox exists or the existing one is
-   definitively gone.
+   spawn. Only needed when no sandbox exists or the existing one is definitively
+   gone.
 
 #### Concurrency Safety
 
-- **In-memory lock** (`sandboxAcquisitionLocks` Map): Serializes within a
-  single Deno Deploy isolate. Fast path, prevents intra-isolate races.
+- **In-memory lock** (`sandboxAcquisitionLocks` Map): Serializes within a single
+  Deno Deploy isolate. Fast path, prevents intra-isolate races.
 - **DB advisory lock** (`pg_try_advisory_lock(100001, agentId)`): Coordinates
-  across Deno Deploy isolates. Non-blocking — if another isolate holds the
-  lock, the current isolate falls back to enqueue-only (path 2 above).
+  across Deno Deploy isolates. Non-blocking — if another isolate holds the lock,
+  the current isolate falls back to enqueue-only (path 2 above).
 - **Volume mount exclusivity**: Only one sandbox can mount a volume at a time.
   Never create a new sandbox while another sandbox has the same volume mounted.
-  Always try `Sandbox.connect()` first with retries for transient failures.
-  Only `Sandbox.create()` if the old sandbox is **definitively gone** (404,
+  Always try `Sandbox.connect()` first with retries for transient failures. Only
+  `Sandbox.create()` if the old sandbox is **definitively gone** (404,
   terminated, etc.), never on transient WebSocket errors.
 
 #### Why This Matters
 
 The queue-worker inside the sandbox is a long-lived process that polls
 `queue/pending/` every 2 seconds and processes tasks sequentially. Multiple
-tasks for the same agent are handled by the same worker — they just queue up
-as files. There is no need to create a new sandbox or spawn a new worker when
-one is already running. Attempting to do so causes volume mount conflicts
-(`SANDBOX_WEBSOCKET_HANDSHAKE_ERROR: 500`) because the Deno Sandbox SDK
-enforces that a volume can only be mounted by one sandbox at a time.
+tasks for the same agent are handled by the same worker — they just queue up as
+files. There is no need to create a new sandbox or spawn a new worker when one
+is already running. Attempting to do so causes volume mount conflicts
+(`SANDBOX_WEBSOCKET_HANDSHAKE_ERROR: 500`) because the Deno Sandbox SDK enforces
+that a volume can only be mounted by one sandbox at a time.
 
 ## Database
 
@@ -290,7 +290,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v8).
+Schema migrations are tracked in the `schema_version` table (current: v9).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -433,7 +433,7 @@ scheduled_tasks (
 sandbox_executions (
   id SERIAL PRIMARY KEY,
   user_id INTEGER REFERENCES users(id),
-  trigger_type TEXT NOT NULL,     -- 'email' | 'scheduled_task' | 'admin'
+  trigger_type TEXT NOT NULL,     -- 'email' | 'scheduled_task' | 'admin' | 'voice'
   trigger_id TEXT,
   status TEXT DEFAULT 'started',  -- 'queued' | 'started' | 'running' | 'success' | 'failure' | 'timeout'
   turns INTEGER,
@@ -464,6 +464,20 @@ email_dedup (
 -- Fingerprint: prefers emailId (Resend-stable), falls back to hash of from/subject/body.
 ```
 
+#### voice_intake_log
+
+```sql
+voice_intake_log (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  cost_usd REAL DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- Rate-limiting and cost tracking for voice intake Haiku calls. Cleaned up after 2 hours.
+-- Costs are included in checkDailySpendLimit() alongside sandbox_executions.
+-- Indexed on (user_id, created_at) for fast per-user hourly counts.
+```
+
 #### schema_version
 
 ```sql
@@ -471,7 +485,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 8. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 9. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)
@@ -498,7 +512,7 @@ schema_version (
    - Create execution record (status=`queued`)
    - Acquire in-memory + DB advisory lock (cross-isolate safe)
    - **Fast path**: if worker healthy → `Sandbox.connect()` + write queue file
-     + return (skips all init — see "Sandbox Warm-Keep Strategy" above)
+     - return (skips all init — see "Sandbox Warm-Keep Strategy" above)
    - **Full path**: get/create volume → connect or create sandbox → init dirs →
      write scripts → enqueue → spawn queue-worker.mjs
    - **Cross-isolate fallback**: if DB lock held → connect to known sandbox →
@@ -628,6 +642,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
+- `GET /voice` — Voice task interface (browser Speech API)
+- `POST /api/voice/task` — Submit voice task (conversational intake + dispatch)
 
 ### Admin
 
@@ -804,10 +820,11 @@ that MUST be checked before submission.
   Two concurrent requests can both see "not found" and race to insert, causing
   UNIQUE constraint violations or exceeding limits. Use `INSERT ... ON CONFLICT`
   or wrap in a transaction with appropriate locking.
-- **Guard async intervals against overlap**: When using `setInterval(async
-  () => ...)`, add an in-flight flag so the next tick is skipped if the previous
-  callback hasn't finished. Long-running async work can overlap and cause
-  duplicate processing or corruption.
+- **Guard async intervals against overlap**: When using
+  `setInterval(async
+  () => ...)`, add an in-flight flag so the next tick is
+  skipped if the previous callback hasn't finished. Long-running async work can
+  overlap and cause duplicate processing or corruption.
 - **Use unique temp file paths**: Never use a fixed file path (e.g.,
   `/tmp/archive.tar.gz`) for concurrent operations. Use unique names (e.g.,
   include agent ID, timestamp, or random suffix) to prevent overwrites.
@@ -828,9 +845,9 @@ that MUST be checked before submission.
 - **Use the fast path for healthy workers**: When dispatching a task to an agent
   that already has a running worker (fresh heartbeat), just connect and write a
   queue file. Do NOT re-run volume provisioning, directory creation, CLAUDE.md
-  checks, or script deployment. The worker's 2s poll loop picks up the file.
-  See `_dispatchSandboxTaskInner()` fast path and "Sandbox Warm-Keep Strategy"
-  in this document.
+  checks, or script deployment. The worker's 2s poll loop picks up the file. See
+  `_dispatchSandboxTaskInner()` fast path and "Sandbox Warm-Keep Strategy" in
+  this document.
 
 ### Input Validation & Error Handling
 
@@ -876,8 +893,8 @@ that MUST be checked before submission.
   if another isolate is still connected.
 - **`closeAgentWorkerSandbox()` defaults to disconnect, not kill**: Use
   `{ kill: true }` only for explicit admin force-stop. Normal worker shutdown
-  (idle timeout) should disconnect (`close()`) to keep the sandbox warm for
-  the next request.
+  (idle timeout) should disconnect (`close()`) to keep the sandbox warm for the
+  next request.
 
 ### SSE & Streaming
 

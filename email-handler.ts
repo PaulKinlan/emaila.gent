@@ -16,7 +16,7 @@ import {
   appendExecutionLog,
   cancelScheduledTaskByTitle,
   checkDailySpendLimit,
-  checkEmailRateLimit,
+  checkUserRateLimit,
   claimEmailProcessing,
   clearAgentWorkerState,
   completeSandboxExecution,
@@ -671,7 +671,7 @@ async function processVerifiedEmail(
   const subject = email.subject || "Your message";
 
   // Rate limit: per-user limit (default 50/hour)
-  const rateLimit = await checkEmailRateLimit(
+  const rateLimit = await checkUserRateLimit(
     user.id,
     user.rate_limit_per_hour,
   );
