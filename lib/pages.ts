@@ -1999,27 +1999,45 @@ export function voicePage(
 
       newTaskBtn.addEventListener('click', resetConversation);
 
+      // Start recognition with optional visualizer. Guards against missing
+      // mediaDevices API and cleans up the stream if recognition.start() fails.
+      function startRecognitionWithVisualizer(onFail) {
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
+            audioStream = stream;
+            startVisualizer(stream);
+            try {
+              recognition.start();
+            } catch (e) {
+              // recognition.start() failed (e.g. already started) — clean up stream
+              stopAudioStream();
+              if (onFail) onFail();
+            }
+          }).catch(function() {
+            // getUserMedia denied or failed — try recognition without visualizer
+            try {
+              recognition.start();
+            } catch (e) {
+              if (onFail) onFail();
+            }
+          });
+        } else {
+          // mediaDevices not available — start recognition without visualizer
+          try {
+            recognition.start();
+          } catch (e) {
+            if (onFail) onFail();
+          }
+        }
+      }
+
       micBtn.addEventListener('click', function() {
         if (isProcessing) return;
         if (isListening) {
           recognition.stop();
           return;
         }
-        // Get mic stream for visualizer, then start recognition
-        navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
-          audioStream = stream;
-          startVisualizer(stream);
-          try {
-            recognition.start();
-          } catch (e) {
-            // Already started
-          }
-        }).catch(function() {
-          // Fallback: try recognition without visualizer
-          try {
-            recognition.start();
-          } catch (e) {}
-        });
+        startRecognitionWithVisualizer();
       });
 
       recognition.onstart = function() {
@@ -2139,20 +2157,8 @@ export function voicePage(
             speak(data.response, function() {});
           } else if (data.needsClarification) {
             speak(data.response, function() {
-              navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
-                audioStream = stream;
-                startVisualizer(stream);
-                try {
-                  recognition.start();
-                  setStatus('Listening for your response...');
-                } catch(e) {
-                  stopAudioStream();
-                  setStatus('Tap the mic to respond.');
-                }
-              }).catch(function() {
-                try { recognition.start(); setStatus('Listening for your response...'); } catch(e) {
-                  setStatus('Tap the mic to respond.');
-                }
+              startRecognitionWithVisualizer(function() {
+                setStatus('Tap the mic to respond.');
               });
             });
           } else {
