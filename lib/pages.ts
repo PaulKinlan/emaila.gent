@@ -1787,6 +1787,10 @@ export function voicePage(
       .voice-status.voice-error {
         color: var(--red); font-weight: 500; font-size: 0.95em;
       }
+      .sr-only {
+        position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+        overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+      }
       .voice-new-btn {
         font-size: 0.85em; color: var(--primary); background: none;
         border: 1px solid var(--border); border-radius: 6px;
@@ -1812,7 +1816,8 @@ export function voicePage(
       </div>
 
       <div class="voice-agent-select">
-        <select id="voice-mic">
+        <label for="voice-mic" class="sr-only">Microphone</label>
+        <select id="voice-mic" aria-label="Select microphone">
           <option value="">Default microphone</option>
         </select>
       </div>
@@ -1905,7 +1910,14 @@ export function voicePage(
           audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         }
         if (audioCtx.state === 'suspended') {
-          audioCtx.resume();
+          try {
+            var resumeResult = audioCtx.resume();
+            if (resumeResult && typeof resumeResult.catch === 'function') {
+              resumeResult.catch(function() {});
+            }
+          } catch (e) {
+            // Ignore synchronous errors from resume
+          }
         }
         var source = audioCtx.createMediaStreamSource(stream);
         analyser = audioCtx.createAnalyser();
@@ -2012,19 +2024,19 @@ export function voicePage(
       newTaskBtn.addEventListener('click', resetConversation);
 
       // Microphone enumeration for device selection
-      var micSelect = document.getElementById('voice-mic');
+      var micSelectEl = document.getElementById('voice-mic');
       function refreshMicList() {
         if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
         navigator.mediaDevices.enumerateDevices().then(function(devices) {
-          var currentVal = micSelect.value;
+          var currentVal = micSelectEl.value;
           var mics = devices.filter(function(d) { return d.kind === 'audioinput'; });
-          micSelect.innerHTML = '<option value="">Default microphone</option>';
+          micSelectEl.innerHTML = '<option value="">Default microphone</option>';
           mics.forEach(function(mic, i) {
             var opt = document.createElement('option');
             opt.value = mic.deviceId;
             opt.textContent = mic.label || ('Microphone ' + (i + 1));
             if (mic.deviceId === currentVal) opt.selected = true;
-            micSelect.appendChild(opt);
+            micSelectEl.appendChild(opt);
           });
         }).catch(function(e) {
           console.log('[Voice] enumerateDevices failed:', e);
@@ -2035,14 +2047,44 @@ export function voicePage(
       }
       refreshMicList();
 
-      // Start recognition first, then attach visualizer via getUserMedia.
-      // Recognition gets priority mic access to avoid contention on mobile.
+      // When a non-default mic is selected, call getUserMedia first so the
+      // browser activates that device before recognition.start() — this
+      // influences which mic SpeechRecognition uses on most browsers.
+      // For the default mic, start recognition first to avoid contention
+      // on mobile (the original bug fix).
       function startRecognitionWithVisualizer(onFail) {
-        try {
-          recognition.start();
-        } catch (e) {
-          console.log('[Voice] recognition.start() threw:', e);
-          if (onFail) onFail();
+        var selectedMic = micSelectEl ? micSelectEl.value : '';
+        if (selectedMic && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          // Non-default mic: getUserMedia first to activate the chosen device
+          navigator.mediaDevices.getUserMedia({
+            audio: { deviceId: { exact: selectedMic } }
+          }).then(function(stream) {
+            audioStream = stream;
+            try {
+              recognition.start();
+            } catch (e) {
+              console.log('[Voice] recognition.start() threw:', e);
+              stopAudioStream();
+              if (onFail) onFail();
+            }
+          }).catch(function(e) {
+            console.log('[Voice] getUserMedia for selected mic failed:', e);
+            // Fall back to default mic path
+            try {
+              recognition.start();
+            } catch (e2) {
+              console.log('[Voice] recognition.start() threw:', e2);
+              if (onFail) onFail();
+            }
+          });
+        } else {
+          // Default mic: start recognition first to avoid contention on mobile
+          try {
+            recognition.start();
+          } catch (e) {
+            console.log('[Voice] recognition.start() threw:', e);
+            if (onFail) onFail();
+          }
         }
       }
 
@@ -2062,14 +2104,13 @@ export function voicePage(
         statusEl.classList.remove('voice-error');
         setStatus('Listening...');
         console.log('[Voice] onstart');
-        // Start visualizer AFTER recognition has the mic to avoid contention
-        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          var micSelect = document.getElementById('voice-mic');
-          var selectedMic = micSelect ? micSelect.value : '';
-          var constraints = selectedMic
-            ? { audio: { deviceId: { exact: selectedMic } } }
-            : { audio: true };
-          navigator.mediaDevices.getUserMedia(constraints).then(function(stream) {
+        if (audioStream) {
+          // Stream already acquired (non-default mic path) — start visualizer directly
+          startVisualizer(audioStream);
+          refreshMicList();
+        } else if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          // Default mic path — get stream now for visualizer only
+          navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
             if (!isListening) {
               stream.getTracks().forEach(function(t) { t.stop(); });
               return;
