@@ -1782,6 +1782,11 @@ export function voicePage(
         padding: 4px 12px; cursor: pointer;
       }
       .voice-new-btn:hover { background: #f3f4f6; }
+      .voice-msg-interim {
+        background: var(--primary); color: #fff;
+        margin-left: auto; border-bottom-right-radius: 4px;
+        opacity: 0.6; font-style: italic;
+      }
       .voice-unsupported {
         text-align: center; padding: 40px; color: var(--muted);
       }
@@ -1834,6 +1839,8 @@ export function voicePage(
       var conversationHistory = [];
       var isListening = false;
       var isProcessing = false;
+      var interimBubble = null;
+      var micPermissionGranted = false;
 
       agentSelect.addEventListener('change', function() {
         conversationHistory = [];
@@ -1843,7 +1850,7 @@ export function voicePage(
 
       var recognition = new SpeechRecognition();
       recognition.continuous = false;
-      recognition.interimResults = false;
+      recognition.interimResults = true;
       recognition.lang = 'en-US';
 
       function addMessage(role, text) {
@@ -1882,6 +1889,7 @@ export function voicePage(
 
       recognition.onstart = function() {
         isListening = true;
+        micPermissionGranted = true;
         micBtn.classList.add('listening');
         setStatus('Listening...');
       };
@@ -1889,6 +1897,10 @@ export function voicePage(
       recognition.onend = function() {
         isListening = false;
         micBtn.classList.remove('listening');
+        if (interimBubble) {
+          interimBubble.remove();
+          interimBubble = null;
+        }
         if (!isProcessing) {
           setStatus('Click the mic to speak');
         }
@@ -1900,19 +1912,52 @@ export function voicePage(
         if (event.error === 'no-speech') {
           setStatus('No speech detected. Try again.');
         } else if (event.error === 'not-allowed') {
-          setStatus('Microphone access denied. Please allow mic access.');
+          if (micPermissionGranted) {
+            setStatus('Tap the mic to continue.');
+          } else {
+            setStatus('Microphone access denied. Please allow mic access.');
+          }
+        } else if (event.error === 'aborted') {
+          if (!isProcessing) {
+            setStatus('Click the mic to speak');
+          }
         } else {
           setStatus('Error: ' + event.error);
         }
       };
 
       recognition.onresult = function(event) {
-        var text = event.results[0][0].transcript;
-        if (!text.trim()) return;
+        var finalText = '';
+        var interimText = '';
 
-        addMessage('user', text);
-        conversationHistory.push({ role: 'user', content: text });
-        sendToServer(text);
+        for (var i = 0; i < event.results.length; i++) {
+          var result = event.results[i];
+          if (result.isFinal) {
+            finalText += result[0].transcript;
+          } else {
+            interimText += result[0].transcript;
+          }
+        }
+
+        if (interimText) {
+          if (!interimBubble) {
+            interimBubble = document.createElement('div');
+            interimBubble.className = 'voice-msg voice-msg-interim';
+            transcript.appendChild(interimBubble);
+          }
+          interimBubble.textContent = interimText;
+          transcript.scrollTop = transcript.scrollHeight;
+        }
+
+        if (finalText.trim()) {
+          if (interimBubble) {
+            interimBubble.remove();
+            interimBubble = null;
+          }
+          addMessage('user', finalText);
+          conversationHistory.push({ role: 'user', content: finalText });
+          sendToServer(finalText);
+        }
       };
 
       function sendToServer(text) {
@@ -1951,9 +1996,13 @@ export function voicePage(
             setStatus('Task sent! Click the mic for another.');
             speak(data.response, function() {});
           } else if (data.needsClarification) {
-            setStatus('Listening for your response...');
             speak(data.response, function() {
-              try { recognition.start(); } catch(e) {}
+              try {
+                recognition.start();
+                setStatus('Listening for your response...');
+              } catch(e) {
+                setStatus('Tap the mic to respond.');
+              }
             });
           } else {
             setStatus('Click the mic to continue');
