@@ -210,11 +210,12 @@ async function migrateSchema(tx: typeof sql) {
     )
   `;
 
-  // V9: Voice intake rate-limiting log
+  // V9: Voice intake rate-limiting log (tracks Haiku calls for rate + spend limiting)
   await tx`
     CREATE TABLE IF NOT EXISTS voice_intake_log (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
+      cost_usd REAL DEFAULT 0,
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
@@ -1360,11 +1361,14 @@ export async function checkVoiceIntakeRateLimit(
 }
 
 /**
- * Log a voice intake turn for rate-limiting purposes.
+ * Log a voice intake turn with estimated cost for rate + spend limiting.
  */
-export async function logVoiceIntakeTurn(userId: number): Promise<void> {
+export async function logVoiceIntakeTurn(
+  userId: number,
+  costUsd: number,
+): Promise<void> {
   await sql`
-    INSERT INTO voice_intake_log (user_id) VALUES (${userId})
+    INSERT INTO voice_intake_log (user_id, cost_usd) VALUES (${userId}, ${costUsd})
   `;
 }
 
@@ -1384,11 +1388,14 @@ export async function checkDailySpendLimit(
   const limit = userDailyLimit === undefined
     ? DEFAULT_DAILY_SPEND_LIMIT_USD
     : userDailyLimit;
+  // Sum costs from both sandbox executions and voice intake turns
   const [row] = await sql`
-    SELECT COALESCE(SUM(cost_usd), 0) as spent
-    FROM sandbox_executions
-    WHERE user_id = ${userId}
-      AND created_at > NOW() - INTERVAL '24 hours'
+    SELECT COALESCE(exec_cost, 0) + COALESCE(voice_cost, 0) as spent
+    FROM
+      (SELECT SUM(cost_usd) as exec_cost FROM sandbox_executions
+       WHERE user_id = ${userId} AND created_at > NOW() - INTERVAL '24 hours') e,
+      (SELECT SUM(cost_usd) as voice_cost FROM voice_intake_log
+       WHERE user_id = ${userId} AND created_at > NOW() - INTERVAL '24 hours') v
   `;
   const spent = Number(row.spent);
 

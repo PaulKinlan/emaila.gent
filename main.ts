@@ -861,8 +861,13 @@ Rules:
           tools: [dispatchTool],
         });
 
-        // Log this voice intake turn
-        await logVoiceIntakeTurn(user.id);
+        // Estimate cost from usage and log this voice intake turn.
+        // Haiku pricing: $0.80/M input, $4/M output tokens.
+        const inputTokens = response.usage?.input_tokens ?? 0;
+        const outputTokens = response.usage?.output_tokens ?? 0;
+        const estimatedCost = (inputTokens * 0.80 + outputTokens * 4.0) /
+          1_000_000;
+        await logVoiceIntakeTurn(user.id, estimatedCost);
 
         // Extract text response and any tool use
         let responseText = "";

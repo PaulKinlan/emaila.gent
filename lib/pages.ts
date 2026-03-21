@@ -1930,6 +1930,7 @@ export function voicePage(
 
           if (data.error) {
             addMessage('system', 'Error: ' + data.error);
+            conversationHistory.pop();
             setStatus('Click the mic to try again');
             return;
           }
@@ -1956,6 +1957,7 @@ export function voicePage(
         .catch(function(err) {
           isProcessing = false;
           micBtn.disabled = false;
+          conversationHistory.pop();
           addMessage('system', 'Network error. Please try again.');
           setStatus('Click the mic to try again');
         });

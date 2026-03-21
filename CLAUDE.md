@@ -470,9 +470,11 @@ email_dedup (
 voice_intake_log (
   id SERIAL PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id),
+  cost_usd REAL DEFAULT 0,
   created_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Rate-limiting for voice intake Haiku calls. Cleaned up after 2 hours.
+-- Rate-limiting and cost tracking for voice intake Haiku calls. Cleaned up after 2 hours.
+-- Costs are included in checkDailySpendLimit() alongside sandbox_executions.
 -- Indexed on (user_id, created_at) for fast per-user hourly counts.
 ```
 
