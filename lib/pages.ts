@@ -1791,9 +1791,9 @@ export function voicePage(
       }
       .voice-new-btn:hover { background: #f3f4f6; }
       .voice-msg-interim {
-        background: var(--primary); color: #fff;
+        background: rgba(37, 99, 235, 0.6); color: #fff;
         margin-left: auto; border-bottom-right-radius: 4px;
-        opacity: 0.6; font-style: italic;
+        font-style: italic;
       }
       .voice-unsupported {
         text-align: center; padding: 40px; color: var(--muted);
@@ -1852,6 +1852,26 @@ export function voicePage(
       var isProcessing = false;
       var interimBubble = null;
       var micPermissionGranted = false;
+
+      // Keep micPermissionGranted in sync with actual permission state
+      // so it resets if the user revokes mic access after granting it
+      if (navigator.permissions && navigator.permissions.query) {
+        try {
+          navigator.permissions
+            .query({ name: 'microphone' })
+            .then(function(result) {
+              if (result && 'state' in result) {
+                micPermissionGranted = result.state === 'granted';
+                result.onchange = function() {
+                  micPermissionGranted = result.state === 'granted';
+                };
+              }
+            })
+            .catch(function() {});
+        } catch (e) {
+          // Some browsers throw for unsupported permission names
+        }
+      }
 
       // Audio visualizer state
       var audioCtx = null;
@@ -2046,7 +2066,9 @@ export function voicePage(
         var finalText = '';
         var interimText = '';
 
-        for (var i = 0; i < event.results.length; i++) {
+        // Only process new results from event.resultIndex to avoid
+        // re-processing previously-final segments on cumulative updates
+        for (var i = event.resultIndex; i < event.results.length; i++) {
           var result = event.results[i];
           if (result.isFinal) {
             finalText += result[0].transcript;
@@ -2063,6 +2085,10 @@ export function voicePage(
           }
           interimBubble.textContent = interimText;
           transcript.scrollTop = transcript.scrollHeight;
+        } else if (interimBubble && !finalText.trim()) {
+          // Clear stale interim bubble when no interim or final text remains
+          interimBubble.remove();
+          interimBubble = null;
         }
 
         if (finalText.trim()) {
