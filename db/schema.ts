@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -209,6 +209,16 @@ async function migrateSchema(tx: typeof sql) {
       UNIQUE(user_id, agent_address)
     )
   `;
+
+  // V9: Voice intake rate-limiting log
+  await tx`
+    CREATE TABLE IF NOT EXISTS voice_intake_log (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+  await tx`CREATE INDEX IF NOT EXISTS idx_voice_intake_user_time ON voice_intake_log (user_id, created_at)`;
 
   // Add agent_id columns to existing tables (nullable for backward compat)
   // NOTE: Do NOT wrap these in try/catch — in PostgreSQL, a failed statement
@@ -1315,7 +1325,7 @@ const DEFAULT_RATE_LIMIT_PER_HOUR = 50;
  * 2. The limit is a soft guardrail, not a hard security boundary
  * 3. Sandbox execution is serialized per-agent (reuses same sandbox)
  */
-export async function checkEmailRateLimit(
+export async function checkUserRateLimit(
   userId: number,
   userRateLimit?: number | null,
 ): Promise<{ allowed: boolean; count: number; limit: number }> {
@@ -1329,6 +1339,33 @@ export async function checkEmailRateLimit(
   `;
   const count = row.count as number;
   return { allowed: count < limit, count, limit };
+}
+
+/**
+ * Rate-limit voice intake turns (Haiku calls that don't create sandbox_executions).
+ * Uses a lightweight table to track per-user voice intake calls.
+ */
+export async function checkVoiceIntakeRateLimit(
+  userId: number,
+  limit: number,
+): Promise<{ allowed: boolean; count: number }> {
+  const [row] = await sql`
+    SELECT COUNT(*)::int AS count
+    FROM voice_intake_log
+    WHERE user_id = ${userId}
+      AND created_at > NOW() - INTERVAL '60 minutes'
+  `;
+  const count = row.count as number;
+  return { allowed: count < limit, count };
+}
+
+/**
+ * Log a voice intake turn for rate-limiting purposes.
+ */
+export async function logVoiceIntakeTurn(userId: number): Promise<void> {
+  await sql`
+    INSERT INTO voice_intake_log (user_id) VALUES (${userId})
+  `;
 }
 
 /** Default daily spend limit in USD if no per-user override is set. */
@@ -1449,6 +1486,7 @@ export async function cleanupStaleEmailData(): Promise<{
     await tx`DELETE FROM email_verification_tokens WHERE user_id = ANY(${userIds})`;
     await tx`DELETE FROM magic_tokens WHERE user_id = ANY(${userIds})`;
     await tx`DELETE FROM sessions WHERE user_id = ANY(${userIds})`;
+    await tx`DELETE FROM voice_intake_log WHERE user_id = ANY(${userIds})`;
     await tx`DELETE FROM sandbox_executions WHERE user_id = ANY(${userIds})`;
     await tx`DELETE FROM scheduled_tasks WHERE user_id = ANY(${userIds})`;
     await tx`DELETE FROM agents WHERE user_id = ANY(${userIds})`;
@@ -1462,6 +1500,12 @@ export async function cleanupStaleEmailData(): Promise<{
     `;
     staleUsersDeleted = count as number;
   });
+
+  // 4. Clean up old voice intake log entries (older than 2 hours)
+  await sql`
+    DELETE FROM voice_intake_log
+    WHERE created_at < NOW() - INTERVAL '2 hours'
+  `;
 
   return {
     pendingEmailsDeleted: pendingEmailsDeleted as number,

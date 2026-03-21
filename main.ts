@@ -39,7 +39,8 @@
 import sql from "./db/client.ts";
 import {
   checkDailySpendLimit,
-  checkEmailRateLimit,
+  checkUserRateLimit,
+  checkVoiceIntakeRateLimit,
   deleteAgent,
   deleteScheduledTask,
   deleteScheduledTaskAdmin,
@@ -51,6 +52,7 @@ import {
   getUserAgents,
   getUserV2,
   initDatabase,
+  logVoiceIntakeTurn,
   MAX_AGENTS_PER_USER,
   retryScheduledTask,
   updateAgentName,
@@ -749,8 +751,8 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         return jsonResponse({ error: "Agent not found" }, 404);
       }
 
-      // Rate limit + spend limit checks
-      const rateCheck = await checkEmailRateLimit(
+      // Rate limit + spend limit checks (applies to ALL voice turns, not just dispatches)
+      const rateCheck = await checkUserRateLimit(
         user.id,
         user.rate_limit_per_hour as number | null,
       );
@@ -773,17 +775,34 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         }, 429);
       }
 
-      // Build conversation for Haiku
-      const history = Array.isArray(body.history) ? body.history : [];
+      // Rate-limit voice intake turns separately (max 30 per hour to prevent
+      // unbounded Haiku calls that don't create sandbox_executions rows)
+      const VOICE_INTAKE_LIMIT_PER_HOUR = 30;
+      const voiceIntakeCheck = await checkVoiceIntakeRateLimit(
+        user.id,
+        VOICE_INTAKE_LIMIT_PER_HOUR,
+      );
+      if (!voiceIntakeCheck.allowed) {
+        return jsonResponse({
+          error: "Voice intake limit reached. Please try again later.",
+        }, 429);
+      }
+
+      // Validate + cap history to prevent abuse
+      const MAX_HISTORY_TURNS = 10;
+      const MAX_MESSAGE_LENGTH = 2000;
+      const rawHistory = Array.isArray(body.history) ? body.history : [];
+      const history = rawHistory.slice(-MAX_HISTORY_TURNS);
+
+      const voiceModel = Deno.env.get("VOICE_INTAKE_MODEL") ||
+        "claude-haiku-4-5-20251001";
+
       const systemPrompt =
         `You are a quick voice intake assistant for an email-based AI agent called "${agent.agent_name}".
 The user is speaking to you to post tasks or log things for their agent to handle.
 
-If the user's request is clear enough to act on:
-1. Output a <task> block with JSON: {"title": "short title", "description": "full description with context"}
-2. Then write a brief spoken acknowledgment (1-2 sentences, warm and concise)
-
-If the request is unclear or ambiguous, ask ONE short clarifying question. No <task> block.
+You have a tool called "dispatch_task" — call it when the user's request is clear enough to act on.
+If the request is unclear or ambiguous, ask ONE short clarifying question instead.
 
 Rules:
 - Keep responses under 2 sentences — they will be spoken aloud
@@ -800,49 +819,74 @@ Rules:
         ) {
           messages.push({
             role: msg.role as "user" | "assistant",
-            content: msg.content,
+            content: msg.content.slice(0, MAX_MESSAGE_LENGTH),
           });
         }
       }
-      messages.push({ role: "user", content: text });
+      messages.push({
+        role: "user",
+        content: text.slice(0, MAX_MESSAGE_LENGTH),
+      });
 
       try {
         const anthropic = new Anthropic();
+
+        // Use tool_use for structured task extraction (avoids brittle XML parsing)
+        const dispatchTool = {
+          name: "dispatch_task",
+          description:
+            "Dispatch a task to the user's agent. Call this when you have a clear understanding of what the user wants done.",
+          input_schema: {
+            type: "object" as const,
+            properties: {
+              title: {
+                type: "string",
+                description: "Short title for the task (under 80 chars)",
+              },
+              description: {
+                type: "string",
+                description:
+                  "Full description of what the agent should do, including all context from the conversation",
+              },
+            },
+            required: ["title", "description"],
+          },
+        };
+
         const response = await anthropic.messages.create({
-          model: "claude-haiku-4-5-20251001",
+          model: voiceModel,
           max_tokens: 300,
           system: systemPrompt,
           messages,
+          tools: [dispatchTool],
         });
 
-        const responseText = response.content
-          .filter((b) => b.type === "text")
-          .map((b) => b.text)
-          .join("") || "";
+        // Log this voice intake turn
+        await logVoiceIntakeTurn(user.id);
 
-        // Check for <task> block
-        const taskMatch = responseText.match(
-          /<task>\s*(\{[\s\S]*?\})\s*<\/task>/,
-        );
+        // Extract text response and any tool use
+        let responseText = "";
+        let toolInput: { title?: string; description?: string } | null = null;
 
-        if (taskMatch) {
-          let taskData: { title?: string; description?: string };
-          try {
-            taskData = JSON.parse(taskMatch[1]);
-          } catch {
-            return jsonResponse({
-              response: responseText.replace(/<task>[\s\S]*?<\/task>/g, "")
-                .trim() || "I had trouble understanding. Could you try again?",
-              dispatched: false,
-              needsClarification: true,
-            });
+        for (const block of response.content) {
+          if (block.type === "text") {
+            responseText += block.text;
+          } else if (
+            block.type === "tool_use" && block.name === "dispatch_task"
+          ) {
+            toolInput = block.input as {
+              title?: string;
+              description?: string;
+            };
           }
+        }
 
-          const title = typeof taskData.title === "string"
-            ? taskData.title.trim()
+        if (toolInput) {
+          const title = typeof toolInput.title === "string"
+            ? toolInput.title.trim()
             : "Voice task";
-          const description = typeof taskData.description === "string"
-            ? taskData.description.trim()
+          const description = typeof toolInput.description === "string"
+            ? toolInput.description.trim()
             : text;
 
           // Dispatch to sandbox
@@ -864,9 +908,8 @@ Rules:
             baseUrl,
           );
 
-          const spokenResponse = responseText
-            .replace(/<task>[\s\S]*?<\/task>/g, "")
-            .trim() || `Got it — I've sent that to ${agent.agent_name}.`;
+          const spokenResponse = responseText.trim() ||
+            `Got it — I've sent that to ${agent.agent_name}.`;
 
           console.log(
             `🎤 Voice task dispatched: user=${user.email} agent=${agent.agent_name} execution=${result.executionId}`,
@@ -880,7 +923,7 @@ Rules:
           });
         }
 
-        // No task block — clarification needed
+        // No tool call — clarification needed
         return jsonResponse({
           response: responseText.trim() ||
             "Could you tell me more about what you'd like done?",

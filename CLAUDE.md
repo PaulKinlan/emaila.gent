@@ -290,7 +290,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v8).
+Schema migrations are tracked in the `schema_version` table (current: v9).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -464,6 +464,18 @@ email_dedup (
 -- Fingerprint: prefers emailId (Resend-stable), falls back to hash of from/subject/body.
 ```
 
+#### voice_intake_log
+
+```sql
+voice_intake_log (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  created_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- Rate-limiting for voice intake Haiku calls. Cleaned up after 2 hours.
+-- Indexed on (user_id, created_at) for fast per-user hourly counts.
+```
+
 #### schema_version
 
 ```sql
@@ -471,7 +483,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 8. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 9. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)

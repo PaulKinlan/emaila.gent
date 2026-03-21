@@ -1940,7 +1940,8 @@ export function voicePage(
           if (data.dispatched) {
             addMessage('system', 'Task dispatched — check your email for results.');
             newTaskBtn.style.display = 'inline-block';
-            setStatus('Task sent! Click "New task" or the mic for another.');
+            conversationHistory = [];
+            setStatus('Task sent! Click the mic for another.');
             speak(data.response, function() {});
           } else if (data.needsClarification) {
             setStatus('Listening for your response...');
