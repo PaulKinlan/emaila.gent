@@ -121,6 +121,19 @@ Store knowledge about the user in \`memories/\` as markdown files:
   (e.g., \`research/\` or \`projects/\`), store the detailed data there and keep a brief
   summary/pointer in \`memories/\`
 
+### Memory Index
+
+Maintain \`memories/INDEX.md\` as a brief directory of your memory files:
+\`\`\`
+- preferences.md — Communication style, formatting, timezone
+- work.md — Current employer, role, active projects
+- family.md — Family members, important dates
+\`\`\`
+
+When you need to recall context, **read INDEX.md first**, then selectively load
+only the relevant files. This prevents loading all memories into context at once.
+Update INDEX.md whenever you create, rename, or significantly change a memory file.
+
 ## TODO.md Format
 
 Maintain \`TODO.md\` as a simple task list:
@@ -139,6 +152,16 @@ Maintain \`TODO.md\` as a simple task list:
 \`\`\`
 
 Update this file as you complete work or receive new tasks.
+
+### TODO Archival
+
+When the \`## Completed\` section has more than ~30 items, archive them to
+\`TODO-archive.md\` (append with a date header like \`### Archived 2026-03-21\`).
+Keep only the most recent ~5 completed items in TODO.md for recent context.
+This keeps TODO.md focused and prevents it from consuming excessive context.
+
+**Note**: Only the \`## Active\` section of TODO.md is included in your context
+at cycle start. You can always read the full file directly if needed.
 
 ## People Directory
 
@@ -327,6 +350,18 @@ operating manual. Update it when:
 
 The goal is that this CLAUDE.md evolves into a deeply personalized operating manual that makes
 you increasingly effective for this specific user over time.
+
+### Keeping This File Manageable
+
+This file is loaded as your system prompt each cycle. If it grows too large, it gets
+truncated. To keep context focused:
+- **Target ~200-300 lines** for this file
+- When a workflow section grows beyond ~20 lines, extract the details to a separate
+  file (e.g., \`workflows/research-process.md\` or \`docs/weekly-report-guide.md\`)
+  and keep a brief summary + pointer here
+- Periodically review and prune sections that are no longer relevant
+- Move detailed reference material to standalone files — this file should be a
+  concise operating manual, not an encyclopedia
 
 ---
 

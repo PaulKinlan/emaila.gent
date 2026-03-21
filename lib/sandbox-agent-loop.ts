@@ -275,29 +275,54 @@ async function loadUserEnv() {
   }
 }
 
+// ============ CONTEXT WINDOW MANAGEMENT CONSTANTS ============
+
+const MAX_TODO_ACTIVE_LINES = 100;
+const MAX_TODO_RAW_CHARS = 3000;
+const MAX_SNAPSHOT_DIRS = 20;
+const MAX_CHILDREN_PER_DIR = 5;
+const MAX_SNAPSHOT_CHARS = 2000;
+const MAX_SYSTEM_PROMPT_CHARS = 12000;
+
 /**
  * Snapshot the workspace structure for the agent's context.
  * Lists top-level and one level deep to give the agent awareness of
  * any custom directories/files it has created in prior cycles.
+ * Capped to prevent unbounded context consumption.
  */
 async function snapshotWorkspace() {
   try {
     const entries = await readdir(HOME, { withFileTypes: true });
+    const sorted = entries.sort((a, b) => a.name.localeCompare(b.name))
+      .filter(e => !e.name.startsWith(".") || e.name.startsWith(".env"));
     const structure = [];
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name.startsWith(".") && !entry.name.startsWith(".env")) continue;
+    let totalChars = 0;
+    let dirCount = 0;
+    for (const entry of sorted) {
+      if (dirCount >= MAX_SNAPSHOT_DIRS) {
+        structure.push("(" + (sorted.length - dirCount) + " more entries not shown \\u2014 use Glob to explore)");
+        break;
+      }
+      let line;
       if (entry.isDirectory()) {
         try {
           const children = await readdir(join(HOME, entry.name));
-          const preview = children.slice(0, 10).join(", ");
-          const more = children.length > 10 ? " (+" + (children.length - 10) + " more)" : "";
-          structure.push(entry.name + "/ \\u2014 " + children.length + " items: " + preview + more);
+          const preview = children.slice(0, MAX_CHILDREN_PER_DIR).join(", ");
+          const more = children.length > MAX_CHILDREN_PER_DIR ? " (+" + (children.length - MAX_CHILDREN_PER_DIR) + " more)" : "";
+          line = entry.name + "/ \\u2014 " + children.length + " items: " + preview + more;
         } catch {
-          structure.push(entry.name + "/");
+          line = entry.name + "/";
         }
       } else {
-        structure.push(entry.name);
+        line = entry.name;
       }
+      if (totalChars + line.length > MAX_SNAPSHOT_CHARS) {
+        structure.push("(snapshot truncated at " + MAX_SNAPSHOT_CHARS + " chars \\u2014 use Glob to explore)");
+        break;
+      }
+      structure.push(line);
+      totalChars += line.length + 1;
+      dirCount++;
     }
     return structure.length > 0 ? structure.join("\\n") : null;
   } catch {
@@ -308,7 +333,13 @@ async function snapshotWorkspace() {
 async function readSystemPrompt() {
   const claudeMdPath = join(HOME, "CLAUDE.md");
   try {
-    return await readFile(claudeMdPath, "utf-8");
+    const raw = await readFile(claudeMdPath, "utf-8");
+    if (raw.length <= MAX_SYSTEM_PROMPT_CHARS) return raw;
+    // Truncate at last complete line within the limit
+    let truncated = raw.substring(0, MAX_SYSTEM_PROMPT_CHARS);
+    const lastNewline = truncated.lastIndexOf("\\n");
+    if (lastNewline > 0) truncated = truncated.substring(0, lastNewline);
+    return truncated + "\\n\\n---\\n(CLAUDE.md truncated at " + MAX_SYSTEM_PROMPT_CHARS + " chars. Read the full file with the Read tool if you need sections beyond this point.)";
   } catch {
     return "You are a helpful personal AI agent. Check .mail/inbox/ for tasks.";
   }
@@ -329,9 +360,38 @@ async function getInboxTasks() {
   }
 }
 
+/**
+ * Pre-process TODO.md to only include the Active section.
+ * Completed/Someday items waste context — the agent can read
+ * the full file directly if needed.
+ */
+function preprocessTodo(raw) {
+  const activeMatch = raw.match(/^(## Active[^\\n]*)\\n/m);
+  if (!activeMatch) {
+    // No section headers — return raw content capped
+    if (raw.length > MAX_TODO_RAW_CHARS) {
+      return raw.substring(0, MAX_TODO_RAW_CHARS) + "\\n\\n(TODO.md truncated \\u2014 read the full file for more)";
+    }
+    return raw;
+  }
+  const activeStart = activeMatch.index;
+  const afterActive = raw.substring(activeStart + activeMatch[0].length);
+  const nextSection = afterActive.search(/^## /m);
+  const activeContent = nextSection >= 0
+    ? afterActive.substring(0, nextSection).trimEnd()
+    : afterActive.trimEnd();
+  const lines = activeContent.split("\\n");
+  const capped = lines.slice(0, MAX_TODO_ACTIVE_LINES).join("\\n");
+  const overflow = lines.length > MAX_TODO_ACTIVE_LINES
+    ? "\\n(" + (lines.length - MAX_TODO_ACTIVE_LINES) + " more active items \\u2014 read TODO.md for full list)"
+    : "";
+  return "## Active\\n" + capped + overflow + "\\n\\n(Completed/Someday sections omitted from context \\u2014 read TODO.md directly if needed)";
+}
+
 async function readTodo() {
   try {
-    return await readFile(join(HOME, "TODO.md"), "utf-8");
+    const raw = await readFile(join(HOME, "TODO.md"), "utf-8");
+    return preprocessTodo(raw);
   } catch {
     return null;
   }
