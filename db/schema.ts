@@ -895,7 +895,7 @@ export async function updateScheduledTaskByTitle(
 
 export async function logSandboxExecution(opts: {
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice";
   triggerId?: string;
   agentId?: number;
   taskTitle?: string;
@@ -1324,7 +1324,7 @@ export async function checkEmailRateLimit(
     SELECT COUNT(*)::int AS count
     FROM sandbox_executions
     WHERE user_id = ${userId}
-      AND trigger_type = 'email'
+      AND trigger_type IN ('email', 'voice')
       AND created_at > NOW() - INTERVAL '60 minutes'
   `;
   const count = row.count as number;
@@ -1545,7 +1545,7 @@ export async function getStaleWorkerAgents(
  */
 export async function logSandboxExecutionWithStatus(opts: {
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice";
   triggerId?: string;
   agentId?: number;
   taskTitle?: string;

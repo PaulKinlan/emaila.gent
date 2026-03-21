@@ -29,24 +29,23 @@ back via webhooks.
 queued → running → success | failure | timeout
 ```
 
-| Status    | Set by          | Where                           | Meaning                                                |
-| --------- | --------------- | ------------------------------- | ------------------------------------------------------ |
-| `queued`  | Orchestrator    | `dispatchSandboxTask()`         | Task file written to `queue/pending/`, waiting for worker |
-| `running` | Worker callback | `execution_started` event       | Worker picked up the file, agent-loop is executing     |
-| `success` | Worker callback | `execution_completed` event     | Agent finished, response written to outbox              |
-| `failure` | Worker callback | `execution_failed` event        | Agent errored or exited non-zero                       |
-| `timeout` | Worker callback | `execution_failed` + timeout    | Agent exceeded execution timeout                       |
+| Status    | Set by          | Where                        | Meaning                                                   |
+| --------- | --------------- | ---------------------------- | --------------------------------------------------------- |
+| `queued`  | Orchestrator    | `dispatchSandboxTask()`      | Task file written to `queue/pending/`, waiting for worker |
+| `running` | Worker callback | `execution_started` event    | Worker picked up the file, agent-loop is executing        |
+| `success` | Worker callback | `execution_completed` event  | Agent finished, response written to outbox                |
+| `failure` | Worker callback | `execution_failed` event     | Agent errored or exited non-zero                          |
+| `timeout` | Worker callback | `execution_failed` + timeout | Agent exceeded execution timeout                          |
 
 **Key insight**: The transition from `queued` to `running` happens when the
-**worker inside the VM** picks up the file and calls back. The orchestrator
-does NOT know when this happens — it finds out via the callback webhook.
+**worker inside the VM** picks up the file and calls back. The orchestrator does
+NOT know when this happens — it finds out via the callback webhook.
 
 ---
 
 ## 2. Dispatch Phase (Orchestrator → Sandbox)
 
-**File**: `lib/sandbox-orchestrator.ts`
-**Function**: `dispatchSandboxTask()`
+**File**: `lib/sandbox-orchestrator.ts` **Function**: `dispatchSandboxTask()`
 **Returns**: `{ executionId, sandboxId }` (non-blocking)
 
 ### What happens:
@@ -139,6 +138,7 @@ Shutdown (SIGTERM, idle timeout, or fatal error):
 ### Why the worker is long-lived:
 
 The worker **stays running** between tasks. This means:
+
 - Second task for the same agent doesn't need sandbox boot (~30s saved)
 - Worker polls `queue/pending/` every 2s, picks up new files immediately
 - Multiple tasks queue up as files, processed FIFO
@@ -148,28 +148,28 @@ The worker **stays running** between tasks. This means:
 
 ## 4. Callback Protocol (Sandbox → Orchestrator)
 
-**Endpoint**: `POST /internal/sandbox-callback`
-**Auth**: `x-sandbox-secret` header must match `SANDBOX_CALLBACK_SECRET`
-**File**: `email-handler.ts` → `handleSandboxCallback()`
+**Endpoint**: `POST /internal/sandbox-callback` **Auth**: `x-sandbox-secret`
+header must match `SANDBOX_CALLBACK_SECRET` **File**: `email-handler.ts` →
+`handleSandboxCallback()`
 
 ### Callback events:
 
 #### Worker lifecycle (no executionId)
 
-| Event              | Payload                                    | DB Update                              |
-| ------------------ | ------------------------------------------ | -------------------------------------- |
-| `worker_started`   | `{ agentId, pid, sandboxId, sessionId }`   | worker_status='running', worker_pid, worker_started_at |
-| `worker_heartbeat` | `{ agentId, pid, activeExecutionId? }`     | worker_last_heartbeat_at = NOW()       |
-| `worker_stopped`   | `{ agentId, reason }`                      | Clear all worker_* columns             |
+| Event              | Payload                                  | DB Update                                              |
+| ------------------ | ---------------------------------------- | ------------------------------------------------------ |
+| `worker_started`   | `{ agentId, pid, sandboxId, sessionId }` | worker_status='running', worker_pid, worker_started_at |
+| `worker_heartbeat` | `{ agentId, pid, activeExecutionId? }`   | worker_last_heartbeat_at = NOW()                       |
+| `worker_stopped`   | `{ agentId, reason }`                    | Clear all worker_* columns                             |
 
 #### Execution events (require executionId)
 
-| Event                  | Payload                                            | DB Update                              |
-| ---------------------- | -------------------------------------------------- | -------------------------------------- |
-| `execution_started`    | `{ executionId }`                                  | status='running'                       |
-| `execution_log`        | `{ executionId, logChunk }`                        | Append to log_output                   |
-| `execution_completed`  | `{ executionId, status, turns, costUsd, ... }`     | status='success', turns, cost, etc.    |
-| `execution_failed`     | `{ executionId, error, ... }`                      | status='failure' or 'timeout'          |
+| Event                 | Payload                                        | DB Update                           |
+| --------------------- | ---------------------------------------------- | ----------------------------------- |
+| `execution_started`   | `{ executionId }`                              | status='running'                    |
+| `execution_log`       | `{ executionId, logChunk }`                    | Append to log_output                |
+| `execution_completed` | `{ executionId, status, turns, costUsd, ... }` | status='success', turns, cost, etc. |
+| `execution_failed`    | `{ executionId, error, ... }`                  | status='failure' or 'timeout'       |
 
 ### What happens on `execution_completed`:
 
@@ -199,9 +199,8 @@ The worker **stays running** between tasks. This means:
 
 ## 5. Live Log Streaming (SSE)
 
-**Endpoint**: `GET /api/execution/:id/stream`
-**Response**: Server-Sent Events (text/event-stream)
-**File**: `main.ts`
+**Endpoint**: `GET /api/execution/:id/stream` **Response**: Server-Sent Events
+(text/event-stream) **File**: `main.ts`
 
 ### The problem:
 
@@ -284,14 +283,14 @@ Layer 2: DB advisory lock (cross-isolate)
 ### Why we need both:
 
 - In-memory lock: prevents two requests in the same isolate from racing
-- DB lock: prevents two isolates from both calling `Sandbox.create()` for
-  the same agent (would cause volume mount conflict)
+- DB lock: prevents two isolates from both calling `Sandbox.create()` for the
+  same agent (would cause volume mount conflict)
 
 ### Fast path avoids both:
 
 When the worker is healthy (heartbeat < 45s), we skip the full init path
-entirely. Just connect to sandbox, write a file, return. The worker's 2s
-poll loop picks it up. No locks needed beyond the in-memory serializer.
+entirely. Just connect to sandbox, write a file, return. The worker's 2s poll
+loop picks it up. No locks needed beyond the in-memory serializer.
 
 ---
 

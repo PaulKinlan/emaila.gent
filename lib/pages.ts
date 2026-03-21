@@ -87,6 +87,7 @@ const SHARED_CSS = `
     .exec-link:hover { text-decoration: underline; }
     .badge-email { background: #f3e8ff; color: #7c3aed; }
     .badge-scheduled { background: #ecfdf5; color: #059669; }
+    .badge-voice { background: #fef3c7; color: #b45309; }
     table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
     th { text-align: left; padding: 8px 12px; border-bottom: 2px solid var(--border); color: var(--muted); font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.03em; }
     td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -178,6 +179,7 @@ function buildNav(user?: UserV2 | null): string {
         <div class="nav-right">
           <span class="nav-user">${escapeHtml(user.email)}</span>
           <a href="/dashboard">Dashboard</a>
+          <a href="/voice">Voice</a>
           ${adminLink}
           <a href="/auth/logout">Sign out</a>
         </div>
@@ -285,7 +287,11 @@ function statusBadge(status: string): string {
 }
 
 function triggerBadge(type: string): string {
-  const cls = type === "email" ? "badge-email" : "badge-scheduled";
+  const cls = type === "voice"
+    ? "badge-voice"
+    : type === "email"
+    ? "badge-email"
+    : "badge-scheduled";
   return `<span class="badge ${cls}">${escapeHtml(type)}</span>`;
 }
 
@@ -1691,6 +1697,287 @@ export function executionDetailPage(
 }
 
 // ============ JSON & HTML HELPERS ============
+
+// ============ VOICE PAGE ============
+
+export function voicePage(
+  user: UserV2,
+  agents: AgentV2[],
+): string {
+  const agentOptions = agents
+    .map(
+      (a) =>
+        `<option value="${a.id}" ${a.is_default ? "selected" : ""}>${
+          escapeHtml(a.agent_name)
+        } (${escapeHtml(a.agent_address)})</option>`,
+    )
+    .join("");
+
+  const content = `
+    <style>
+      .voice-container {
+        display: flex; flex-direction: column; align-items: center;
+        min-height: calc(100vh - 200px); padding-top: 24px;
+      }
+      .voice-agent-select {
+        width: 100%; max-width: 400px; margin-bottom: 24px;
+      }
+      .voice-agent-select select {
+        width: 100%; padding: 10px 14px; font-size: 1em;
+        border: 1px solid var(--border); border-radius: 8px;
+        background: var(--card-bg); color: var(--fg);
+      }
+      .voice-transcript {
+        width: 100%; max-width: 600px; flex: 1;
+        min-height: 300px; max-height: 500px;
+        overflow-y: auto; margin-bottom: 24px;
+        padding: 16px; background: var(--card-bg);
+        border: 1px solid var(--border); border-radius: 12px;
+      }
+      .voice-msg {
+        margin-bottom: 12px; padding: 10px 14px;
+        border-radius: 10px; max-width: 85%; font-size: 0.95em;
+        line-height: 1.5;
+      }
+      .voice-msg-user {
+        background: var(--primary); color: #fff;
+        margin-left: auto; border-bottom-right-radius: 4px;
+      }
+      .voice-msg-assistant {
+        background: #f3f4f6; color: var(--fg);
+        margin-right: auto; border-bottom-left-radius: 4px;
+      }
+      .voice-msg-system {
+        background: #ecfdf5; color: #059669; text-align: center;
+        margin: 0 auto; font-size: 0.85em; padding: 6px 14px;
+      }
+      .voice-controls {
+        display: flex; flex-direction: column; align-items: center; gap: 12px;
+        margin-bottom: 24px;
+      }
+      .mic-btn {
+        width: 72px; height: 72px; border-radius: 50%;
+        background: var(--primary); color: #fff; border: none;
+        cursor: pointer; display: flex; align-items: center;
+        justify-content: center; transition: all 0.2s;
+        box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
+      }
+      .mic-btn:hover { background: var(--primary-hover); transform: scale(1.05); }
+      .mic-btn:disabled { background: var(--muted); cursor: not-allowed; transform: none; box-shadow: none; }
+      .mic-btn.listening {
+        background: var(--red); animation: pulse 1.5s ease-in-out infinite;
+        box-shadow: 0 4px 20px rgba(220, 38, 38, 0.4);
+      }
+      @keyframes pulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.08); }
+      }
+      .mic-btn svg { width: 28px; height: 28px; }
+      .voice-status {
+        font-size: 0.85em; color: var(--muted); min-height: 1.4em;
+      }
+      .voice-new-btn {
+        font-size: 0.85em; color: var(--primary); background: none;
+        border: 1px solid var(--border); border-radius: 6px;
+        padding: 4px 12px; cursor: pointer;
+      }
+      .voice-new-btn:hover { background: #f3f4f6; }
+      .voice-unsupported {
+        text-align: center; padding: 40px; color: var(--muted);
+      }
+    </style>
+
+    <div class="voice-container">
+      <h1 style="margin-bottom: 4px;">Voice</h1>
+      <p class="subtitle">Speak to post tasks to your agent</p>
+
+      <div class="voice-agent-select">
+        <select id="voice-agent">${agentOptions}</select>
+      </div>
+
+      <div class="voice-transcript" id="transcript"></div>
+
+      <div class="voice-controls">
+        <button class="mic-btn" id="mic-btn" title="Click to speak" aria-label="Microphone">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+            <line x1="12" y1="19" x2="12" y2="23"></line>
+            <line x1="8" y1="23" x2="16" y2="23"></line>
+          </svg>
+        </button>
+        <div class="voice-status" id="voice-status">Click the mic to start</div>
+        <button class="voice-new-btn" id="new-task-btn" style="display:none;">New task</button>
+      </div>
+    </div>
+
+    <div class="voice-unsupported" id="unsupported" style="display:none;">
+      <h2>Speech recognition not supported</h2>
+      <p>Your browser does not support the Web Speech API. Please use Chrome, Edge, or Safari.</p>
+    </div>
+
+    <script>
+    (function() {
+      var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRecognition) {
+        document.querySelector('.voice-container').style.display = 'none';
+        document.getElementById('unsupported').style.display = 'block';
+        return;
+      }
+
+      var micBtn = document.getElementById('mic-btn');
+      var statusEl = document.getElementById('voice-status');
+      var transcript = document.getElementById('transcript');
+      var agentSelect = document.getElementById('voice-agent');
+      var newTaskBtn = document.getElementById('new-task-btn');
+
+      var conversationHistory = [];
+      var isListening = false;
+      var isProcessing = false;
+
+      var recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = 'en-US';
+
+      function addMessage(role, text) {
+        var div = document.createElement('div');
+        div.className = 'voice-msg voice-msg-' + role;
+        div.textContent = text;
+        transcript.appendChild(div);
+        transcript.scrollTop = transcript.scrollHeight;
+      }
+
+      function setStatus(text) {
+        statusEl.textContent = text;
+      }
+
+      function resetConversation() {
+        conversationHistory = [];
+        transcript.innerHTML = '';
+        newTaskBtn.style.display = 'none';
+        setStatus('Click the mic to start');
+      }
+
+      newTaskBtn.addEventListener('click', resetConversation);
+
+      micBtn.addEventListener('click', function() {
+        if (isProcessing) return;
+        if (isListening) {
+          recognition.stop();
+          return;
+        }
+        try {
+          recognition.start();
+        } catch (e) {
+          // Already started
+        }
+      });
+
+      recognition.onstart = function() {
+        isListening = true;
+        micBtn.classList.add('listening');
+        setStatus('Listening...');
+      };
+
+      recognition.onend = function() {
+        isListening = false;
+        micBtn.classList.remove('listening');
+        if (!isProcessing) {
+          setStatus('Click the mic to speak');
+        }
+      };
+
+      recognition.onerror = function(event) {
+        isListening = false;
+        micBtn.classList.remove('listening');
+        if (event.error === 'no-speech') {
+          setStatus('No speech detected. Try again.');
+        } else if (event.error === 'not-allowed') {
+          setStatus('Microphone access denied. Please allow mic access.');
+        } else {
+          setStatus('Error: ' + event.error);
+        }
+      };
+
+      recognition.onresult = function(event) {
+        var text = event.results[0][0].transcript;
+        if (!text.trim()) return;
+
+        addMessage('user', text);
+        conversationHistory.push({ role: 'user', content: text });
+        sendToServer(text);
+      };
+
+      function sendToServer(text) {
+        isProcessing = true;
+        micBtn.disabled = true;
+        setStatus('Processing...');
+
+        fetch('/api/voice/task', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: text,
+            agentId: parseInt(agentSelect.value, 10),
+            history: conversationHistory.slice(0, -1)
+          })
+        })
+        .then(function(res) { return res.json(); })
+        .then(function(data) {
+          isProcessing = false;
+          micBtn.disabled = false;
+
+          if (data.error) {
+            addMessage('system', 'Error: ' + data.error);
+            setStatus('Click the mic to try again');
+            return;
+          }
+
+          addMessage('assistant', data.response);
+          conversationHistory.push({ role: 'assistant', content: data.response });
+
+          if (data.dispatched) {
+            addMessage('system', 'Task dispatched — check your email for results.');
+            newTaskBtn.style.display = 'inline-block';
+            setStatus('Task sent! Click "New task" or the mic for another.');
+            speak(data.response, function() {});
+          } else if (data.needsClarification) {
+            setStatus('Listening for your response...');
+            speak(data.response, function() {
+              try { recognition.start(); } catch(e) {}
+            });
+          } else {
+            setStatus('Click the mic to continue');
+            speak(data.response, function() {});
+          }
+        })
+        .catch(function(err) {
+          isProcessing = false;
+          micBtn.disabled = false;
+          addMessage('system', 'Network error. Please try again.');
+          setStatus('Click the mic to try again');
+        });
+      }
+
+      function speak(text, onEnd) {
+        if (!window.speechSynthesis) {
+          if (onEnd) onEnd();
+          return;
+        }
+        // Cancel any ongoing speech
+        window.speechSynthesis.cancel();
+        var utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = 1.0;
+        utterance.onend = function() { if (onEnd) onEnd(); };
+        utterance.onerror = function() { if (onEnd) onEnd(); };
+        window.speechSynthesis.speak(utterance);
+      }
+    })();
+    </script>`;
+
+  return baseLayout("Voice", content, user);
+}
 
 export function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data, null, 2), {

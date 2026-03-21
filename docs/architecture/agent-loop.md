@@ -30,8 +30,8 @@ Queue-worker reads outbox, sends callback to orchestrator
 ```
 
 The agent loop is a **single-execution process** — it starts, processes the
-current inbox, and exits. The queue-worker is the long-lived parent that
-manages its lifecycle.
+current inbox, and exits. The queue-worker is the long-lived parent that manages
+its lifecycle.
 
 ---
 
@@ -39,15 +39,14 @@ manages its lifecycle.
 
 The sandbox runs two Node.js processes with distinct responsibilities:
 
-| Process | Lifecycle | Role |
-| --- | --- | --- |
+| Process              | Lifecycle                         | Role                                                             |
+| -------------------- | --------------------------------- | ---------------------------------------------------------------- |
 | **queue-worker.mjs** | Long-lived (exits after 60s idle) | Polls queue, manages inbox/outbox, spawns agent, sends callbacks |
-| **agent-loop.mjs** | Per-execution (spawned by worker) | Reads instructions, runs Claude SDK, does the actual work |
+| **agent-loop.mjs**   | Per-execution (spawned by worker) | Reads instructions, runs Claude SDK, does the actual work        |
 
-**Source**: Both are defined as string constants in
-`lib/sandbox-agent-loop.ts` — `QUEUE_WORKER_SOURCE` and `AGENT_LOOP_SOURCE`.
-They are written to the agent's volume and executed with Node.js inside the
-sandbox.
+**Source**: Both are defined as string constants in `lib/sandbox-agent-loop.ts`
+— `QUEUE_WORKER_SOURCE` and `AGENT_LOOP_SOURCE`. They are written to the agent's
+volume and executed with Node.js inside the sandbox.
 
 ---
 
@@ -101,24 +100,24 @@ CLAUDE.md** to adapt its behavior over time.
 
 ### Sections
 
-| Section | Purpose |
-| --- | --- |
-| **Agent Identity** | Name, email address, user's name |
-| **Environment Map** | Paths to inbox, outbox, memories, repos, workspace, secrets, journal |
-| **Core Principle: Adaptive System** | Instructions to create directories, evolve CLAUDE.md, build scripts |
-| **Workflow** | Step-by-step: check inbox → do work → update memories → adapt workspace → schedule → exit |
-| **Memory Organization** | How to structure `memories/*.md` — one file per topic, cross-reference |
-| **TODO.md Format** | Active/Completed/Someday sections with checkbox format |
-| **People / Ideas** | `people/*.md` (one per person), `ideas/*.md` (one per idea) |
-| **Secrets & Env Vars** | `.env.agent` format and security rules (never expose in responses) |
-| **Git & SSH** | Repos in `repos/`, keys in `.ssh/` |
-| **Responding to Tasks** | Write markdown to outbox, use `.files.json` for attachments |
-| **Scheduling** | `schedule.json` and `schedule-manage.json` outbox formats |
-| **Activity Journal** | `activity-log.jsonl` for cross-session patterns, `suggestions-log.jsonl` for review tracking |
-| **Proactive Insights** | Pattern detection heuristics: stale TODOs, repeated themes, ignored suggestions, momentum |
-| **Updating Instructions** | When and how to self-modify CLAUDE.md |
-| **User's Personal Instructions** | Custom preferences (initially empty, agent fills in) |
-| **Workspace Extensions** | Agent-documented custom directories and scripts |
+| Section                             | Purpose                                                                                      |
+| ----------------------------------- | -------------------------------------------------------------------------------------------- |
+| **Agent Identity**                  | Name, email address, user's name                                                             |
+| **Environment Map**                 | Paths to inbox, outbox, memories, repos, workspace, secrets, journal                         |
+| **Core Principle: Adaptive System** | Instructions to create directories, evolve CLAUDE.md, build scripts                          |
+| **Workflow**                        | Step-by-step: check inbox → do work → update memories → adapt workspace → schedule → exit    |
+| **Memory Organization**             | How to structure `memories/*.md` — one file per topic, cross-reference                       |
+| **TODO.md Format**                  | Active/Completed/Someday sections with checkbox format                                       |
+| **People / Ideas**                  | `people/*.md` (one per person), `ideas/*.md` (one per idea)                                  |
+| **Secrets & Env Vars**              | `.env.agent` format and security rules (never expose in responses)                           |
+| **Git & SSH**                       | Repos in `repos/`, keys in `.ssh/`                                                           |
+| **Responding to Tasks**             | Write markdown to outbox, use `.files.json` for attachments                                  |
+| **Scheduling**                      | `schedule.json` and `schedule-manage.json` outbox formats                                    |
+| **Activity Journal**                | `activity-log.jsonl` for cross-session patterns, `suggestions-log.jsonl` for review tracking |
+| **Proactive Insights**              | Pattern detection heuristics: stale TODOs, repeated themes, ignored suggestions, momentum    |
+| **Updating Instructions**           | When and how to self-modify CLAUDE.md                                                        |
+| **User's Personal Instructions**    | Custom preferences (initially empty, agent fills in)                                         |
+| **Workspace Extensions**            | Agent-documented custom directories and scripts                                              |
 
 ### How It's Written to the Volume
 
@@ -134,26 +133,35 @@ file exists and skips writing if it does.
 The agent loop calls the Claude Agent SDK with these tools:
 
 ```javascript
-allowedTools: ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch"]
-permissionMode: "bypassPermissions"
-allowDangerouslySkipPermissions: true
-cwd: HOME  // /home/app
+allowedTools: [
+  "Bash",
+  "Read",
+  "Write",
+  "Edit",
+  "Glob",
+  "Grep",
+  "WebFetch",
+  "WebSearch",
+];
+permissionMode: "bypassPermissions";
+allowDangerouslySkipPermissions: true;
+cwd: HOME; // /home/app
 ```
 
-| Tool | What It Enables |
-| --- | --- |
-| **Bash** | Run any shell command — git, npm, python, curl, apt, etc. |
-| **Read** | Read any file on the filesystem |
-| **Write** | Write/create any file |
-| **Edit** | Apply targeted edits to files (diff-based) |
-| **Glob** | Find files by pattern (e.g., `memories/*.md`) |
-| **Grep** | Search file contents with regex |
-| **WebFetch** | Fetch and process web pages (returns markdown) |
-| **WebSearch** | Search the web for information |
+| Tool          | What It Enables                                           |
+| ------------- | --------------------------------------------------------- |
+| **Bash**      | Run any shell command — git, npm, python, curl, apt, etc. |
+| **Read**      | Read any file on the filesystem                           |
+| **Write**     | Write/create any file                                     |
+| **Edit**      | Apply targeted edits to files (diff-based)                |
+| **Glob**      | Find files by pattern (e.g., `memories/*.md`)             |
+| **Grep**      | Search file contents with regex                           |
+| **WebFetch**  | Fetch and process web pages (returns markdown)            |
+| **WebSearch** | Search the web for information                            |
 
-All tools run with **bypassed permissions** — no user confirmation prompts.
-The sandbox VM itself provides the security boundary (isolated container with
-its own filesystem and network).
+All tools run with **bypassed permissions** — no user confirmation prompts. The
+sandbox VM itself provides the security boundary (isolated container with its
+own filesystem and network).
 
 ---
 
@@ -169,6 +177,7 @@ The queue-worker writes one task file per execution:
 # Research quantum computing
 
 ## Email from: user@example.com
+
 **Subject**: Research quantum computing
 
 Full email body here...
@@ -177,9 +186,10 @@ Full email body here...
 
 Reply by writing your response to a file in .mail/outbox/ named response-42.md
 
-If the user is asking you to schedule something, write schedule.json to .mail/outbox/
-If you need to manage existing scheduled tasks, write schedule-manage.json to .mail/outbox/
-If you want to attach files in your reply, write response-42.files.json to .mail/outbox/
+If the user is asking you to schedule something, write schedule.json to
+.mail/outbox/ If you need to manage existing scheduled tasks, write
+schedule-manage.json to .mail/outbox/ If you want to attach files in your reply,
+write response-42.files.json to .mail/outbox/
 ```
 
 For scheduled tasks, the header reads `## Scheduled Task` instead of the email
@@ -189,14 +199,15 @@ sender line.
 
 The agent writes up to four types of files:
 
-| File | Format | Purpose |
-| --- | --- | --- |
-| `response-{id}.md` | Markdown | Email reply body (converted to HTML by orchestrator) |
-| `response-{id}.files.json` | JSON array of absolute paths | Files to attach to the reply email |
-| `schedule.json` | JSON array of schedule objects | Create new scheduled tasks |
-| `schedule-manage.json` | JSON array of management actions | Cancel or reschedule existing tasks |
+| File                       | Format                           | Purpose                                              |
+| -------------------------- | -------------------------------- | ---------------------------------------------------- |
+| `response-{id}.md`         | Markdown                         | Email reply body (converted to HTML by orchestrator) |
+| `response-{id}.files.json` | JSON array of absolute paths     | Files to attach to the reply email                   |
+| `schedule.json`            | JSON array of schedule objects   | Create new scheduled tasks                           |
+| `schedule-manage.json`     | JSON array of management actions | Cancel or reschedule existing tasks                  |
 
 **Schedule object format**:
+
 ```json
 {
   "title": "Weekly stock report",
@@ -207,10 +218,16 @@ The agent writes up to four types of files:
 ```
 
 **Schedule management format**:
+
 ```json
 [
   { "action": "cancel", "title": "Daily Review & Suggestions" },
-  { "action": "reschedule", "title": "Weekly Report", "new_schedule": "every Friday at 5pm", "new_is_recurring": true }
+  {
+    "action": "reschedule",
+    "title": "Weekly Report",
+    "new_schedule": "every Friday at 5pm",
+    "new_is_recurring": true
+  }
 ]
 ```
 
@@ -256,8 +273,8 @@ Attempt 3: Resume again (or fresh start if no session ID)
 
 On the first SDK message of type `system/init`, the agent captures the
 `session_id`. On retries, it passes this as `queryOpts.resume` so the SDK
-continues the existing conversation rather than starting over. The retry
-prompt tells the agent to check whether it already wrote outbox files.
+continues the existing conversation rather than starting over. The retry prompt
+tells the agent to check whether it already wrote outbox files.
 
 ### Idle Timeout Detection
 
@@ -280,23 +297,24 @@ This prevents the agent from hanging indefinitely on a stuck API call.
 
 The agent loop registers hooks for every SDK lifecycle event:
 
-| Hook | What It Logs |
-| --- | --- |
-| `PreToolUse` | Tool name + summarized input (command preview, file path, search query) |
-| `PostToolUse` | Tool name + result status (ok/ERROR) + response size |
-| `PostToolUseFailure` | Tool name + error message |
-| `Stop` | Stop reason, total turns, last assistant message (truncated to 300 chars) |
-| `Notification` | SDK notification type + message |
-| `SubagentStart` | Subagent ID and type |
-| `SubagentStop` | Subagent ID and transcript path |
-| `SessionEnd` | Session ID |
+| Hook                 | What It Logs                                                              |
+| -------------------- | ------------------------------------------------------------------------- |
+| `PreToolUse`         | Tool name + summarized input (command preview, file path, search query)   |
+| `PostToolUse`        | Tool name + result status (ok/ERROR) + response size                      |
+| `PostToolUseFailure` | Tool name + error message                                                 |
+| `Stop`               | Stop reason, total turns, last assistant message (truncated to 300 chars) |
+| `Notification`       | SDK notification type + message                                           |
+| `SubagentStart`      | Subagent ID and type                                                      |
+| `SubagentStop`       | Subagent ID and transcript path                                           |
+| `SessionEnd`         | Session ID                                                                |
 
-All hooks are wrapped in try/catch to prevent a hook error from breaking the
-SDK generator.
+All hooks are wrapped in try/catch to prevent a hook error from breaking the SDK
+generator.
 
 ### Log Format
 
 All output uses a consistent format:
+
 ```
 [HH:mm:ss.SSS] [turn N/MAX] [event_type] details
 ```
@@ -323,8 +341,7 @@ Status values: `starting` → `running` → `completed` | `failed` | `retrying` 
 
 ### Cycle Result File
 
-Written to `.agent-results/cycle-{timestamp}.json` at the end of each
-execution:
+Written to `.agent-results/cycle-{timestamp}.json` at the end of each execution:
 
 ```json
 {
@@ -337,7 +354,11 @@ execution:
   "result_subtype": null,
   "is_error_result": false,
   "stop_reason": "natural",
-  "last_tool_call": { "name": "Write", "input": ".mail/outbox/response-42.md (1523 chars)", "timestamp": "..." },
+  "last_tool_call": {
+    "name": "Write",
+    "input": ".mail/outbox/response-42.md (1523 chars)",
+    "timestamp": "..."
+  },
   "total_tool_calls": 23,
   "tasks_processed": 1,
   "query_attempts": 1,
@@ -348,9 +369,9 @@ execution:
 
 ### Workspace Snapshot
 
-At the start of each cycle, the agent generates a directory listing of
-`$HOME` (top-level + one level deep, excluding dotfiles except `.env*`). This
-is included in the user prompt so the agent knows about custom directories and
+At the start of each cycle, the agent generates a directory listing of `$HOME`
+(top-level + one level deep, excluding dotfiles except `.env*`). This is
+included in the user prompt so the agent knows about custom directories and
 files it created in previous sessions.
 
 ---
@@ -359,26 +380,27 @@ files it created in previous sessions.
 
 ### Agent Loop (agent-loop.mjs)
 
-| Signal | Behavior |
-| --- | --- |
-| `SIGTERM` | Log state, set `shuttingDown=true`, abort API connection, write heartbeat, exit(143) after 5s grace |
-| `SIGINT` | Same as SIGTERM, exit(130) |
-| `uncaughtException` | Write emergency cycle result to `.agent-results/`, exit(1) |
-| `unhandledRejection` | Log but don't exit (retry loop handles real failures) |
-| `exit` | Log final state (turns, tool calls, shutdown flag) |
-| `beforeExit` | Log event loop drain |
+| Signal               | Behavior                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `SIGTERM`            | Log state, set `shuttingDown=true`, abort API connection, write heartbeat, exit(143) after 5s grace |
+| `SIGINT`             | Same as SIGTERM, exit(130)                                                                          |
+| `uncaughtException`  | Write emergency cycle result to `.agent-results/`, exit(1)                                          |
+| `unhandledRejection` | Log but don't exit (retry loop handles real failures)                                               |
+| `exit`               | Log final state (turns, tool calls, shutdown flag)                                                  |
+| `beforeExit`         | Log event loop drain                                                                                |
 
 ### Queue Worker (queue-worker.mjs)
 
-| Signal | Behavior |
-| --- | --- |
-| `SIGTERM` | Clear heartbeat timer, send `worker_stopped` callback (reason: "terminated"), exit(143) |
-| `SIGINT` | Clear heartbeat timer, send `worker_stopped` callback (reason: "interrupted"), exit(130) |
+| Signal    | Behavior                                                                                 |
+| --------- | ---------------------------------------------------------------------------------------- |
+| `SIGTERM` | Clear heartbeat timer, send `worker_stopped` callback (reason: "terminated"), exit(143)  |
+| `SIGINT`  | Clear heartbeat timer, send `worker_stopped` callback (reason: "interrupted"), exit(130) |
 
 ### Hard Timeout
 
 The queue-worker enforces a hard timeout on the agent-loop child process:
 `EXECUTION_TIMEOUT_S + 30 seconds`. If the child hasn't exited by then:
+
 1. Send SIGTERM
 2. Wait 5 seconds
 3. Send SIGKILL
@@ -396,6 +418,7 @@ happens through several mechanisms:
 ### Self-Modifying CLAUDE.md
 
 The agent edits its own instruction file to:
+
 - Add custom workflows it discovers
 - Document new directories and scripts it creates
 - Update the "User's Personal Instructions" section with standing preferences
@@ -422,6 +445,7 @@ The agent reads the **last 30 entries** of the activity log (via `tail` or
 ### Post-Work Adaptation
 
 After completing the main task, the agent's prompt includes instructions to:
+
 1. Append a journal entry to `activity-log.jsonl`
 2. Consider whether the cycle revealed patterns worth adapting to
 3. Make small workspace improvements (new directories, updated CLAUDE.md,
@@ -433,34 +457,34 @@ After completing the main task, the agent's prompt includes instructions to:
 
 ### Agent Loop
 
-| Constant | Default | Source | Configurable |
-| --- | --- | --- | --- |
-| Model | `claude-sonnet-4-6` | `AGENT_MODEL` env var | Per-system |
-| Max turns | 100 | `AGENT_MAX_TURNS` env var | Per-user (`max_turns_per_execution`) |
-| Execution timeout | 1200s (20min) | `AGENT_EXECUTION_TIMEOUT_S` env var | Per-user (`execution_timeout_seconds`) |
-| Idle timeout | min(5min, 50% of exec timeout) | Computed | Derived from exec timeout |
-| Query retries | 3 | Hardcoded | No |
-| Retry backoff | 5s, 15s, 30s | Hardcoded | No |
-| SDK version | `@anthropic-ai/claude-agent-sdk@0.2.71` | `package.json` | Per-deployment |
+| Constant          | Default                                 | Source                              | Configurable                           |
+| ----------------- | --------------------------------------- | ----------------------------------- | -------------------------------------- |
+| Model             | `claude-sonnet-4-6`                     | `AGENT_MODEL` env var               | Per-system                             |
+| Max turns         | 100                                     | `AGENT_MAX_TURNS` env var           | Per-user (`max_turns_per_execution`)   |
+| Execution timeout | 1200s (20min)                           | `AGENT_EXECUTION_TIMEOUT_S` env var | Per-user (`execution_timeout_seconds`) |
+| Idle timeout      | min(5min, 50% of exec timeout)          | Computed                            | Derived from exec timeout              |
+| Query retries     | 3                                       | Hardcoded                           | No                                     |
+| Retry backoff     | 5s, 15s, 30s                            | Hardcoded                           | No                                     |
+| SDK version       | `@anthropic-ai/claude-agent-sdk@0.2.71` | `package.json`                      | Per-deployment                         |
 
 ### Queue Worker
 
-| Constant | Default | Source | Configurable |
-| --- | --- | --- | --- |
-| Poll interval | 2000ms | Hardcoded | No |
-| Heartbeat interval | 10000ms | Hardcoded | No |
-| Log flush interval | 5000ms | Hardcoded | No |
-| Idle timeout | 60000ms (60s) | `EMAILAGENT_WORKER_IDLE_TIMEOUT_MS` env var | Per-system |
-| Hard timeout | exec timeout + 30s | Computed | Derived from exec timeout |
-| Log chunk buffer | 200KB max | Hardcoded | No |
+| Constant           | Default            | Source                                      | Configurable              |
+| ------------------ | ------------------ | ------------------------------------------- | ------------------------- |
+| Poll interval      | 2000ms             | Hardcoded                                   | No                        |
+| Heartbeat interval | 10000ms            | Hardcoded                                   | No                        |
+| Log flush interval | 5000ms             | Hardcoded                                   | No                        |
+| Idle timeout       | 60000ms (60s)      | `EMAILAGENT_WORKER_IDLE_TIMEOUT_MS` env var | Per-system                |
+| Hard timeout       | exec timeout + 30s | Computed                                    | Derived from exec timeout |
+| Log chunk buffer   | 200KB max          | Hardcoded                                   | No                        |
 
 ### Orchestrator-Side Thresholds
 
-| Constant | Value | Used By |
-| --- | --- | --- |
-| Worker heartbeat stale | 45s | Dispatch fast path check, sandbox monitor |
-| Stuck execution timeout | 45min | Sandbox monitor cron |
-| Sandbox warm lifetime | max(60min, exec timeout + 15min) | Sandbox creation |
+| Constant                | Value                            | Used By                                   |
+| ----------------------- | -------------------------------- | ----------------------------------------- |
+| Worker heartbeat stale  | 45s                              | Dispatch fast path check, sandbox monitor |
+| Stuck execution timeout | 45min                            | Sandbox monitor cron                      |
+| Sandbox warm lifetime   | max(60min, exec timeout + 15min) | Sandbox creation                          |
 
 ---
 
@@ -468,18 +492,18 @@ After completing the main task, the agent's prompt includes instructions to:
 
 These are set by the orchestrator when spawning the queue-worker:
 
-| Variable | Purpose |
-| --- | --- |
-| `HOME` | Agent volume mount point (`/home/app`) |
-| `ANTHROPIC_API_KEY` | Claude API key (from orchestrator env) |
-| `AGENT_MODEL` | Model to use (default: `claude-sonnet-4-6`) |
-| `AGENT_MAX_TURNS` | Max turns per execution |
-| `AGENT_EXECUTION_TIMEOUT` | Execution timeout in seconds |
-| `EMAILAGENT_CALLBACK_URL` | Orchestrator callback endpoint URL |
-| `EMAILAGENT_CALLBACK_SECRET` | Shared secret for callback auth |
-| `EMAILAGENT_SANDBOX_ID` | Sandbox ID (for callback payloads) |
-| `EMAILAGENT_AGENT_ID` | Agent ID (for callback payloads) |
-| `EMAILAGENT_WORKER_IDLE_TIMEOUT_MS` | Worker idle timeout |
+| Variable                            | Purpose                                     |
+| ----------------------------------- | ------------------------------------------- |
+| `HOME`                              | Agent volume mount point (`/home/app`)      |
+| `ANTHROPIC_API_KEY`                 | Claude API key (from orchestrator env)      |
+| `AGENT_MODEL`                       | Model to use (default: `claude-sonnet-4-6`) |
+| `AGENT_MAX_TURNS`                   | Max turns per execution                     |
+| `AGENT_EXECUTION_TIMEOUT`           | Execution timeout in seconds                |
+| `EMAILAGENT_CALLBACK_URL`           | Orchestrator callback endpoint URL          |
+| `EMAILAGENT_CALLBACK_SECRET`        | Shared secret for callback auth             |
+| `EMAILAGENT_SANDBOX_ID`             | Sandbox ID (for callback payloads)          |
+| `EMAILAGENT_AGENT_ID`               | Agent ID (for callback payloads)            |
+| `EMAILAGENT_WORKER_IDLE_TIMEOUT_MS` | Worker idle timeout                         |
 
 Additionally, the agent-loop loads user-provided variables from
 `$HOME/.env.agent` at boot (standard dotenv format). System variables take

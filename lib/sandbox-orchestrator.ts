@@ -538,7 +538,10 @@ export async function preCreateExecution(
   user: UserV2,
   agent: AgentV2,
   task: SandboxTaskInput,
-  trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
+  trigger: {
+    type: "email" | "scheduled_task" | "admin" | "voice";
+    id?: string;
+  },
 ): Promise<number> {
   return await logSandboxExecution({
     userId: user.id,
@@ -554,7 +557,10 @@ export async function executeSandboxTask(
   user: UserV2,
   agent: AgentV2,
   task: SandboxTaskInput,
-  trigger: { type: "email" | "scheduled_task" | "admin"; id?: string },
+  trigger: {
+    type: "email" | "scheduled_task" | "admin" | "voice";
+    id?: string;
+  },
   retryCount = 0,
   existingExecutionId?: number,
 ): Promise<SandboxTaskResult> {
@@ -1170,7 +1176,7 @@ export interface QueueTaskItem {
   executionId: number;
   agentId: number;
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice";
   triggerId: string | null;
   title: string;
   description: string;
@@ -1487,7 +1493,7 @@ export async function dispatchSandboxTask(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin";
+    type: "email" | "scheduled_task" | "admin" | "voice";
     triggerId?: string | null;
   },
   baseUrl: string,
@@ -1528,7 +1534,7 @@ async function _crossIsolateEnqueue(
   user: UserV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin";
+    type: "email" | "scheduled_task" | "admin" | "voice";
     triggerId?: string | null;
   },
   executionId: number,
@@ -1625,7 +1631,7 @@ async function _dispatchSandboxTaskInner(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin";
+    type: "email" | "scheduled_task" | "admin" | "voice";
     triggerId?: string | null;
   },
   baseUrl: string,

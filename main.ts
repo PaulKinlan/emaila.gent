@@ -26,6 +26,8 @@
  *   POST   /api/execution/:id/retry — Retry a failed/timed-out execution
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
+ *   GET  /voice               — Voice task interface
+ *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
  *   POST /internal/sandbox-callback — Sandbox worker callback
  *   POST /webhook/email       — Resend inbound email webhook
  *   GET  /healthz             — Health check
@@ -36,6 +38,8 @@
 
 import sql from "./db/client.ts";
 import {
+  checkDailySpendLimit,
+  checkEmailRateLimit,
   deleteAgent,
   deleteScheduledTask,
   deleteScheduledTaskAdmin,
@@ -81,6 +85,7 @@ import {
   magicLinkSentPage,
   redirect,
   streamingHtmlResponse,
+  voicePage,
 } from "./lib/pages.ts";
 import {
   dispatchSandboxTask,
@@ -103,6 +108,7 @@ import {
   processPendingEmailsForUser,
   sendWelcomeEmail,
 } from "./email-handler.ts";
+import Anthropic from "@anthropic-ai/sdk";
 import { runScheduledTasks } from "./task-runner.ts";
 import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
 import { monitorSandboxes } from "./sandbox-monitor.ts";
@@ -700,6 +706,194 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       }
 
       return jsonResponse({ ok: true });
+    }
+
+    // ============ VOICE TASK INTERFACE ============
+
+    if (url.pathname === "/voice") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const agents = await getUserAgents(user.id);
+      return htmlResponse(voicePage(user, agents));
+    }
+
+    if (url.pathname === "/api/voice/task" && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      let body: {
+        text?: string;
+        agentId?: number;
+        history?: Array<{ role: string; content: string }>;
+      };
+      try {
+        body = await req.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON" }, 400);
+      }
+
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text) {
+        return jsonResponse({ error: "No text provided" }, 400);
+      }
+
+      const agentId = typeof body.agentId === "number" ? body.agentId : NaN;
+      if (isNaN(agentId)) {
+        return jsonResponse({ error: "Invalid agentId" }, 400);
+      }
+
+      // Verify agent belongs to user
+      const agent = await getAgentById(agentId);
+      if (!agent || agent.user_id !== user.id) {
+        return jsonResponse({ error: "Agent not found" }, 404);
+      }
+
+      // Rate limit + spend limit checks
+      const rateCheck = await checkEmailRateLimit(
+        user.id,
+        user.rate_limit_per_hour as number | null,
+      );
+      if (!rateCheck.allowed) {
+        return jsonResponse({
+          error:
+            `Rate limit exceeded (${rateCheck.count}/${rateCheck.limit} per hour)`,
+        }, 429);
+      }
+
+      const spendCheck = await checkDailySpendLimit(
+        user.id,
+        user.daily_spend_limit_usd as number | null,
+      );
+      if (!spendCheck.allowed) {
+        return jsonResponse({
+          error: `Daily spend limit reached ($${spendCheck.spent.toFixed(2)}/$${
+            spendCheck.limit.toFixed(2)
+          })`,
+        }, 429);
+      }
+
+      // Build conversation for Haiku
+      const history = Array.isArray(body.history) ? body.history : [];
+      const systemPrompt =
+        `You are a quick voice intake assistant for an email-based AI agent called "${agent.agent_name}".
+The user is speaking to you to post tasks or log things for their agent to handle.
+
+If the user's request is clear enough to act on:
+1. Output a <task> block with JSON: {"title": "short title", "description": "full description with context"}
+2. Then write a brief spoken acknowledgment (1-2 sentences, warm and concise)
+
+If the request is unclear or ambiguous, ask ONE short clarifying question. No <task> block.
+
+Rules:
+- Keep responses under 2 sentences — they will be spoken aloud
+- Never do the task yourself — just extract what the agent should do
+- Include any context the user mentioned in the description
+- The agent is a capable AI with bash, web search, file editing, and email tools`;
+
+      const messages: Array<{ role: "user" | "assistant"; content: string }> =
+        [];
+      for (const msg of history) {
+        if (
+          (msg.role === "user" || msg.role === "assistant") &&
+          typeof msg.content === "string"
+        ) {
+          messages.push({
+            role: msg.role as "user" | "assistant",
+            content: msg.content,
+          });
+        }
+      }
+      messages.push({ role: "user", content: text });
+
+      try {
+        const anthropic = new Anthropic();
+        const response = await anthropic.messages.create({
+          model: "claude-haiku-4-5-20251001",
+          max_tokens: 300,
+          system: systemPrompt,
+          messages,
+        });
+
+        const responseText = response.content
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("") || "";
+
+        // Check for <task> block
+        const taskMatch = responseText.match(
+          /<task>\s*(\{[\s\S]*?\})\s*<\/task>/,
+        );
+
+        if (taskMatch) {
+          let taskData: { title?: string; description?: string };
+          try {
+            taskData = JSON.parse(taskMatch[1]);
+          } catch {
+            return jsonResponse({
+              response: responseText.replace(/<task>[\s\S]*?<\/task>/g, "")
+                .trim() || "I had trouble understanding. Could you try again?",
+              dispatched: false,
+              needsClarification: true,
+            });
+          }
+
+          const title = typeof taskData.title === "string"
+            ? taskData.title.trim()
+            : "Voice task";
+          const description = typeof taskData.description === "string"
+            ? taskData.description.trim()
+            : text;
+
+          // Dispatch to sandbox
+          const task = {
+            title,
+            description,
+            context: user.email,
+          };
+          const trigger = {
+            type: "voice" as const,
+            triggerId: null,
+          };
+
+          const result = await dispatchSandboxTask(
+            user,
+            agent,
+            task,
+            trigger,
+            baseUrl,
+          );
+
+          const spokenResponse = responseText
+            .replace(/<task>[\s\S]*?<\/task>/g, "")
+            .trim() || `Got it — I've sent that to ${agent.agent_name}.`;
+
+          console.log(
+            `🎤 Voice task dispatched: user=${user.email} agent=${agent.agent_name} execution=${result.executionId}`,
+          );
+
+          return jsonResponse({
+            response: spokenResponse,
+            dispatched: true,
+            executionId: result.executionId,
+            needsClarification: false,
+          });
+        }
+
+        // No task block — clarification needed
+        return jsonResponse({
+          response: responseText.trim() ||
+            "Could you tell me more about what you'd like done?",
+          dispatched: false,
+          needsClarification: true,
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Voice task error: ${errMsg}`);
+        return jsonResponse({
+          error: "Failed to process voice task",
+        }, 500);
+      }
     }
 
     // ============ ADMIN ROUTES ============
