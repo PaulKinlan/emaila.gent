@@ -724,6 +724,13 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       const user = await getSessionUser(req);
       if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
 
+      if (user.status !== "verified") {
+        return jsonResponse({
+          error:
+            "Please verify your email before using voice tasks. Check your inbox for a verification link.",
+        }, 403);
+      }
+
       let body: {
         text?: string;
         agentId?: number;
@@ -775,16 +782,17 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         }, 429);
       }
 
-      // Rate-limit voice intake turns separately (max 30 per hour to prevent
-      // unbounded Haiku calls that don't create sandbox_executions rows)
-      const VOICE_INTAKE_LIMIT_PER_HOUR = 30;
+      // Rate-limit voice intake turns against the user's per-hour limit.
+      // Combined sandbox_executions + voice_intake_log must not exceed the cap.
       const voiceIntakeCheck = await checkVoiceIntakeRateLimit(
         user.id,
-        VOICE_INTAKE_LIMIT_PER_HOUR,
+        rateCheck.limit - rateCheck.count,
       );
       if (!voiceIntakeCheck.allowed) {
         return jsonResponse({
-          error: "Voice intake limit reached. Please try again later.",
+          error: `Rate limit exceeded (${
+            rateCheck.count + voiceIntakeCheck.count
+          }/${rateCheck.limit} per hour)`,
         }, 429);
       }
 

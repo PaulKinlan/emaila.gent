@@ -1835,6 +1835,12 @@ export function voicePage(
       var isListening = false;
       var isProcessing = false;
 
+      agentSelect.addEventListener('change', function() {
+        conversationHistory = [];
+        transcript.innerHTML = '';
+        setStatus('Agent changed. Click the mic to start a new task.');
+      });
+
       var recognition = new SpeechRecognition();
       recognition.continuous = false;
       recognition.interimResults = false;
