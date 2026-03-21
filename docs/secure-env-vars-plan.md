@@ -10,7 +10,7 @@ Move user secrets/env vars from plain-text `.env.agent` files on the volume to e
 
 2. **Host-restricted secrets** (`type: 'secret'`) — Injected via `Sandbox.create({ secrets: {...} })`. Value NEVER in `process.env` — only materialized on outbound HTTP requests to approved hosts. For API keys (OpenAI, Stripe, etc.).
 
-## 1. Database Schema (schema v9)
+## 1. Database Schema (next schema bump, currently v8 → v9)
 
 New table `agent_env_vars`:
 
@@ -46,7 +46,11 @@ agent_env_vars (
 
 ## 4. Env Var Name Sanitization (`lib/env-sanitize.ts`)
 
-Blocklist of dangerous variable names that could enable code injection:
+Two layers of validation:
+
+**Layer 1: Format allowlist** — Names must match `/^[A-Z_][A-Z0-9_]*$/` (shell-safe identifiers only). Rejects names like `MY-VAR`, `my key`, `123ABC` that can't be reliably referenced as `$VAR_NAME` in shell commands.
+
+**Layer 2: Blocklist** of dangerous variable names that could enable code injection:
 - `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `PROMPT_COMMAND`
 - `LD_PRELOAD`, `LD_LIBRARY_PATH`
 - `NODE_OPTIONS`, `NODE_PATH`
@@ -89,6 +93,7 @@ Add an "Environment Variables" section to the agent detail or dashboard page:
 - "Add Variable" form: name input, value input (password field), type dropdown, hosts input (comma-separated, shown only for type=secret)
 - Inline validation for blocked names
 - When type is "secret", require at least one allowed host
+- **Host validation**: Normalize and validate `allowed_hosts` entries — must be hostname-only (no scheme, no path), lowercased, no wildcards unless explicitly supported. Reject malformed entries like `https://api.example.com` (should be `api.example.com`) or empty strings
 
 ## 8. Email-Based Secret Management (keep as fallback)
 
@@ -97,7 +102,15 @@ Keep the current `.env.agent` approach working. The agent can still read `.env.a
 - Tell the agent that env vars set via the dashboard are preferred
 - For email-based secrets, the agent still writes to `.env.agent` as before
 - Note that `.env.agent` vars are less secure (visible in the volume)
-- Dashboard-managed vars take precedence (set at sandbox level before `.env.agent` is loaded)
+- Dashboard-managed plain env vars (`type: 'env'`) take precedence because they are set at the sandbox level before `loadUserEnv()` runs (and `loadUserEnv()` skips keys already in `process.env`)
+
+**Important: `.env.agent` conflict with host-restricted secrets (`type: 'secret'`)**
+
+For `type: 'secret'` vars, the dashboard value is injected via the SDK secrets API and never appears in `process.env`. This means if a user migrates e.g. `OPENAI_API_KEY` to a dashboard secret but leaves the old line in `.env.agent`, `loadUserEnv()` will still load the stale plaintext value into `process.env`. To prevent this:
+
+- Modify `loadUserEnv()` to accept a set of dashboard-managed var names (passed via a well-known file or env var at sandbox creation, e.g. `MANAGED_ENV_VARS=OPENAI_API_KEY,STRIPE_KEY`)
+- `loadUserEnv()` skips any key that is in the managed set, even if it's not in `process.env`
+- The agent's CLAUDE.md instructions should tell the agent to remove lines from `.env.agent` when the user adds them via the dashboard
 
 ## 9. Migration Strategy
 
