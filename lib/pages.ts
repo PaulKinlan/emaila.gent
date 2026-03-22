@@ -2079,7 +2079,9 @@ export function voicePage(
             conversationHistory = [];
             setStatus('Task sent! Click the mic for another.');
           } else if (data.needsClarification) {
-            setStatus('Click the mic to respond');
+            startRecognitionWithVisualizer(function() {
+              setStatus('Click the mic to respond');
+            });
           } else {
             setStatus('Click the mic to continue');
           }
