@@ -1885,7 +1885,7 @@ export function voicePage(
       <div class="voice-transcript" id="transcript"></div>
 
       <div class="voice-controls">
-        <button class="mic-btn" id="mic-btn" title="Tap or hold to speak" aria-label="Microphone">
+        <button class="mic-btn" id="mic-btn" title="Tap or hold to speak (Shift on desktop)" aria-label="Microphone">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
             <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
@@ -1893,7 +1893,7 @@ export function voicePage(
             <line x1="8" y1="23" x2="16" y2="23"></line>
           </svg>
         </button>
-        <div class="voice-status" id="voice-status">Tap or hold the mic to speak</div>
+        <div class="voice-status" id="voice-status"></div>
         <button class="voice-new-btn" id="new-task-btn" style="display:none;">New task</button>
       </div>
     </div>
@@ -1925,6 +1925,12 @@ export function voicePage(
       var liveBar = document.getElementById('voice-live-bar');
       var liveText = document.getElementById('voice-live-text');
 
+      var hasKeyboard = window.matchMedia('(pointer: fine)').matches;
+      var idleHint = hasKeyboard
+        ? 'Tap the mic or hold Shift to speak'
+        : 'Tap or hold the mic to speak';
+      var tapHint = hasKeyboard ? 'Tap the mic or press Shift' : 'Tap the mic';
+
       // Preload UI sounds
       var beepSound = new Audio('/audio/beep.wav');
       var boopSound = new Audio('/audio/boop.wav');
@@ -1942,6 +1948,8 @@ export function voicePage(
       var pttRestartCount = 0;    // auto-restart loop protection
       var pttRestartWindowStart = 0;
       var pttRestartedFromError = false; // prevents double restart from error+end pair
+
+      statusEl.textContent = idleHint;
 
       // Keep micPermissionGranted in sync with actual permission state
       // so it resets if the user revokes mic access after granting it
@@ -1967,7 +1975,7 @@ export function voicePage(
         agentSelect.addEventListener('change', function() {
           conversationHistory = [];
           transcript.innerHTML = '';
-          setStatus('Agent changed. Tap or hold the mic to start a new task.');
+          setStatus('Agent changed. ' + idleHint + '.');
         });
       }
 
@@ -1992,7 +2000,7 @@ export function voicePage(
         conversationHistory = [];
         transcript.innerHTML = '';
         newTaskBtn.style.display = 'none';
-        setStatus('Tap or hold the mic to speak');
+        setStatus(idleHint);
       }
 
       newTaskBtn.addEventListener('click', resetConversation);
@@ -2311,7 +2319,7 @@ export function voicePage(
         }
 
         if (!isProcessing) {
-          setStatus('Tap or hold the mic to speak');
+          setStatus(idleHint);
         }
       };
 
@@ -2374,7 +2382,7 @@ export function voicePage(
           setStatus('No speech detected. Try again.');
         } else if (event.error === 'not-allowed') {
           if (micPermissionGranted) {
-            setStatus('Tap the mic to continue.');
+            setStatus(tapHint + ' to continue.');
           } else {
             setStatus('Microphone access denied. Please allow mic access.');
             statusEl.classList.add('voice-error');
@@ -2384,7 +2392,7 @@ export function voicePage(
           statusEl.classList.add('voice-error');
         } else if (event.error === 'aborted') {
           if (!isProcessing) {
-            setStatus('Tap or hold the mic to speak');
+            setStatus(idleHint);
           }
         } else {
           setStatus('Error: ' + event.error);
@@ -2497,7 +2505,7 @@ export function voicePage(
           if (data.error) {
             addMessage('system', 'Error: ' + data.error);
             conversationHistory.pop();
-            setStatus('Tap the mic to try again');
+            setStatus(tapHint + ' to try again');
             return;
           }
 
@@ -2508,11 +2516,11 @@ export function voicePage(
             addMessage('system', 'Task dispatched — check your email for results.');
             newTaskBtn.style.display = 'inline-block';
             conversationHistory = [];
-            setStatus('Task sent! Tap the mic for another.');
+            setStatus('Task sent! ' + tapHint + ' for another.');
           } else if (data.needsClarification) {
-            setStatus('Tap the mic to respond');
+            setStatus(tapHint + ' to respond');
           } else {
-            setStatus('Tap the mic to continue');
+            setStatus(tapHint + ' to continue');
           }
         })
         .catch(function(err) {
@@ -2521,7 +2529,7 @@ export function voicePage(
           micBtn.disabled = false;
           conversationHistory.pop();
           addMessage('system', 'Network error. Please try again.');
-          setStatus('Tap the mic to try again');
+          setStatus(tapHint + ' to try again');
         });
       }
     })();
