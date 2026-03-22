@@ -1901,6 +1901,7 @@ export function voicePage(
       var micPermissionGranted = false;
       var pttActive = false;       // true while PTT button held — accumulate speech
       var pttAccumulated = '';     // buffered final transcripts during PTT
+      var pttRestarting = false;   // true during abort+restart to upgrade to continuous
 
       // Keep micPermissionGranted in sync with actual permission state
       // so it resets if the user revokes mic access after granting it
@@ -2006,6 +2007,13 @@ export function voicePage(
           if (!isListening) {
             recognition.continuous = true; // don't stop on pauses during PTT
             startRecognitionWithVisualizer();
+          } else {
+            // Already listening from a tap — upgrade to continuous mode.
+            // Must restart recognition for the continuous flag to take effect.
+            pttRestarting = true;
+            recognition.abort();
+            recognition.continuous = true;
+            startRecognitionWithVisualizer();
           }
         }, pttThreshold);
       });
@@ -2089,8 +2097,15 @@ export function voicePage(
       };
 
       recognition.onend = function() {
-        console.log('[Voice] onend, pttActive=' + pttActive);
+        console.log('[Voice] onend, pttActive=' + pttActive + ', pttRestarting=' + pttRestarting);
         isListening = false;
+
+        // If we're restarting to upgrade to continuous mode, skip cleanup
+        if (pttRestarting) {
+          pttRestarting = false;
+          return;
+        }
+
         recognition.continuous = false; // reset for tap-toggle mode
 
         // Normal end (tap-toggle, or PTT button was released)
@@ -2122,6 +2137,13 @@ export function voicePage(
       recognition.onerror = function(event) {
         console.log('[Voice] onerror:', event.error);
         isListening = false;
+
+        // If restarting to upgrade to continuous, ignore the abort error
+        if (pttRestarting && event.error === 'aborted') {
+          return;
+        }
+        pttRestarting = false;
+
         recognition.continuous = false; // reset for tap-toggle mode
         micBtn.classList.remove('listening');
         liveBar.classList.remove('active');
