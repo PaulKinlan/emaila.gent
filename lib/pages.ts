@@ -1931,6 +1931,12 @@ export function voicePage(
         : 'Tap or hold the mic to speak';
       var tapHint = hasKeyboard ? 'Tap the mic or press Shift' : 'Tap the mic';
 
+      // Preload UI sounds
+      var beepSound = new Audio('/audio/beep.wav');
+      var boopSound = new Audio('/audio/boop.wav');
+      beepSound.preload = 'auto';
+      boopSound.preload = 'auto';
+
       var conversationHistory = [];
       var isListening = false;
       var isProcessing = false;
@@ -2234,6 +2240,8 @@ export function voicePage(
         micBtn.classList.add('listening');
         statusEl.classList.remove('voice-error');
         setStatus('Listening...');
+        beepSound.currentTime = 0;
+        beepSound.play().catch(function() {});
         // Don't reset live text if we have accumulated PTT text
         if (!pttAccumulated) {
           liveText.textContent = 'Listening...';
@@ -2290,6 +2298,8 @@ export function voicePage(
         // Normal end (tap-toggle, or PTT button was released)
         micBtn.classList.remove('listening');
         liveBar.classList.remove('active');
+        boopSound.currentTime = 0;
+        boopSound.play().catch(function() {});
 
         // Flush accumulated PTT text if any
         if (pttAccumulated.trim()) {
