@@ -116,6 +116,7 @@ import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
 import { monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
+const BASE_URL_ENV = Deno.env.get("BASE_URL");
 
 // ============ DATABASE INITIALIZATION ============
 // Run once at isolate startup (top-level await) so that all request
@@ -635,8 +636,8 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         context: execUser.email,
       };
       const retryTrigger = {
-        type: "email" as const,
-        triggerId: execution.trigger_id as string | null,
+        type: "admin" as const,
+        triggerId: null,
       };
 
       const result = await dispatchSandboxTask(
@@ -644,7 +645,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         agent,
         retryTask,
         retryTrigger,
-        baseUrl,
+        BASE_URL_ENV || baseUrl,
       );
 
       return jsonResponse({
@@ -918,7 +919,7 @@ Rules:
             agent,
             task,
             trigger,
-            baseUrl,
+            BASE_URL_ENV || baseUrl,
           );
 
           const spokenResponse = responseText.trim() ||
