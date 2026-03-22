@@ -1173,17 +1173,27 @@ export async function handleSandboxCallback(
       const suffix = triggerType === "scheduled_task"
         ? "\n\nI'll try again if this is a recurring task."
         : "";
+      const body = finalStatus === "timeout"
+        ? `My work on "${taskTitle}" timed out before I could finish.${
+          payload.error ? `\n\nDetails: ${payload.error}` : ""
+        }${suffix}`
+        : `I encountered an error while working on "${taskTitle}":\n\n${
+          payload.error || "Unknown error"
+        }${suffix}`;
       try {
         await sendEmail({
           from: `${agentName} <${agentAddress}>`,
           to: userEmail,
           subject: `Task ${statusLabel}: ${taskTitle}`,
           replyTo: agentAddress,
-          text: `I encountered an error while working on "${taskTitle}":\n\n${
-            payload.error || "Unknown error"
-          }${suffix}`,
+          text: body,
         });
-      } catch { /* silently fail */ }
+      } catch (notifyErr) {
+        console.error(
+          `📧 Failed to send ${finalStatus} notification for execution ${executionId} to ${userEmail}:`,
+          notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+        );
+      }
     }
     return;
   }
