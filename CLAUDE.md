@@ -9,10 +9,23 @@ Sandboxes with full Linux tooling.
 
 > **Deep-dive docs**: See `docs/architecture/` for detailed design documents on
 > individual components. Start with
+> [deno-deploy-isolate-model.md](docs/architecture/deno-deploy-isolate-model.md)
+> to understand the isolate execution model and why in-memory state is unreliable
+> across requests. Then read
 > [task-lifecycle.md](docs/architecture/task-lifecycle.md) for the full dispatch
-> → execution → callback → reply flow, then
+> → execution → callback → reply flow, and
 > [agent-loop.md](docs/architecture/agent-loop.md) for what happens inside the
 > sandbox (system prompt, tools, retry logic, workspace adaptation).
+>
+> **Critical constraint**: Deno Deploy runs code in ephemeral, stateless V8
+> isolates. Each request may hit a different isolate. **In-memory state
+> (module-level Maps, locks, flags, caches) is not shared between isolates and
+> can vanish at any time.** Any state that must be consistent across requests —
+> locks, dedup, rate limits, execution tracking — must live in PostgreSQL. We use
+> in-memory state only as a performance optimization with database fallbacks for
+> correctness. See the
+> [isolate model doc](docs/architecture/deno-deploy-isolate-model.md) for the
+> full decision framework.
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
@@ -126,6 +139,7 @@ emaila.gent/
   README.md                    — Project overview
   docs/
     architecture/
+      deno-deploy-isolate-model.md — Deep-dive: isolate execution model, state management, synchronization
       task-lifecycle.md        — Deep-dive: dispatch → execution → callbacks → reply
       agent-loop.md            — Deep-dive: system prompt, tools, retry logic, workspace adaptation
   main.ts                      — HTTP server: routes, auth, dashboard, cron (Deno Deploy entry)
