@@ -340,8 +340,9 @@ async function healthCheckSandbox(sandbox: Sandbox): Promise<boolean> {
 }
 
 /**
- * Compute sandbox lifetime string from execution timeout.
+ * Compute sandbox timeout string from execution timeout.
  * Adds 15-minute buffer beyond the execution timeout, with a minimum of 60 minutes.
+ * Returns a duration string (e.g. "60m") for the Sandbox.create({ timeout }) option.
  */
 function computeSandboxLifetime(effectiveTimeoutMs: number): string {
   const timeoutMinutes = Math.ceil(effectiveTimeoutMs / (60 * 1000));
@@ -404,7 +405,7 @@ async function getOrCreateSandbox(
   );
   const sandbox = await Sandbox.create({
     region: VOLUME_REGION,
-    lifetime: sandboxLifetime,
+    timeout: sandboxLifetime,
     labels,
     env: {
       HOME: USER_HOME,
@@ -428,7 +429,7 @@ async function getOrCreateSandbox(
   });
 
   console.log(
-    `✨ Created new sandbox ${sandbox.id} for agent ${agent.id} (lifetime: ${sandboxLifetime})`,
+    `✨ Created new sandbox ${sandbox.id} for agent ${agent.id} (timeout: ${sandboxLifetime})`,
   );
   await updateAgentSandboxId(agent.id, sandbox.id);
   return { sandbox, isNew: true };
@@ -1248,7 +1249,7 @@ async function connectOrCreateWorkerSandbox(
 
   const sandbox = await Sandbox.create({
     region: VOLUME_REGION,
-    lifetime: sandboxLifetime,
+    timeout: sandboxLifetime,
     labels: {
       "user-id": String(user.id),
       "agent-id": String(agent.id),
@@ -1289,6 +1290,8 @@ export async function closeAgentWorkerSandbox(
       if (shouldKill) {
         await entry.sandbox.kill();
       } else {
+        // close() drops the WebSocket but the sandbox VM keeps running
+        // (as long as it was created with an explicit timeout, not "session").
         await entry.sandbox.close();
       }
       return;
@@ -1874,13 +1877,12 @@ async function _dispatchSandboxTaskInner(
       `[${tid}] Worker spawned: pid=${workerChild.pid} sandbox=${sandboxId}`,
     );
 
-    // Explicitly close the sandbox connection so the Deno Deploy isolate
-    // can shut down cleanly without dragging the sandbox VM with it.
-    // The sandbox VM continues running independently with its configured
-    // lifetime (60+ min). The worker sends logs via HTTP callbacks to
-    // /internal/sandbox-callback, not via the WebSocket stream.
-    // Previous behavior: fire-and-forget stream forwarding that broke when
-    // the isolate shut down anyway, potentially causing sandbox termination.
+    // Drop the WebSocket connection — the sandbox VM keeps running independently
+    // with its configured timeout (60+ min). The worker sends logs via HTTP
+    // callbacks to /internal/sandbox-callback, not via the WebSocket.
+    // NOTE: close() only drops the WebSocket when the sandbox was created with
+    // an explicit timeout (e.g. "60m"). With timeout: "session" (or the default),
+    // close() would destroy the sandbox — so we MUST use timeout: in create().
     runningWorkers.delete(freshAgent.id);
     try {
       await sandbox.close();
