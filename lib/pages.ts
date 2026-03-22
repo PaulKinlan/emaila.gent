@@ -1704,6 +1704,8 @@ export function voicePage(
   user: UserV2,
   agents: AgentV2[],
 ): string {
+  const singleAgent = agents.length === 1;
+  const defaultAgent = agents.find((a) => a.is_default) || agents[0];
   const agentOptions = agents
     .map(
       (a) =>
@@ -1822,9 +1824,13 @@ export function voicePage(
       <h1 style="margin-bottom: 4px;">Voice</h1>
       <p class="subtitle">Speak to post tasks to your agent. Tasks are dispatched automatically once your request is clear enough.</p>
 
-      <div class="voice-agent-select">
+      ${
+    singleAgent
+      ? `<input type="hidden" id="voice-agent" value="${defaultAgent?.id ?? ""}">`
+      : `<div class="voice-agent-select">
         <select id="voice-agent">${agentOptions}</select>
-      </div>
+      </div>`
+  }
 
       <div class="voice-transcript" id="transcript"></div>
 
@@ -1895,11 +1901,13 @@ export function voicePage(
         }
       }
 
-      agentSelect.addEventListener('change', function() {
-        conversationHistory = [];
-        transcript.innerHTML = '';
-        setStatus('Agent changed. Click the mic to start a new task.');
-      });
+      if (agentSelect.tagName === 'SELECT') {
+        agentSelect.addEventListener('change', function() {
+          conversationHistory = [];
+          transcript.innerHTML = '';
+          setStatus('Agent changed. Click the mic to start a new task.');
+        });
+      }
 
       var recognition = new SpeechRecognition();
       recognition.continuous = false;
