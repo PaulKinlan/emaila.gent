@@ -1786,6 +1786,7 @@ export function voicePage(
         touch-action: none; -webkit-user-select: none; user-select: none;
         -webkit-tap-highlight-color: transparent; outline: none;
       }
+      .mic-btn:focus-visible { outline: 3px solid var(--primary); outline-offset: 4px; }
       .mic-btn:hover { background: var(--primary-hover); transform: scale(1.05); }
       .mic-btn:disabled { background: var(--muted); cursor: not-allowed; transform: none; box-shadow: none; }
       .mic-btn.listening {
@@ -1914,6 +1915,7 @@ export function voicePage(
       var pttRestarting = false;   // true during abort+restart to upgrade to continuous
       var pttRestartCount = 0;    // auto-restart loop protection
       var pttRestartWindowStart = 0;
+      var pttRestartedFromError = false; // prevents double restart from error+end pair
 
       // Keep micPermissionGranted in sync with actual permission state
       // so it resets if the user revokes mic access after granting it
@@ -2025,6 +2027,8 @@ export function voicePage(
           isPTT = true;
           pttActive = true;
           pttAccumulated = '';
+          pttRestartCount = 0;
+          pttRestartWindowStart = 0;
           if (!isListening) {
             recognition.continuous = true; // don't stop on pauses during PTT
             startRecognitionWithVisualizer();
@@ -2047,6 +2051,9 @@ export function voicePage(
         pttPointerId = -1;
         pointerStartedOnMic = false;
         clearTimeout(pttTimer);
+        // Clear handledByPointer after a tick so the synthetic click from this
+        // pointer interaction is still suppressed, but it resets for keyboard use
+        setTimeout(function() { handledByPointer = false; }, 0);
 
         // Always clean up PTT state, even if processing
         if (isPTT) {
@@ -2074,11 +2081,19 @@ export function voicePage(
         }
       });
 
-      // pointercancel can fire on mobile touch-move; do NOT stop PTT.
-      // Just reset pointer tracking so the global pointerup won't match stale IDs.
+      // pointercancel fires on system gestures or interrupted touches.
+      // Clear pointer tracking and the PTT timer (prevent late PTT activation),
+      // but do NOT stop active recognition — auto-restart handles browser-initiated ends.
       document.addEventListener('pointercancel', function(e) {
         if (pttPointerId !== -1 && e.pointerId === pttPointerId) {
           pttPointerId = -1;
+          pointerStartedOnMic = false;
+          clearTimeout(pttTimer);
+          pttTimer = null;
+          // If PTT timer hasn't fired yet, isPTT is false — nothing more to do.
+          // If PTT is already active, let recognition continue; onend auto-restart
+          // handles browser-side stops, and the user can't release a cancelled pointer
+          // so we treat it as if the hold continues until recognition gives up.
         }
       });
 
@@ -2127,6 +2142,8 @@ export function voicePage(
         isPTT = true;
         pttActive = true;
         pttAccumulated = '';
+        pttRestartCount = 0;
+        pttRestartWindowStart = 0;
         if (!isListening) {
           recognition.continuous = true;
           startRecognitionWithVisualizer(shiftPTTRollback);
@@ -2189,6 +2206,12 @@ export function voicePage(
           return;
         }
 
+        // If onerror already restarted recognition, skip duplicate restart
+        if (pttRestartedFromError) {
+          pttRestartedFromError = false;
+          return;
+        }
+
         // If button is still held (browser ended recognition on its own),
         // restart recognition instead of flushing
         if (pttActive) {
@@ -2212,6 +2235,7 @@ export function voicePage(
           }
           // Restart failed or too many restarts — fall through to flush
           pttActive = false;
+          isPTT = false;
         }
 
         recognition.continuous = false; // reset for tap-toggle mode
@@ -2264,19 +2288,23 @@ export function voicePage(
             console.log('[Voice] recoverable error during PTT — restarting (' + pttRestartCount + ')');
             recognition.continuous = true;
             try {
+              pttRestartedFromError = true; // prevent onend from double-restarting
               recognition.start();
               return;
             } catch (e) {
+              pttRestartedFromError = false;
               console.log('[Voice] restart after error failed:', e);
             }
           }
           // Restart failed or too many restarts — flush what we have
           pttActive = false;
+          isPTT = false;
         }
 
         // If error during PTT with non-recoverable error, flush accumulated text
         if (pttActive) {
           pttActive = false;
+          isPTT = false;
         }
 
         recognition.continuous = false; // reset for tap-toggle mode
