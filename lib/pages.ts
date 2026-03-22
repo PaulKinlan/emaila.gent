@@ -2121,6 +2121,25 @@ export function voicePage(
         e.preventDefault();
       });
 
+      // Prevent Android Chrome long-press text selection on mic button
+      micBtn.addEventListener('touchstart', function(e) {
+        e.preventDefault();
+      }, { passive: false });
+
+      micBtn.addEventListener('touchmove', function(e) {
+        e.preventDefault();
+      }, { passive: false });
+
+      document.addEventListener('selectstart', function(e) {
+        if (!document.body.classList.contains('voice-page')) return;
+        // Allow text selection inside transcript area
+        // e.target may be a text node (no closest method), so walk up to the nearest Element
+        var node = e.target;
+        if (node && !node.closest && node.parentElement) node = node.parentElement;
+        if (node && node.closest && node.closest('.voice-transcript')) return;
+        e.preventDefault();
+      });
+
       // Keyboard/accessibility fallback: Enter/Space activate via click
       micBtn.addEventListener('click', function(e) {
         if (handledByPointer) {
