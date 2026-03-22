@@ -12,7 +12,7 @@ import {
 } from "../db/schema.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
-const DENO_CONSOLE_SANDBOX_URL =
+const DENO_CONSOLE_SANDBOX_URL = Deno.env.get("DENO_CONSOLE_SANDBOX_URL") ??
   "https://console.deno.com/paulkinlan-ea/~/sandboxes/";
 
 // Shared CSS — extracted to avoid duplication between baseLayout and streaming.
@@ -1232,7 +1232,7 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
       const sandboxInfo = a.sandbox_id
         ? `<span class="badge badge-success">Running</span> <a href="${DENO_CONSOLE_SANDBOX_URL}${
           encodeURIComponent(a.sandbox_id)
-        }" target="_blank" rel="noopener" class="mono text-sm" style="color: var(--primary);" title="${
+        }" target="_blank" rel="noopener noreferrer" class="mono text-sm" style="color: var(--primary);" title="${
           escapeHtml(a.sandbox_id)
         }">${escapeHtml(a.sandbox_id.slice(0, 12))}...</a>`
         : `<span class="badge badge-pending">None</span>`;
@@ -1503,7 +1503,7 @@ export function executionDetailPage(
   const sandboxRow = isAdmin && sandboxId
     ? `<tr><td class="text-muted">Sandbox</td><td><a href="${DENO_CONSOLE_SANDBOX_URL}${
       encodeURIComponent(sandboxId)
-    }" target="_blank" rel="noopener" class="mono text-sm" style="color: var(--primary);">${
+    }" target="_blank" rel="noopener noreferrer" class="mono text-sm" style="color: var(--primary);">${
       escapeHtml(sandboxId)
     }</a></td></tr>`
     : "";
