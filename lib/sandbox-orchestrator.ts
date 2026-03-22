@@ -830,7 +830,8 @@ export async function executeSandboxTask(
           .sh`cat ${USER_HOME}/.agent-heartbeat 2>/dev/null || true`.text();
         if (hbJson.trim()) heartbeat = JSON.parse(hbJson);
       } catch (hbErr) {
-        console.error(
+        // Heartbeat file may be partial/empty during timeout races — warn, don't error
+        console.warn(
           `⚠️ Failed to read agent heartbeat: ${
             hbErr instanceof Error ? hbErr.message : String(hbErr)
           }`,
@@ -2281,7 +2282,7 @@ async function readOutboxResponse(
     return null;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    console.error(`📤 Outbox response read error: ${errMsg}`);
+    console.warn(`📤 Outbox response read error: ${errMsg}`);
     return null;
   }
 }
@@ -2301,7 +2302,7 @@ async function readOutboxFiles(
     return files;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    console.error(`📤 Outbox files read/parse error: ${errMsg}`);
+    console.warn(`📤 Outbox files read/parse error: ${errMsg}`);
     return [];
   }
 }
@@ -2322,7 +2323,7 @@ async function readOutboxSchedules(
     return result;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    console.error(`📤 Outbox schedules read/parse error: ${errMsg}`);
+    console.warn(`📤 Outbox schedules read/parse error: ${errMsg}`);
     return [];
   }
 }
@@ -2345,7 +2346,7 @@ async function readOutboxScheduleManage(
       return [];
     }
   } catch (err) {
-    console.error(
+    console.warn(
       `⚠️ Failed to read schedule-manage outbox: ${
         err instanceof Error ? err.message : String(err)
       }`,
