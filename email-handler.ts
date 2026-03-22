@@ -80,6 +80,11 @@ export interface SandboxCallbackPayload {
   scheduleManages?: ScheduleManageRequest[];
   fileAttachments?: FileAttachment[];
   reason?: string;
+  // Diagnostic fields from execution_started (optional for backward compat)
+  callbackConfigured?: boolean;
+  executionTimeoutS?: number;
+  maxTurns?: number;
+  totalToolCalls?: number;
 }
 
 const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";

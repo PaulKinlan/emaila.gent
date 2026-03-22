@@ -14,11 +14,13 @@ import {
   cleanupStaleEmailData,
   clearAgentWorkerState,
   getAgentById,
-  getSandboxExecutionById,
   getStaleWorkerAgents,
   updateAgentSandboxId,
 } from "./db/schema.ts";
 import { sendEmail } from "./lib/email.ts";
+
+const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
+const DEFAULT_AGENT_EMAIL = `agent@${INBOUND_DOMAIN}`;
 import {
   isSandboxDefinitelyGone,
   recoverProcessingQueueFiles,
@@ -221,10 +223,24 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
       );
     }
 
-    // Send timeout notification emails so users know their task didn't complete
+    // Send timeout notification emails so users know their task didn't complete.
+    // Batch-fetch execution details to avoid N+1 queries.
+    const execIds = timedOutExecutions.map((e) => e.id as number);
+    const execDetails = await sql`
+      SELECT se.id, se.trigger_type, se.task_title,
+             a.agent_name, a.agent_address, u.email as user_email
+      FROM sandbox_executions se
+      LEFT JOIN agents a ON se.agent_id = a.id
+      JOIN users u ON se.user_id = u.id
+      WHERE se.id = ANY(${execIds})
+    `;
+    const execMap = new Map(
+      execDetails.map((r) => [r.id as number, r]),
+    );
+
     for (const exec of timedOutExecutions) {
       try {
-        const execution = await getSandboxExecutionById(exec.id as number);
+        const execution = execMap.get(exec.id as number);
         if (!execution) continue;
 
         const triggerType = execution.trigger_type as string;
@@ -236,7 +252,7 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
 
         const userEmail = execution.user_email as string;
         const agentAddress = (execution.agent_address as string) ||
-          "agent@emaila.gent";
+          DEFAULT_AGENT_EMAIL;
         const agentName = (execution.agent_name as string) || "Agent";
         const taskTitle = (execution.task_title as string) || "Your task";
 
