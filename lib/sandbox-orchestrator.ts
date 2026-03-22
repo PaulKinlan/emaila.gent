@@ -341,13 +341,13 @@ async function healthCheckSandbox(sandbox: Sandbox): Promise<boolean> {
 
 /**
  * Compute sandbox timeout string from execution timeout.
- * Adds 15-minute buffer beyond the execution timeout, with a minimum of 60 minutes.
- * Returns a duration string (e.g. "60m") for the Sandbox.create({ timeout }) option.
+ * The Deno Sandbox API enforces a maximum of 30 minutes for stop_at_ms,
+ * so we cap the timeout at 30m. The worker's heartbeat callback extends
+ * the sandbox timeout periodically to keep it alive for longer executions.
+ * Returns a duration string (e.g. "30m") for the Sandbox.create({ timeout }) option.
  */
-function computeSandboxLifetime(effectiveTimeoutMs: number): string {
-  const timeoutMinutes = Math.ceil(effectiveTimeoutMs / (60 * 1000));
-  const lifetimeMinutes = Math.max(60, timeoutMinutes + 15);
-  return `${lifetimeMinutes}m`;
+function computeSandboxLifetime(_effectiveTimeoutMs: number): string {
+  return "30m";
 }
 
 async function getOrCreateSandbox(
@@ -1275,6 +1275,33 @@ async function connectOrCreateWorkerSandbox(
   return { sandbox, reused: false };
 }
 
+/**
+ * Extend a sandbox's timeout to 30 minutes from now.
+ * Used by the callback handler to keep sandboxes alive during long executions.
+ * Best-effort: failures are logged but do not propagate.
+ */
+export async function extendSandboxTimeoutById(
+  sandboxId: string,
+): Promise<void> {
+  let sandbox: Sandbox | null = null;
+  try {
+    sandbox = await Sandbox.connect({ id: sandboxId });
+    await sandbox.extendTimeout("30m");
+  } catch (err) {
+    console.log(
+      `⏱️ Could not extend sandbox ${sandboxId} timeout: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  } finally {
+    if (sandbox) {
+      try {
+        await sandbox.close();
+      } catch { /* ignore */ }
+    }
+  }
+}
+
 export async function closeAgentWorkerSandbox(
   agentId: number,
   sandboxId?: string | null,
@@ -1594,6 +1621,11 @@ async function _dispatchSandboxTaskInner(
       try {
         sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
         sandboxWasReused = true;
+
+        // Extend sandbox timeout on each new task dispatch to keep it alive
+        try {
+          await sandbox.extendTimeout("30m");
+        } catch { /* best-effort */ }
 
         const queueItem = buildQueueItem(
           executionId,

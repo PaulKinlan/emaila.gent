@@ -45,6 +45,7 @@ import { isAutomatedEmail, isBlockedSender } from "./lib/email-filter.ts";
 import {
   closeAgentWorkerSandbox,
   dispatchSandboxTask,
+  extendSandboxTimeoutById,
   type FileAttachment,
   type ScheduleManageRequest,
   type ScheduleRequest,
@@ -1012,6 +1013,8 @@ export async function handleSandboxCallback(
       logOutput: payload.logChunk ?? "",
     });
     await updateExecutionSandboxId(executionId, payload.sandboxId);
+    // Extend sandbox timeout to 30m from now so long executions don't get killed
+    await extendSandboxTimeoutById(payload.sandboxId);
     return;
   }
 
