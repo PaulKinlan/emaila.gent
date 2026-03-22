@@ -863,11 +863,14 @@ async function writeTaskFile(item) {
   } else if (item.triggerType === "scheduled_task") {
     parts.push("## Scheduled Task");
     parts.push("");
+  } else if (item.triggerType === "voice") {
+    parts.push("## Voice Task from: " + (item.senderEmail || ""));
+    parts.push("");
   }
 
   parts.push(item.description || "");
 
-  if (item.triggerType === "email") {
+  if (item.triggerType === "email" || item.triggerType === "voice") {
     parts.push("");
     parts.push("---");
     parts.push("");
