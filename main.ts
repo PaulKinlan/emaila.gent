@@ -813,7 +813,7 @@ You have a tool called "dispatch_task" — call it when the user's request is cl
 If the request is unclear or ambiguous, ask ONE short clarifying question instead.
 
 Rules:
-- Keep responses under 2 sentences — they will be spoken aloud
+- Keep responses under 2 sentences
 - Never do the task yourself — just extract what the agent should do
 - Include any context the user mentioned in the description
 - The agent is a capable AI with bash, web search, file editing, and email tools`;

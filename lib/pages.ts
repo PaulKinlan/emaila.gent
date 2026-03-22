@@ -2078,16 +2078,10 @@ export function voicePage(
             newTaskBtn.style.display = 'inline-block';
             conversationHistory = [];
             setStatus('Task sent! Click the mic for another.');
-            speak(data.response, function() {});
           } else if (data.needsClarification) {
-            speak(data.response, function() {
-              startRecognitionWithVisualizer(function() {
-                setStatus('Tap the mic to respond.');
-              });
-            });
+            setStatus('Click the mic to respond');
           } else {
             setStatus('Click the mic to continue');
-            speak(data.response, function() {});
           }
         })
         .catch(function(err) {
@@ -2097,20 +2091,6 @@ export function voicePage(
           addMessage('system', 'Network error. Please try again.');
           setStatus('Click the mic to try again');
         });
-      }
-
-      function speak(text, onEnd) {
-        if (!window.speechSynthesis) {
-          if (onEnd) onEnd();
-          return;
-        }
-        // Cancel any ongoing speech
-        window.speechSynthesis.cancel();
-        var utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = 1.0;
-        utterance.onend = function() { if (onEnd) onEnd(); };
-        utterance.onerror = function() { if (onEnd) onEnd(); };
-        window.speechSynthesis.speak(utterance);
       }
     })();
     </script>`;
