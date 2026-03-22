@@ -1718,6 +1718,7 @@ export function voicePage(
       .voice-container {
         display: flex; flex-direction: column; align-items: center;
         min-height: calc(100vh - 200px); padding-top: 24px;
+        padding-bottom: 80px;
       }
       .voice-agent-select {
         width: 100%; max-width: 400px; margin-bottom: 24px;
@@ -1793,6 +1794,28 @@ export function voicePage(
       .voice-unsupported {
         text-align: center; padding: 40px; color: var(--muted);
       }
+      .voice-live-bar {
+        position: fixed; bottom: 0; left: 0; right: 0;
+        background: rgba(0, 0, 0, 0.85); color: #fff;
+        padding: 16px 24px; font-size: 1.1em; line-height: 1.5;
+        display: none; z-index: 100; backdrop-filter: blur(8px);
+        border-top: 2px solid var(--primary);
+      }
+      .voice-live-bar.active { display: flex; align-items: center; gap: 12px; }
+      .voice-live-dot {
+        width: 10px; height: 10px; border-radius: 50%;
+        background: #ef4444; flex-shrink: 0;
+        animation: pulse-dot 1.2s ease-in-out infinite;
+      }
+      @keyframes pulse-dot {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.5; transform: scale(0.8); }
+      }
+      .voice-live-text {
+        flex: 1; min-height: 1.4em;
+        overflow: hidden; text-overflow: ellipsis;
+      }
+      .voice-live-text.placeholder { color: rgba(255,255,255,0.5); font-style: italic; }
     </style>
 
     <div class="voice-container">
@@ -1819,6 +1842,11 @@ export function voicePage(
       </div>
     </div>
 
+    <div class="voice-live-bar" id="voice-live-bar">
+      <span class="voice-live-dot"></span>
+      <span class="voice-live-text placeholder" id="voice-live-text">Listening...</span>
+    </div>
+
     <div class="voice-unsupported" id="unsupported" style="display:none;">
       <h2>Speech recognition not supported</h2>
       <p>Your browser does not support the Web Speech API. Please use Chrome, Edge, or Safari.</p>
@@ -1838,6 +1866,8 @@ export function voicePage(
       var transcript = document.getElementById('transcript');
       var agentSelect = document.getElementById('voice-agent');
       var newTaskBtn = document.getElementById('new-task-btn');
+      var liveBar = document.getElementById('voice-live-bar');
+      var liveText = document.getElementById('voice-live-text');
 
       var conversationHistory = [];
       var isListening = false;
@@ -1921,6 +1951,9 @@ export function voicePage(
         micBtn.classList.add('listening');
         statusEl.classList.remove('voice-error');
         setStatus('Listening...');
+        liveText.textContent = 'Listening...';
+        liveText.classList.add('placeholder');
+        liveBar.classList.add('active');
         console.log('[Voice] onstart');
       };
 
@@ -1928,6 +1961,7 @@ export function voicePage(
         console.log('[Voice] onend');
         isListening = false;
         micBtn.classList.remove('listening');
+        liveBar.classList.remove('active');
         if (interimBubble) {
           interimBubble.remove();
           interimBubble = null;
@@ -1941,6 +1975,7 @@ export function voicePage(
         console.log('[Voice] onerror:', event.error);
         isListening = false;
         micBtn.classList.remove('listening');
+        liveBar.classList.remove('active');
         if (event.error === 'no-speech') {
           setStatus('No speech detected. Try again.');
         } else if (event.error === 'not-allowed') {
@@ -1988,6 +2023,8 @@ export function voicePage(
           }
           interimBubble.textContent = interimText;
           transcript.scrollTop = transcript.scrollHeight;
+          liveText.textContent = interimText;
+          liveText.classList.remove('placeholder');
         } else if (interimBubble && !finalText.trim()) {
           // Clear stale interim bubble when no interim or final text remains
           interimBubble.remove();
@@ -1999,6 +2036,8 @@ export function voicePage(
             interimBubble.remove();
             interimBubble = null;
           }
+          liveText.textContent = finalText;
+          liveText.classList.remove('placeholder');
           addMessage('user', finalText);
           conversationHistory.push({ role: 'user', content: finalText });
           sendToServer(finalText);
