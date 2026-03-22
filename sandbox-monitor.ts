@@ -119,7 +119,7 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
           await sandbox.close();
         } catch (closeErr) {
           console.error(
-            `⚠️ Failed to close sandbox in monitor: ${
+            `⚠️ Failed to close sandbox ${sandboxId} (agent: ${agentName}) in monitor: ${
               closeErr instanceof Error ? closeErr.message : String(closeErr)
             }`,
           );
@@ -174,7 +174,7 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
               await sbx.close();
             } catch (closeErr) {
               console.error(
-                `⚠️ Failed to close sandbox after stale worker kill: ${
+                `⚠️ Failed to close sandbox ${agent.sandbox_id} (agent ${agent.id}) after stale worker kill: ${
                   closeErr instanceof Error
                     ? closeErr.message
                     : String(closeErr)

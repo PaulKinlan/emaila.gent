@@ -113,7 +113,7 @@ async function shouldKillSandbox(
   } catch (err) {
     // If DB check fails, err on the side of NOT killing (sandbox has a 30m lifetime anyway)
     console.error(
-      `⚠️ DB check for active executions failed, not killing sandbox: ${
+      `⚠️ DB check for active executions failed for agent ${agentId}, execution ${executionId}; not killing sandbox: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );
@@ -400,8 +400,8 @@ async function getOrCreateSandbox(
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.error(
-        `⚠️ Could not reconnect to sandbox ${agent.sandbox_id}: ${errMsg}`,
+      console.warn(
+        `⚠️ Could not reconnect to sandbox ${agent.sandbox_id} (agent ${agent.id}): ${errMsg}`,
       );
       await updateAgentSandboxId(agent.id, null);
     }
@@ -732,11 +732,18 @@ export async function executeSandboxTask(
             await updateExecutionLog(executionId, log);
           }
         } catch (logErr) {
-          console.error(
-            `⚠️ Failed to read sandbox log file: ${
-              logErr instanceof Error ? logErr.message : String(logErr)
-            }`,
-          );
+          // Log file may not exist yet during sandbox startup — only warn on unexpected errors
+          const logErrMsg = logErr instanceof Error
+            ? logErr.message
+            : String(logErr);
+          if (
+            !logErrMsg.includes("No such file") &&
+            !logErrMsg.includes("not found")
+          ) {
+            console.warn(
+              `⚠️ Failed to read sandbox log file for execution ${executionId}: ${logErrMsg}`,
+            );
+          }
         }
       }, 2000);
 

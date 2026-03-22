@@ -114,7 +114,7 @@ export async function runScheduledTasks() {
           });
         } catch (notifyErr) {
           console.error(
-            `⚠️ Failed to send task notification email: ${
+            `⚠️ Failed to send spend-limit notification for task ${task.id} (user ${user.id}): ${
               notifyErr instanceof Error ? notifyErr.message : String(notifyErr)
             }`,
           );
@@ -169,7 +169,7 @@ export async function runScheduledTasks() {
         });
       } catch (notifyErr) {
         console.error(
-          `⚠️ Failed to send task notification email: ${
+          `⚠️ Failed to send failure notification for task ${task.id} (user ${user.id}): ${
             notifyErr instanceof Error ? notifyErr.message : String(notifyErr)
           }`,
         );
