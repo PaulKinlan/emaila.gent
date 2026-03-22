@@ -1764,6 +1764,7 @@ export function voicePage(
         cursor: pointer; display: flex; align-items: center;
         justify-content: center; transition: all 0.2s;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
+        touch-action: none; -webkit-user-select: none; user-select: none;
       }
       .mic-btn:hover { background: var(--primary-hover); transform: scale(1.05); }
       .mic-btn:disabled { background: var(--muted); cursor: not-allowed; transform: none; box-shadow: none; }
@@ -1835,7 +1836,7 @@ export function voicePage(
       <div class="voice-transcript" id="transcript"></div>
 
       <div class="voice-controls">
-        <button class="mic-btn" id="mic-btn" title="Click to speak" aria-label="Microphone">
+        <button class="mic-btn" id="mic-btn" title="Tap or hold to speak" aria-label="Microphone">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
             <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
@@ -1843,7 +1844,7 @@ export function voicePage(
             <line x1="8" y1="23" x2="16" y2="23"></line>
           </svg>
         </button>
-        <div class="voice-status" id="voice-status">Click the mic to start</div>
+        <div class="voice-status" id="voice-status">Tap or hold the mic to speak</div>
         <button class="voice-new-btn" id="new-task-btn" style="display:none;">New task</button>
       </div>
     </div>
@@ -1930,7 +1931,7 @@ export function voicePage(
         conversationHistory = [];
         transcript.innerHTML = '';
         newTaskBtn.style.display = 'none';
-        setStatus('Click the mic to start');
+        setStatus('Tap or hold the mic to speak');
       }
 
       newTaskBtn.addEventListener('click', resetConversation);
@@ -1944,13 +1945,59 @@ export function voicePage(
         }
       }
 
-      micBtn.addEventListener('click', function() {
+      // Dual-mode: tap to toggle, hold to push-to-talk
+      var pttThreshold = 200; // ms — hold longer = push-to-talk
+      var pointerDownTime = 0;
+      var pttTimer = null;
+      var isPTT = false;
+
+      micBtn.addEventListener('pointerdown', function(e) {
+        e.preventDefault();
         if (isProcessing) return;
-        if (isListening) {
-          recognition.stop();
-          return;
+        pointerDownTime = Date.now();
+        isPTT = false;
+
+        pttTimer = setTimeout(function() {
+          isPTT = true;
+          if (!isListening) {
+            startRecognitionWithVisualizer();
+          }
+        }, pttThreshold);
+      });
+
+      micBtn.addEventListener('pointerup', function(e) {
+        e.preventDefault();
+        if (isProcessing) return;
+        clearTimeout(pttTimer);
+
+        var elapsed = Date.now() - pointerDownTime;
+
+        if (isPTT) {
+          // PTT release — stop recognition
+          if (isListening) {
+            recognition.stop();
+          }
+          isPTT = false;
+        } else if (elapsed < pttThreshold) {
+          // Quick tap — toggle
+          if (isListening) {
+            recognition.stop();
+          } else {
+            startRecognitionWithVisualizer();
+          }
         }
-        startRecognitionWithVisualizer();
+      });
+
+      micBtn.addEventListener('pointerleave', function(e) {
+        if (isPTT && isListening) {
+          recognition.stop();
+          isPTT = false;
+        }
+        clearTimeout(pttTimer);
+      });
+
+      micBtn.addEventListener('contextmenu', function(e) {
+        e.preventDefault();
       });
 
       recognition.onstart = function() {
@@ -1975,7 +2022,7 @@ export function voicePage(
           interimBubble = null;
         }
         if (!isProcessing) {
-          setStatus('Click the mic to speak');
+          setStatus('Tap or hold the mic to speak');
         }
       };
 
@@ -1998,7 +2045,7 @@ export function voicePage(
           statusEl.classList.add('voice-error');
         } else if (event.error === 'aborted') {
           if (!isProcessing) {
-            setStatus('Click the mic to speak');
+            setStatus('Tap or hold the mic to speak');
           }
         } else {
           setStatus('Error: ' + event.error);
@@ -2087,9 +2134,7 @@ export function voicePage(
             conversationHistory = [];
             setStatus('Task sent! Click the mic for another.');
           } else if (data.needsClarification) {
-            startRecognitionWithVisualizer(function() {
-              setStatus('Click the mic to respond');
-            });
+            setStatus('Click the mic to respond');
           } else {
             setStatus('Click the mic to continue');
           }
