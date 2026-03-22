@@ -1820,7 +1820,7 @@ export function voicePage(
 
     <div class="voice-container">
       <h1 style="margin-bottom: 4px;">Voice</h1>
-      <p class="subtitle">Speak to post tasks to your agent</p>
+      <p class="subtitle">Speak to post tasks to your agent. Tasks are dispatched automatically once your request is clear enough.</p>
 
       <div class="voice-agent-select">
         <select id="voice-agent">${agentOptions}</select>
