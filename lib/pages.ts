@@ -1753,6 +1753,9 @@ export function voicePage(
         border: 1px solid var(--border); border-radius: 12px;
         -webkit-user-select: text; user-select: text;
       }
+      .voice-transcript * {
+        -webkit-user-select: text; user-select: text;
+      }
       .voice-msg {
         margin-bottom: 12px; padding: 10px 14px;
         border-radius: 10px; max-width: 85%; font-size: 0.95em;
@@ -2082,13 +2085,27 @@ export function voicePage(
       });
 
       // Desktop hotkey: hold Shift to push-to-talk
+      function shiftPTTRollback() {
+        shiftPTT = false;
+        isPTT = false;
+        pttActive = false;
+        pttAccumulated = '';
+        recognition.continuous = false;
+      }
       document.addEventListener('keydown', function(e) {
         if (e.key !== 'Shift') return;
         if (e.repeat) return;
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
         if (isPTT || pttActive || shiftPTT) return;
         if (isProcessing) return;
-        var tag = (e.target.tagName || '').toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        var target = e.target;
+        var tag = '';
+        var isEditable = false;
+        if (target instanceof HTMLElement) {
+          tag = (target.tagName || '').toLowerCase();
+          isEditable = target.isContentEditable;
+        }
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || isEditable) return;
         e.preventDefault();
         shiftPTT = true;
         isPTT = true;
@@ -2096,12 +2113,12 @@ export function voicePage(
         pttAccumulated = '';
         if (!isListening) {
           recognition.continuous = true;
-          startRecognitionWithVisualizer();
+          startRecognitionWithVisualizer(shiftPTTRollback);
         } else {
           pttRestarting = true;
           recognition.abort();
           recognition.continuous = true;
-          startRecognitionWithVisualizer();
+          startRecognitionWithVisualizer(shiftPTTRollback);
         }
       });
       document.addEventListener('keyup', function(e) {
