@@ -1784,6 +1784,7 @@ export function voicePage(
         justify-content: center; transition: all 0.2s;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
         touch-action: none; -webkit-user-select: none; user-select: none;
+        -webkit-tap-highlight-color: transparent; outline: none;
       }
       .mic-btn:hover { background: var(--primary-hover); transform: scale(1.05); }
       .mic-btn:disabled { background: var(--muted); cursor: not-allowed; transform: none; box-shadow: none; }
@@ -1852,7 +1853,9 @@ export function voicePage(
 
       ${
     singleAgent
-      ? `<input type="hidden" id="voice-agent" value="${defaultAgent?.id ?? ""}">`
+      ? `<input type="hidden" id="voice-agent" value="${
+        defaultAgent?.id ?? ""
+      }">`
       : `<div class="voice-agent-select">
         <select id="voice-agent">${agentOptions}</select>
       </div>`
@@ -1909,6 +1912,8 @@ export function voicePage(
       var pttActive = false;       // true while PTT button held — accumulate speech
       var pttAccumulated = '';     // buffered final transcripts during PTT
       var pttRestarting = false;   // true during abort+restart to upgrade to continuous
+      var pttRestartCount = 0;    // auto-restart loop protection
+      var pttRestartWindowStart = 0;
 
       // Keep micPermissionGranted in sync with actual permission state
       // so it resets if the user revokes mic access after granting it
@@ -1981,8 +1986,10 @@ export function voicePage(
       var pttPendingStop = false; // true if released before onstart fired
       var handledByPointer = false; // suppress click when pointer handled it
       var shiftPTT = false; // true when Shift key is driving PTT
+      var pttPointerId = -1; // tracks which pointer started PTT
 
       function pttCleanup() {
+        pttPointerId = -1;
         clearTimeout(pttTimer);
         pttTimer = null;
         shiftPTT = false;
@@ -2006,8 +2013,7 @@ export function voicePage(
         pointerDownTime = Date.now();
         isPTT = false;
         pttPendingStop = false;
-
-        micBtn.setPointerCapture(e.pointerId);
+        pttPointerId = e.pointerId;
 
         pttTimer = setTimeout(function() {
           isPTT = true;
@@ -2027,9 +2033,10 @@ export function voicePage(
         }, pttThreshold);
       });
 
-      micBtn.addEventListener('pointerup', function(e) {
+      document.addEventListener('pointerup', function(e) {
         if (e.button !== 0) return;
-        e.preventDefault();
+        if (pttPointerId !== -1 && e.pointerId !== pttPointerId) return;
+        pttPointerId = -1;
         clearTimeout(pttTimer);
 
         // Always clean up PTT state, even if processing
@@ -2058,12 +2065,11 @@ export function voicePage(
         }
       });
 
-      micBtn.addEventListener('pointercancel', function(e) {
-        pttCleanup();
-      });
-
-      micBtn.addEventListener('lostpointercapture', function(e) {
-        pttCleanup();
+      document.addEventListener('pointercancel', function(e) {
+        if (pttPointerId !== -1 && e.pointerId === pttPointerId) {
+          pttPointerId = -1;
+          pttCleanup();
+        }
       });
 
       micBtn.addEventListener('contextmenu', function(e) {
@@ -2173,6 +2179,31 @@ export function voicePage(
           return;
         }
 
+        // If button is still held (browser ended recognition on its own),
+        // restart recognition instead of flushing
+        if (pttActive) {
+          var now = Date.now();
+          if (now - pttRestartWindowStart > 3000) {
+            pttRestartCount = 0;
+            pttRestartWindowStart = now;
+          }
+          pttRestartCount++;
+          if (pttRestartCount <= 5) {
+            console.log('[Voice] onend while PTT active — restarting recognition (' + pttRestartCount + ')');
+            recognition.continuous = true;
+            try {
+              recognition.start();
+              return;
+            } catch (e) {
+              console.log('[Voice] restart failed:', e);
+            }
+          } else {
+            console.log('[Voice] too many restarts, giving up');
+          }
+          // Restart failed or too many restarts — fall through to flush
+          pttActive = false;
+        }
+
         recognition.continuous = false; // reset for tap-toggle mode
 
         // Normal end (tap-toggle, or PTT button was released)
@@ -2211,21 +2242,45 @@ export function voicePage(
         }
         pttRestarting = false;
 
+        // If PTT is still active and error is recoverable, restart
+        if (pttActive && (event.error === 'no-speech' || event.error === 'aborted')) {
+          var now = Date.now();
+          if (now - pttRestartWindowStart > 3000) {
+            pttRestartCount = 0;
+            pttRestartWindowStart = now;
+          }
+          pttRestartCount++;
+          if (pttRestartCount <= 5) {
+            console.log('[Voice] recoverable error during PTT — restarting (' + pttRestartCount + ')');
+            recognition.continuous = true;
+            try {
+              recognition.start();
+              return;
+            } catch (e) {
+              console.log('[Voice] restart after error failed:', e);
+            }
+          }
+          // Restart failed or too many restarts — flush what we have
+          pttActive = false;
+        }
+
+        // If error during PTT with non-recoverable error, flush accumulated text
+        if (pttActive) {
+          pttActive = false;
+        }
+
         recognition.continuous = false; // reset for tap-toggle mode
         micBtn.classList.remove('listening');
         liveBar.classList.remove('active');
 
-        // If error during PTT, flush accumulated text if any
-        if (pttActive) {
-          pttActive = false;
-          if (pttAccumulated.trim()) {
-            if (interimBubble) { interimBubble.remove(); interimBubble = null; }
-            addMessage('user', pttAccumulated);
-            conversationHistory.push({ role: 'user', content: pttAccumulated });
-            sendToServer(pttAccumulated);
-            pttAccumulated = '';
-            return; // processing will set status
-          }
+        // Flush accumulated PTT text if any
+        if (pttAccumulated.trim()) {
+          if (interimBubble) { interimBubble.remove(); interimBubble = null; }
+          addMessage('user', pttAccumulated);
+          conversationHistory.push({ role: 'user', content: pttAccumulated });
+          sendToServer(pttAccumulated);
+          pttAccumulated = '';
+          return; // processing will set status
         }
 
         if (event.error === 'no-speech') {
@@ -2253,6 +2308,7 @@ export function voicePage(
       recognition.onresult = function(event) {
         var lastResult = event.results[event.results.length - 1];
         console.log('[Voice] onresult, isFinal=' + lastResult.isFinal);
+        pttRestartCount = 0; // reset restart loop protection on successful result
         var finalText = '';
         var interimText = '';
 
