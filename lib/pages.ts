@@ -1816,8 +1816,8 @@ export function voicePage(
       </div>
 
       <div class="voice-agent-select">
-        <label for="voice-mic" class="sr-only">Microphone</label>
-        <select id="voice-mic" aria-label="Select microphone">
+        <label for="voice-mic" class="sr-only">Audio monitor microphone (visualizer only)</label>
+        <select id="voice-mic" aria-label="Audio monitor microphone (visualizer only)">
           <option value="">Default microphone</option>
         </select>
       </div>
@@ -2047,44 +2047,16 @@ export function voicePage(
       }
       refreshMicList();
 
-      // When a non-default mic is selected, call getUserMedia first so the
-      // browser activates that device before recognition.start() — this
-      // influences which mic SpeechRecognition uses on most browsers.
-      // For the default mic, start recognition first to avoid contention
-      // on mobile (the original bug fix).
+      // Always start recognition first to avoid mobile mic contention.
+      // The mic selector controls the visualizer stream; SpeechRecognition
+      // always uses the browser's default input device (Web Speech API
+      // limitation — there is no deviceId option for SpeechRecognition).
       function startRecognitionWithVisualizer(onFail) {
-        var selectedMic = micSelectEl ? micSelectEl.value : '';
-        if (selectedMic && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          // Non-default mic: getUserMedia first to activate the chosen device
-          navigator.mediaDevices.getUserMedia({
-            audio: { deviceId: { exact: selectedMic } }
-          }).then(function(stream) {
-            audioStream = stream;
-            try {
-              recognition.start();
-            } catch (e) {
-              console.log('[Voice] recognition.start() threw:', e);
-              stopAudioStream();
-              if (onFail) onFail();
-            }
-          }).catch(function(e) {
-            console.log('[Voice] getUserMedia for selected mic failed:', e);
-            // Fall back to default mic path
-            try {
-              recognition.start();
-            } catch (e2) {
-              console.log('[Voice] recognition.start() threw:', e2);
-              if (onFail) onFail();
-            }
-          });
-        } else {
-          // Default mic: start recognition first to avoid contention on mobile
-          try {
-            recognition.start();
-          } catch (e) {
-            console.log('[Voice] recognition.start() threw:', e);
-            if (onFail) onFail();
-          }
+        try {
+          recognition.start();
+        } catch (e) {
+          console.log('[Voice] recognition.start() threw:', e);
+          if (onFail) onFail();
         }
       }
 
@@ -2104,13 +2076,14 @@ export function voicePage(
         statusEl.classList.remove('voice-error');
         setStatus('Listening...');
         console.log('[Voice] onstart');
-        if (audioStream) {
-          // Stream already acquired (non-default mic path) — start visualizer directly
-          startVisualizer(audioStream);
-          refreshMicList();
-        } else if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          // Default mic path — get stream now for visualizer only
-          navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
+        // Start visualizer AFTER recognition has the mic to avoid contention.
+        // Use selected mic device for the visualizer stream if one is chosen.
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          var selectedMic = micSelectEl ? micSelectEl.value : '';
+          var constraints = selectedMic
+            ? { audio: { deviceId: { exact: selectedMic } } }
+            : { audio: true };
+          navigator.mediaDevices.getUserMedia(constraints).then(function(stream) {
             if (!isListening) {
               stream.getTracks().forEach(function(t) { t.stop(); });
               return;
