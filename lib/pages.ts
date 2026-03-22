@@ -2101,6 +2101,22 @@ export function voicePage(
         e.preventDefault();
       });
 
+      // Prevent Android Chrome long-press text selection on mic button
+      micBtn.addEventListener('touchstart', function(e) {
+        e.preventDefault();
+      }, { passive: false });
+
+      micBtn.addEventListener('touchmove', function(e) {
+        e.preventDefault();
+      }, { passive: false });
+
+      document.addEventListener('selectstart', function(e) {
+        if (!document.body.classList.contains('voice-page')) return;
+        // Allow text selection inside transcript area
+        if (e.target && e.target.closest && e.target.closest('.voice-transcript')) return;
+        e.preventDefault();
+      });
+
       // Keyboard/accessibility fallback: Enter/Space activate via click
       micBtn.addEventListener('click', function(e) {
         if (handledByPointer) {
