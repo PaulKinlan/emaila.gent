@@ -1787,10 +1787,6 @@ export function voicePage(
       .voice-status.voice-error {
         color: var(--red); font-weight: 500; font-size: 0.95em;
       }
-      .sr-only {
-        position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-        overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
-      }
       .voice-new-btn {
         font-size: 0.85em; color: var(--primary); background: none;
         border: 1px solid var(--border); border-radius: 6px;
@@ -1815,8 +1811,8 @@ export function voicePage(
         <select id="voice-agent">${agentOptions}</select>
       </div>
 
-      <div class="voice-agent-select">
-        <label for="voice-mic" class="sr-only">Audio monitor microphone (visualizer only)</label>
+      <div class="voice-agent-select" id="voice-mic-container" style="display:none;">
+        <label for="voice-mic" style="font-size:0.8em;color:var(--muted);margin-bottom:2px;display:block;">Audio monitor</label>
         <select id="voice-mic" aria-label="Audio monitor microphone (visualizer only)">
           <option value="">Default microphone</option>
         </select>
@@ -2023,21 +2019,31 @@ export function voicePage(
 
       newTaskBtn.addEventListener('click', resetConversation);
 
-      // Microphone enumeration for device selection
+      // Microphone enumeration for device selection.
+      // Hidden until mic permission is granted and labeled devices are available.
       var micSelectEl = document.getElementById('voice-mic');
+      var micContainer = document.getElementById('voice-mic-container');
       function refreshMicList() {
         if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
         navigator.mediaDevices.enumerateDevices().then(function(devices) {
-          var currentVal = micSelectEl.value;
           var mics = devices.filter(function(d) { return d.kind === 'audioinput'; });
+          // Only show picker when we have labeled devices (permission granted)
+          // and there are multiple mics to choose from
+          var hasLabels = mics.some(function(m) { return !!m.label; });
+          if (!hasLabels || mics.length < 2) {
+            micContainer.style.display = 'none';
+            return;
+          }
+          var currentVal = micSelectEl.value;
           micSelectEl.innerHTML = '<option value="">Default microphone</option>';
-          mics.forEach(function(mic, i) {
+          mics.forEach(function(mic) {
             var opt = document.createElement('option');
             opt.value = mic.deviceId;
-            opt.textContent = mic.label || ('Microphone ' + (i + 1));
+            opt.textContent = mic.label;
             if (mic.deviceId === currentVal) opt.selected = true;
             micSelectEl.appendChild(opt);
           });
+          micContainer.style.display = '';
         }).catch(function(e) {
           console.log('[Voice] enumerateDevices failed:', e);
         });
