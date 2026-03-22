@@ -1156,25 +1156,32 @@ export async function handleSandboxCallback(
     }
   }
 
-  // --- Send reply emails (only on success) ---
+  // --- Send failure/timeout notification emails ---
 
   if (finalStatus !== "success") {
-    // Send failure notification for scheduled tasks
-    if (triggerType === "scheduled_task") {
+    // Send failure notification for email, voice, and scheduled_task triggers
+    if (
+      triggerType === "scheduled_task" || triggerType === "email" ||
+      triggerType === "voice"
+    ) {
       const userEmail = execution.user_email as string;
       const agentAddress = (execution.agent_address as string) ||
         AGENT_EMAIL;
       const agentName = (execution.agent_name as string) || "Agent";
-      const taskTitle = (execution.task_title as string) || "Scheduled task";
+      const taskTitle = (execution.task_title as string) || "Your task";
+      const statusLabel = finalStatus === "timeout" ? "timed out" : "failed";
+      const suffix = triggerType === "scheduled_task"
+        ? "\n\nI'll try again if this is a recurring task."
+        : "";
       try {
         await sendEmail({
           from: `${agentName} <${agentAddress}>`,
           to: userEmail,
-          subject: `Task failed: ${taskTitle}`,
+          subject: `Task ${statusLabel}: ${taskTitle}`,
           replyTo: agentAddress,
           text: `I encountered an error while working on "${taskTitle}":\n\n${
             payload.error || "Unknown error"
-          }\n\nI'll try again if this is a recurring task.`,
+          }${suffix}`,
         });
       } catch { /* silently fail */ }
     }
