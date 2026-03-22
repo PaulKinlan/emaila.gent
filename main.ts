@@ -28,6 +28,7 @@
  *   DELETE /api/agents/:id    — Delete an agent
  *   GET  /voice               — Voice task interface
  *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
+ *   GET  /audio/:file          — Static audio assets (beep.wav, boop.wav)
  *   POST /internal/sandbox-callback — Sandbox worker callback
  *   POST /webhook/email       — Resend inbound email webhook
  *   GET  /healthz             — Health check
@@ -311,6 +312,28 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         console.error("❌ Webhook error:", err);
         responseStatus = 500;
         return new Response("Internal Server Error", { status: 500 });
+      }
+    }
+
+    // ============ STATIC ASSETS ============
+
+    const audioMatch = url.pathname.match(/^\/audio\/(beep|boop)\.wav$/);
+    if (audioMatch) {
+      try {
+        const fileName = audioMatch[1] + ".wav";
+        const filePath = new URL(
+          `./static/audio/${fileName}`,
+          import.meta.url,
+        );
+        const data = await Deno.readFile(filePath);
+        return new Response(data, {
+          headers: {
+            "Content-Type": "audio/wav",
+            "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        });
+      } catch {
+        return new Response("Not found", { status: 404 });
       }
     }
 
