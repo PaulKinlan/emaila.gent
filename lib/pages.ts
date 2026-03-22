@@ -1716,14 +1716,26 @@ export function voicePage(
     .join("");
 
   const content = `
+    <script>document.body.classList.add('voice-page');</script>
     <style>
+      body.voice-page { height: 100vh; height: 100dvh; overflow: hidden; position: fixed; width: 100%; }
+      body.voice-page main {
+        height: calc(100vh - 50px); height: calc(100dvh - 50px);
+        overflow: hidden; padding: 0 !important;
+        display: flex; flex-direction: column;
+      }
       .voice-container {
         display: flex; flex-direction: column; align-items: center;
-        min-height: calc(100vh - 200px); padding-top: 24px;
-        padding-bottom: 80px;
+        flex: 1; min-height: 0; overflow: hidden;
+        padding: 16px 24px 0;
+      }
+      .voice-container h1,
+      .voice-container .subtitle,
+      .voice-agent-select {
+        flex-shrink: 0;
       }
       .voice-agent-select {
-        width: 100%; max-width: 400px; margin-bottom: 24px;
+        width: 100%; max-width: 400px; margin-bottom: 16px;
       }
       .voice-agent-select select {
         width: 100%; padding: 10px 14px; font-size: 1em;
@@ -1732,8 +1744,8 @@ export function voicePage(
       }
       .voice-transcript {
         width: 100%; max-width: 600px; flex: 1;
-        min-height: 300px; max-height: 500px;
-        overflow-y: auto; margin-bottom: 24px;
+        min-height: 0;
+        overflow-y: auto; margin-bottom: 16px;
         padding: 16px; background: var(--card-bg);
         border: 1px solid var(--border); border-radius: 12px;
       }
@@ -1756,7 +1768,7 @@ export function voicePage(
       }
       .voice-controls {
         display: flex; flex-direction: column; align-items: center; gap: 12px;
-        margin-bottom: 24px;
+        flex-shrink: 0; padding: 12px 0;
       }
       .mic-btn {
         width: 72px; height: 72px; border-radius: 50%;
@@ -1798,9 +1810,9 @@ export function voicePage(
         text-align: center; padding: 40px; color: var(--muted);
       }
       .voice-live-bar {
-        position: fixed; bottom: 0; left: 0; right: 0;
+        flex-shrink: 0; width: 100%;
         background: rgba(0, 0, 0, 0.85); color: #fff;
-        padding: 16px 24px; font-size: 1.1em; line-height: 1.5;
+        padding: 12px 24px; font-size: 1em; line-height: 1.4;
         display: none; z-index: 100; backdrop-filter: blur(8px);
         border-top: 2px solid var(--primary);
       }
@@ -1819,6 +1831,12 @@ export function voicePage(
         overflow: hidden; text-overflow: ellipsis;
       }
       .voice-live-text.placeholder { color: rgba(255,255,255,0.5); font-style: italic; }
+      @media (max-width: 600px) {
+        .voice-container { padding: 12px 16px 0; }
+        .voice-container h1 { font-size: 1.4em; margin-bottom: 2px; }
+        .voice-container .subtitle { font-size: 0.85em; margin-bottom: 12px; }
+        .voice-controls { padding: 8px 0; }
+      }
     </style>
 
     <div class="voice-container">
@@ -1881,6 +1899,9 @@ export function voicePage(
       var isProcessing = false;
       var interimBubble = null;
       var micPermissionGranted = false;
+      var pttActive = false;       // true while PTT button held — accumulate speech
+      var pttAccumulated = '';     // buffered final transcripts during PTT
+      var pttRestarting = false;   // true during abort+restart to upgrade to continuous
 
       // Keep micPermissionGranted in sync with actual permission state
       // so it resets if the user revokes mic access after granting it
@@ -1911,7 +1932,7 @@ export function voicePage(
       }
 
       var recognition = new SpeechRecognition();
-      recognition.continuous = false;
+      recognition.continuous = false; // toggled to true during PTT
       recognition.interimResults = true;
       recognition.lang = 'en-US';
 
@@ -1957,11 +1978,12 @@ export function voicePage(
         clearTimeout(pttTimer);
         pttTimer = null;
         if (isPTT) {
+          pttActive = false; // signal onend to flush
           if (isListening) {
-            recognition.stop();
+            recognition.stop(); // onend will reset continuous and flush
           } else {
-            // Released before onstart — flag so onstart can stop immediately
             pttPendingStop = true;
+            recognition.continuous = false;
           }
           isPTT = false;
         }
@@ -1980,7 +2002,17 @@ export function voicePage(
 
         pttTimer = setTimeout(function() {
           isPTT = true;
+          pttActive = true;
+          pttAccumulated = '';
           if (!isListening) {
+            recognition.continuous = true; // don't stop on pauses during PTT
+            startRecognitionWithVisualizer();
+          } else {
+            // Already listening from a tap — upgrade to continuous mode.
+            // Must restart recognition for the continuous flag to take effect.
+            pttRestarting = true;
+            recognition.abort();
+            recognition.continuous = true;
             startRecognitionWithVisualizer();
           }
         }, pttThreshold);
@@ -1993,18 +2025,21 @@ export function voicePage(
 
         // Always clean up PTT state, even if processing
         if (isPTT) {
+          pttActive = false; // signal onend to flush
           if (isListening) {
-            recognition.stop();
+            recognition.stop(); // onend will reset continuous and flush
           } else {
             pttPendingStop = true;
+            recognition.continuous = false;
           }
           isPTT = false;
+          return; // don't fall through to tap-toggle
         }
 
         if (isProcessing) return;
 
         var elapsed = Date.now() - pointerDownTime;
-        if (!isPTT && elapsed < pttThreshold) {
+        if (elapsed < pttThreshold) {
           // Quick tap — toggle
           if (isListening) {
             recognition.stop();
@@ -2052,21 +2087,48 @@ export function voicePage(
         micBtn.classList.add('listening');
         statusEl.classList.remove('voice-error');
         setStatus('Listening...');
-        liveText.textContent = 'Listening...';
-        liveText.classList.add('placeholder');
+        // Don't reset live text if we have accumulated PTT text
+        if (!pttAccumulated) {
+          liveText.textContent = 'Listening...';
+          liveText.classList.add('placeholder');
+        }
         liveBar.classList.add('active');
         console.log('[Voice] onstart');
       };
 
       recognition.onend = function() {
-        console.log('[Voice] onend');
+        console.log('[Voice] onend, pttActive=' + pttActive + ', pttRestarting=' + pttRestarting);
         isListening = false;
+
+        // If we're restarting to upgrade to continuous mode, skip cleanup
+        if (pttRestarting) {
+          pttRestarting = false;
+          return;
+        }
+
+        recognition.continuous = false; // reset for tap-toggle mode
+
+        // Normal end (tap-toggle, or PTT button was released)
         micBtn.classList.remove('listening');
         liveBar.classList.remove('active');
-        if (interimBubble) {
-          interimBubble.remove();
-          interimBubble = null;
+
+        // Flush accumulated PTT text if any
+        if (pttAccumulated.trim()) {
+          if (interimBubble) {
+            interimBubble.remove();
+            interimBubble = null;
+          }
+          addMessage('user', pttAccumulated);
+          conversationHistory.push({ role: 'user', content: pttAccumulated });
+          sendToServer(pttAccumulated);
+          pttAccumulated = '';
+        } else {
+          if (interimBubble) {
+            interimBubble.remove();
+            interimBubble = null;
+          }
         }
+
         if (!isProcessing) {
           setStatus('Tap or hold the mic to speak');
         }
@@ -2075,8 +2137,30 @@ export function voicePage(
       recognition.onerror = function(event) {
         console.log('[Voice] onerror:', event.error);
         isListening = false;
+
+        // If restarting to upgrade to continuous, ignore the abort error
+        if (pttRestarting && event.error === 'aborted') {
+          return;
+        }
+        pttRestarting = false;
+
+        recognition.continuous = false; // reset for tap-toggle mode
         micBtn.classList.remove('listening');
         liveBar.classList.remove('active');
+
+        // If error during PTT, flush accumulated text if any
+        if (pttActive) {
+          pttActive = false;
+          if (pttAccumulated.trim()) {
+            if (interimBubble) { interimBubble.remove(); interimBubble = null; }
+            addMessage('user', pttAccumulated);
+            conversationHistory.push({ role: 'user', content: pttAccumulated });
+            sendToServer(pttAccumulated);
+            pttAccumulated = '';
+            return; // processing will set status
+          }
+        }
+
         if (event.error === 'no-speech') {
           setStatus('No speech detected. Try again.');
         } else if (event.error === 'not-allowed') {
@@ -2116,32 +2200,51 @@ export function voicePage(
           }
         }
 
-        if (interimText) {
-          if (!interimBubble) {
-            interimBubble = document.createElement('div');
-            interimBubble.className = 'voice-msg voice-msg-interim';
-            transcript.appendChild(interimBubble);
+        if (pttActive) {
+          // PTT mode: accumulate final text, show combined in interim bubble
+          if (finalText.trim()) {
+            pttAccumulated += (pttAccumulated ? ' ' : '') + finalText.trim();
           }
-          interimBubble.textContent = interimText;
-          transcript.scrollTop = transcript.scrollHeight;
-          liveText.textContent = interimText;
-          liveText.classList.remove('placeholder');
-        } else if (interimBubble && !finalText.trim()) {
-          // Clear stale interim bubble when no interim or final text remains
-          interimBubble.remove();
-          interimBubble = null;
-        }
-
-        if (finalText.trim()) {
-          if (interimBubble) {
+          var displayText = pttAccumulated ? (interimText ? pttAccumulated + ' ' + interimText : pttAccumulated) : interimText;
+          if (displayText) {
+            if (!interimBubble) {
+              interimBubble = document.createElement('div');
+              interimBubble.className = 'voice-msg voice-msg-interim';
+              transcript.appendChild(interimBubble);
+            }
+            interimBubble.textContent = displayText;
+            transcript.scrollTop = transcript.scrollHeight;
+            liveText.textContent = displayText;
+            liveText.classList.remove('placeholder');
+          }
+        } else {
+          // Tap-toggle mode: existing behavior
+          if (interimText) {
+            if (!interimBubble) {
+              interimBubble = document.createElement('div');
+              interimBubble.className = 'voice-msg voice-msg-interim';
+              transcript.appendChild(interimBubble);
+            }
+            interimBubble.textContent = interimText;
+            transcript.scrollTop = transcript.scrollHeight;
+            liveText.textContent = interimText;
+            liveText.classList.remove('placeholder');
+          } else if (interimBubble && !finalText.trim()) {
             interimBubble.remove();
             interimBubble = null;
           }
-          liveText.textContent = finalText;
-          liveText.classList.remove('placeholder');
-          addMessage('user', finalText);
-          conversationHistory.push({ role: 'user', content: finalText });
-          sendToServer(finalText);
+
+          if (finalText.trim()) {
+            if (interimBubble) {
+              interimBubble.remove();
+              interimBubble = null;
+            }
+            liveText.textContent = finalText;
+            liveText.classList.remove('placeholder');
+            addMessage('user', finalText);
+            conversationHistory.push({ role: 'user', content: finalText });
+            sendToServer(finalText);
+          }
         }
       };
 
