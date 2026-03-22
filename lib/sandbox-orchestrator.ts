@@ -112,8 +112,10 @@ async function shouldKillSandbox(
     }
   } catch (err) {
     // If DB check fails, err on the side of NOT killing (sandbox has a 30m lifetime anyway)
-    console.log(
-      `⚠️ DB check for active executions failed, not killing sandbox: ${err}`,
+    console.error(
+      `⚠️ DB check for active executions failed for agent ${agentId}, execution ${executionId}; not killing sandbox: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
     );
     return false;
   }
@@ -384,7 +386,13 @@ async function getOrCreateSandbox(
         );
         try {
           await sandbox.kill();
-        } catch { /* ignore */ }
+        } catch (killErr) {
+          console.error(
+            `⚠️ Failed to kill unhealthy sandbox ${sandbox.id}: ${
+              killErr instanceof Error ? killErr.message : String(killErr)
+            }`,
+          );
+        }
         await updateAgentSandboxId(agent.id, null);
         // Fall through to Strategy 2
       } else {
@@ -392,8 +400,8 @@ async function getOrCreateSandbox(
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.log(
-        `⚠️ Could not reconnect to sandbox ${agent.sandbox_id}: ${errMsg}`,
+      console.warn(
+        `⚠️ Could not reconnect to sandbox ${agent.sandbox_id} (agent ${agent.id}): ${errMsg}`,
       );
       await updateAgentSandboxId(agent.id, null);
     }
@@ -666,7 +674,13 @@ export async function executeSandboxTask(
             console.error(`⚠️ Failed to write attachment "${safeName}":`, err);
             try {
               await sandbox.sh`rm -f ${tempB64}`;
-            } catch { /* ignore */ }
+            } catch (rmErr) {
+              console.error(
+                `⚠️ Failed to clean up temp file ${tempB64}: ${
+                  rmErr instanceof Error ? rmErr.message : String(rmErr)
+                }`,
+              );
+            }
           }
         }
       }
@@ -717,7 +731,20 @@ export async function executeSandboxTask(
           if (log) {
             await updateExecutionLog(executionId, log);
           }
-        } catch { /* sandbox might not have started writing yet */ }
+        } catch (logErr) {
+          // Log file may not exist yet during sandbox startup — only warn on unexpected errors
+          const logErrMsg = logErr instanceof Error
+            ? logErr.message
+            : String(logErr);
+          if (
+            !logErrMsg.includes("No such file") &&
+            !logErrMsg.includes("not found")
+          ) {
+            console.warn(
+              `⚠️ Failed to read sandbox log file for execution ${executionId}: ${logErrMsg}`,
+            );
+          }
+        }
       }, 2000);
 
       let didTimeout = false;
@@ -802,7 +829,14 @@ export async function executeSandboxTask(
         const hbJson = await sandbox
           .sh`cat ${USER_HOME}/.agent-heartbeat 2>/dev/null || true`.text();
         if (hbJson.trim()) heartbeat = JSON.parse(hbJson);
-      } catch { /* ignore */ }
+      } catch (hbErr) {
+        // Heartbeat file may be partial/empty during timeout races — warn, don't error
+        console.warn(
+          `⚠️ Failed to read agent heartbeat: ${
+            hbErr instanceof Error ? hbErr.message : String(hbErr)
+          }`,
+        );
+      }
       if (heartbeat) {
         console.log(
           `💓 Heartbeat: status=${heartbeat.status}, turn=${
@@ -909,11 +943,23 @@ export async function executeSandboxTask(
           await updateAgentSandboxId(agent.id, null);
           try {
             await sandbox.kill();
-          } catch { /* ignore */ }
+          } catch (killErr) {
+            console.error(
+              `⚠️ Failed to kill sandbox for retry: ${
+                killErr instanceof Error ? killErr.message : String(killErr)
+              }`,
+            );
+          }
         } else {
           try {
             await sandbox.close();
-          } catch { /* ignore */ }
+          } catch (closeErr) {
+            console.error(
+              `⚠️ Failed to close sandbox for retry: ${
+                closeErr instanceof Error ? closeErr.message : String(closeErr)
+              }`,
+            );
+          }
         }
         sandbox = null;
 
@@ -999,7 +1045,13 @@ export async function executeSandboxTask(
       // Disconnect without killing — sandbox stays warm for next request.
       try {
         await sandbox.close();
-      } catch { /* ignore */ }
+      } catch (closeErr) {
+        console.error(
+          `⚠️ Failed to close sandbox after execution: ${
+            closeErr instanceof Error ? closeErr.message : String(closeErr)
+          }`,
+        );
+      }
       sandbox = null;
 
       return {
@@ -1041,7 +1093,13 @@ export async function executeSandboxTask(
       if (sandbox) {
         try {
           await sandbox.close();
-        } catch { /* ignore */ }
+        } catch (closeErr) {
+          console.error(
+            `⚠️ Failed to close sandbox in error handler: ${
+              closeErr instanceof Error ? closeErr.message : String(closeErr)
+            }`,
+          );
+        }
       }
 
       // Classify the error for better user-facing messages
@@ -1288,7 +1346,7 @@ export async function extendSandboxTimeoutById(
     sandbox = await Sandbox.connect({ id: sandboxId });
     await sandbox.extendTimeout("30m");
   } catch (err) {
-    console.log(
+    console.error(
       `⏱️ Could not extend sandbox ${sandboxId} timeout: ${
         err instanceof Error ? err.message : String(err)
       }`,
@@ -1297,7 +1355,13 @@ export async function extendSandboxTimeoutById(
     if (sandbox) {
       try {
         await sandbox.close();
-      } catch { /* ignore */ }
+      } catch (closeErr) {
+        console.error(
+          `⚠️ Failed to close sandbox ${sandboxId} after timeout extend: ${
+            closeErr instanceof Error ? closeErr.message : String(closeErr)
+          }`,
+        );
+      }
     }
   }
 }
@@ -1445,7 +1509,15 @@ export async function recoverProcessingQueueFiles(
         } else {
           await sandbox.close(); // just disconnect from existing
         }
-      } catch { /* ignore */ }
+      } catch (cleanupErr) {
+        console.error(
+          `⚠️ Failed to clean up sandbox in finally: ${
+            cleanupErr instanceof Error
+              ? cleanupErr.message
+              : String(cleanupErr)
+          }`,
+        );
+      }
     }
   }
 }
@@ -1553,7 +1625,13 @@ async function _crossIsolateEnqueue(
         if (sandbox) {
           try {
             await sandbox.close();
-          } catch { /* ignore */ }
+          } catch (closeErr) {
+            console.error(
+              `⚠️ Failed to close sandbox in cross-isolate fallback: ${
+                closeErr instanceof Error ? closeErr.message : String(closeErr)
+              }`,
+            );
+          }
         }
       }
     } else {
@@ -1625,7 +1703,13 @@ async function _dispatchSandboxTaskInner(
         // Extend sandbox timeout on each new task dispatch to keep it alive
         try {
           await sandbox.extendTimeout("30m");
-        } catch { /* best-effort */ }
+        } catch (extErr) {
+          console.error(
+            `⚠️ Failed to extend sandbox timeout (fast path): ${
+              extErr instanceof Error ? extErr.message : String(extErr)
+            }`,
+          );
+        }
 
         const queueItem = buildQueueItem(
           executionId,
@@ -1652,7 +1736,13 @@ async function _dispatchSandboxTaskInner(
         const fastSandboxId = sandbox.id;
         try {
           await sandbox.close();
-        } catch { /* ignore */ }
+        } catch (closeErr) {
+          console.error(
+            `⚠️ Failed to close sandbox connection (fast path): ${
+              closeErr instanceof Error ? closeErr.message : String(closeErr)
+            }`,
+          );
+        }
         sandbox = null;
         return { executionId, sandboxId: fastSandboxId };
       } catch (fastErr) {
@@ -1716,7 +1806,15 @@ async function _dispatchSandboxTaskInner(
               } finally {
                 try {
                   await tempSandbox.close();
-                } catch { /* ignore */ }
+                } catch (closeErr) {
+                  console.error(
+                    `⚠️ [${tid}] Failed to close temp sandbox connection: ${
+                      closeErr instanceof Error
+                        ? closeErr.message
+                        : String(closeErr)
+                    }`,
+                  );
+                }
               }
             } catch (killErr) {
               // Temp connect failed — record the PID so we can kill it on the
@@ -1745,7 +1843,13 @@ async function _dispatchSandboxTaskInner(
             console.log(
               `[${tid}] Killed stale worker pid=${stalePidToKill} on reused sandbox`,
             );
-          } catch { /* best-effort */ }
+          } catch (killErr) {
+            console.error(
+              `⚠️ Failed to kill stale worker pid=${stalePidToKill}: ${
+                killErr instanceof Error ? killErr.message : String(killErr)
+              }`,
+            );
+          }
         }
 
         return { sandbox: workerSandbox, reused, workerWasStale: stale };
@@ -1918,7 +2022,13 @@ async function _dispatchSandboxTaskInner(
     runningWorkers.delete(freshAgent.id);
     try {
       await sandbox.close();
-    } catch { /* ignore close errors */ }
+    } catch (closeErr) {
+      console.error(
+        `⚠️ Failed to close sandbox after dispatch: ${
+          closeErr instanceof Error ? closeErr.message : String(closeErr)
+        }`,
+      );
+    }
     sandbox = null;
 
     return { executionId, sandboxId };
@@ -1929,12 +2039,24 @@ async function _dispatchSandboxTaskInner(
     if (sandbox && !sandboxWasReused) {
       try {
         await sandbox.kill();
-      } catch { /* ignore */ }
+      } catch (killErr) {
+        console.error(
+          `⚠️ Failed to kill sandbox on dispatch error: ${
+            killErr instanceof Error ? killErr.message : String(killErr)
+          }`,
+        );
+      }
     } else if (sandbox) {
       // Disconnect without killing — sandbox stays alive for other work
       try {
         await sandbox.close();
-      } catch { /* ignore */ }
+      } catch (closeErr) {
+        console.error(
+          `⚠️ Failed to close sandbox on dispatch error: ${
+            closeErr instanceof Error ? closeErr.message : String(closeErr)
+          }`,
+        );
+      }
     }
     await updateExecutionSandboxId(executionId, null);
     await completeSandboxExecution(executionId, {
@@ -2023,7 +2145,13 @@ export async function exposeSandboxSsh(
     // Disconnect without killing — sandbox stays alive for SSH session
     try {
       await sandbox.close();
-    } catch { /* ignore */ }
+    } catch (closeErr) {
+      console.error(
+        `⚠️ Failed to close sandbox after SSH: ${
+          closeErr instanceof Error ? closeErr.message : String(closeErr)
+        }`,
+      );
+    }
   }
 }
 
@@ -2105,10 +2233,22 @@ export async function downloadAgentVolume(
   } finally {
     try {
       await sandbox.sh`rm -f ${trimmedPath}`;
-    } catch { /* ignore */ }
+    } catch (rmErr) {
+      console.error(
+        `⚠️ Failed to clean up archive ${trimmedPath}: ${
+          rmErr instanceof Error ? rmErr.message : String(rmErr)
+        }`,
+      );
+    }
     try {
       await sandbox.close();
-    } catch { /* ignore */ }
+    } catch (closeErr) {
+      console.error(
+        `⚠️ Failed to close sandbox after download: ${
+          closeErr instanceof Error ? closeErr.message : String(closeErr)
+        }`,
+      );
+    }
   }
 }
 
@@ -2142,7 +2282,7 @@ async function readOutboxResponse(
     return null;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    console.log(`📤 Outbox response read error: ${errMsg}`);
+    console.warn(`📤 Outbox response read error: ${errMsg}`);
     return null;
   }
 }
@@ -2162,7 +2302,7 @@ async function readOutboxFiles(
     return files;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    console.log(`📤 Outbox files read/parse error: ${errMsg}`);
+    console.warn(`📤 Outbox files read/parse error: ${errMsg}`);
     return [];
   }
 }
@@ -2183,7 +2323,7 @@ async function readOutboxSchedules(
     return result;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    console.log(`📤 Outbox schedules read/parse error: ${errMsg}`);
+    console.warn(`📤 Outbox schedules read/parse error: ${errMsg}`);
     return [];
   }
 }
@@ -2205,12 +2345,23 @@ async function readOutboxScheduleManage(
       );
       return [];
     }
-  } catch {
+  } catch (err) {
+    console.warn(
+      `⚠️ Failed to read schedule-manage outbox: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
     return [];
   } finally {
     try {
       await sandbox.sh`rm -f ${filePath}`;
-    } catch { /* ignore */ }
+    } catch (rmErr) {
+      console.error(
+        `⚠️ Failed to clean up ${filePath}: ${
+          rmErr instanceof Error ? rmErr.message : String(rmErr)
+        }`,
+      );
+    }
   }
 }
 
@@ -2299,7 +2450,7 @@ async function readFileAttachments(
       );
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.log(`⚠️ Could not read file ${filePath}: ${errMsg}`);
+      console.error(`⚠️ Could not read file ${filePath}: ${errMsg}`);
     }
   }
 

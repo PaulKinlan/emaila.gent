@@ -112,7 +112,13 @@ export async function runScheduledTasks() {
                 spendCheck.spent.toFixed(2)
               } in the last 24 hours). I'll try again at the next scheduled run.`,
           });
-        } catch { /* silently fail */ }
+        } catch (notifyErr) {
+          console.error(
+            `⚠️ Failed to send spend-limit notification for task ${task.id} (user ${user.id}): ${
+              notifyErr instanceof Error ? notifyErr.message : String(notifyErr)
+            }`,
+          );
+        }
         // Still reschedule recurring tasks
         if (task.is_recurring && task.schedule_description) {
           try {
@@ -161,7 +167,13 @@ export async function runScheduledTasks() {
           text:
             `I'm sorry, I encountered an error while setting up "${task.title}":\n\n${errMsg}\n\nI'll try again if this is a recurring task.`,
         });
-      } catch { /* silently fail */ }
+      } catch (notifyErr) {
+        console.error(
+          `⚠️ Failed to send failure notification for task ${task.id} (user ${user.id}): ${
+            notifyErr instanceof Error ? notifyErr.message : String(notifyErr)
+          }`,
+        );
+      }
 
       // Still reschedule recurring tasks even on dispatch failure
       if (task.is_recurring && task.schedule_description) {
