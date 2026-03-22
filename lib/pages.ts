@@ -1718,7 +1718,7 @@ export function voicePage(
   const content = `
     <script>document.body.classList.add('voice-page');</script>
     <style>
-      body.voice-page { height: 100vh; height: 100dvh; overflow: hidden; }
+      body.voice-page { height: 100vh; height: 100dvh; overflow: hidden; position: fixed; width: 100%; }
       body.voice-page main {
         height: calc(100vh - 50px); height: calc(100dvh - 50px);
         overflow: hidden; padding: 0 !important;
@@ -1727,7 +1727,7 @@ export function voicePage(
       .voice-container {
         display: flex; flex-direction: column; align-items: center;
         flex: 1; min-height: 0; overflow: hidden;
-        padding: 16px 24px 60px;
+        padding: 16px 24px 0;
       }
       .voice-container h1,
       .voice-container .subtitle,
@@ -1768,7 +1768,7 @@ export function voicePage(
       }
       .voice-controls {
         display: flex; flex-direction: column; align-items: center; gap: 12px;
-        flex-shrink: 0; padding: 16px 0;
+        flex-shrink: 0; padding: 12px 0;
       }
       .mic-btn {
         width: 72px; height: 72px; border-radius: 50%;
@@ -1810,9 +1810,9 @@ export function voicePage(
         text-align: center; padding: 40px; color: var(--muted);
       }
       .voice-live-bar {
-        position: fixed; bottom: 0; left: 0; right: 0;
+        flex-shrink: 0; width: 100%;
         background: rgba(0, 0, 0, 0.85); color: #fff;
-        padding: 16px 24px; font-size: 1.1em; line-height: 1.5;
+        padding: 12px 24px; font-size: 1em; line-height: 1.4;
         display: none; z-index: 100; backdrop-filter: blur(8px);
         border-top: 2px solid var(--primary);
       }
@@ -1832,9 +1832,10 @@ export function voicePage(
       }
       .voice-live-text.placeholder { color: rgba(255,255,255,0.5); font-style: italic; }
       @media (max-width: 600px) {
-        .voice-container { padding: 12px 16px 60px; }
+        .voice-container { padding: 12px 16px 0; }
         .voice-container h1 { font-size: 1.4em; margin-bottom: 2px; }
         .voice-container .subtitle { font-size: 0.85em; margin-bottom: 12px; }
+        .voice-controls { padding: 8px 0; }
       }
     </style>
 
@@ -1930,7 +1931,7 @@ export function voicePage(
       }
 
       var recognition = new SpeechRecognition();
-      recognition.continuous = false;
+      recognition.continuous = false; // toggled to true during PTT
       recognition.interimResults = true;
       recognition.lang = 'en-US';
 
@@ -1976,11 +1977,12 @@ export function voicePage(
         clearTimeout(pttTimer);
         pttTimer = null;
         if (isPTT) {
-          pttActive = false; // signal onend to flush, not restart
+          pttActive = false; // signal onend to flush
           if (isListening) {
-            recognition.stop();
+            recognition.stop(); // onend will reset continuous and flush
           } else {
             pttPendingStop = true;
+            recognition.continuous = false;
           }
           isPTT = false;
         }
@@ -2002,6 +2004,7 @@ export function voicePage(
           pttActive = true;
           pttAccumulated = '';
           if (!isListening) {
+            recognition.continuous = true; // don't stop on pauses during PTT
             startRecognitionWithVisualizer();
           }
         }, pttThreshold);
@@ -2014,11 +2017,12 @@ export function voicePage(
 
         // Always clean up PTT state, even if processing
         if (isPTT) {
-          pttActive = false; // signal onend to flush, not restart
+          pttActive = false; // signal onend to flush
           if (isListening) {
-            recognition.stop();
+            recognition.stop(); // onend will reset continuous and flush
           } else {
             pttPendingStop = true;
+            recognition.continuous = false;
           }
           isPTT = false;
           return; // don't fall through to tap-toggle
@@ -2087,19 +2091,7 @@ export function voicePage(
       recognition.onend = function() {
         console.log('[Voice] onend, pttActive=' + pttActive);
         isListening = false;
-
-        if (pttActive) {
-          // User still holding button — speech API auto-stopped on pause.
-          // Restart recognition to keep accumulating.
-          try {
-            recognition.start();
-            return; // keep listening UI active
-          } catch (e) {
-            console.log('[Voice] failed to restart during PTT:', e);
-            // Fall through to flush accumulated text
-            pttActive = false;
-          }
-        }
+        recognition.continuous = false; // reset for tap-toggle mode
 
         // Normal end (tap-toggle, or PTT button was released)
         micBtn.classList.remove('listening');
@@ -2130,6 +2122,7 @@ export function voicePage(
       recognition.onerror = function(event) {
         console.log('[Voice] onerror:', event.error);
         isListening = false;
+        recognition.continuous = false; // reset for tap-toggle mode
         micBtn.classList.remove('listening');
         liveBar.classList.remove('active');
 
