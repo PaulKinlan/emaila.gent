@@ -1718,7 +1718,10 @@ export function voicePage(
   const content = `
     <script>document.body.classList.add('voice-page');</script>
     <style>
-      body.voice-page { height: 100vh; height: 100dvh; overflow: hidden; position: fixed; width: 100%; }
+      body.voice-page, body.voice-page * {
+        -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+      }
+      body.voice-page { height: 100vh; height: 100dvh; overflow: hidden; position: fixed; width: 100%; touch-action: manipulation; }
       body.voice-page main {
         height: calc(100vh - 50px); height: calc(100dvh - 50px);
         overflow: hidden; padding: 0 !important;
@@ -1748,6 +1751,7 @@ export function voicePage(
         overflow-y: auto; margin-bottom: 16px;
         padding: 16px; background: var(--card-bg);
         border: 1px solid var(--border); border-radius: 12px;
+        -webkit-user-select: text; user-select: text;
       }
       .voice-msg {
         margin-bottom: 12px; padding: 10px 14px;
@@ -1973,10 +1977,12 @@ export function voicePage(
       var isPTT = false;
       var pttPendingStop = false; // true if released before onstart fired
       var handledByPointer = false; // suppress click when pointer handled it
+      var shiftPTT = false; // true when Shift key is driving PTT
 
       function pttCleanup() {
         clearTimeout(pttTimer);
         pttTimer = null;
+        shiftPTT = false;
         if (isPTT) {
           pttActive = false; // signal onend to flush
           if (isListening) {
@@ -2072,6 +2078,50 @@ export function voicePage(
           recognition.stop();
         } else {
           startRecognitionWithVisualizer();
+        }
+      });
+
+      // Desktop hotkey: hold Shift to push-to-talk
+      document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Shift') return;
+        if (e.repeat) return;
+        if (isPTT || pttActive || shiftPTT) return;
+        if (isProcessing) return;
+        var tag = (e.target.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        e.preventDefault();
+        shiftPTT = true;
+        isPTT = true;
+        pttActive = true;
+        pttAccumulated = '';
+        if (!isListening) {
+          recognition.continuous = true;
+          startRecognitionWithVisualizer();
+        } else {
+          pttRestarting = true;
+          recognition.abort();
+          recognition.continuous = true;
+          startRecognitionWithVisualizer();
+        }
+      });
+      document.addEventListener('keyup', function(e) {
+        if (e.key !== 'Shift') return;
+        if (!shiftPTT) return;
+        e.preventDefault();
+        shiftPTT = false;
+        pttActive = false;
+        if (isListening) {
+          recognition.stop();
+        } else {
+          pttPendingStop = true;
+          recognition.continuous = false;
+        }
+        isPTT = false;
+      });
+      window.addEventListener('blur', function() {
+        if (shiftPTT) {
+          shiftPTT = false;
+          pttCleanup();
         }
       });
 
