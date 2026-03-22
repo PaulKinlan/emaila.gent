@@ -1987,9 +1987,11 @@ export function voicePage(
       var handledByPointer = false; // suppress click when pointer handled it
       var shiftPTT = false; // true when Shift key is driving PTT
       var pttPointerId = -1; // tracks which pointer started PTT
+      var pointerStartedOnMic = false; // true when pointerdown was on mic button
 
       function pttCleanup() {
         pttPointerId = -1;
+        pointerStartedOnMic = false;
         clearTimeout(pttTimer);
         pttTimer = null;
         shiftPTT = false;
@@ -2014,6 +2016,10 @@ export function voicePage(
         isPTT = false;
         pttPendingStop = false;
         pttPointerId = e.pointerId;
+        pointerStartedOnMic = true;
+
+        // Capture pointer so touch-move off button doesn't fire pointercancel
+        micBtn.setPointerCapture(e.pointerId);
 
         pttTimer = setTimeout(function() {
           isPTT = true;
@@ -2035,8 +2041,11 @@ export function voicePage(
 
       document.addEventListener('pointerup', function(e) {
         if (e.button !== 0) return;
+        // Only handle pointerup for the pointer that started on the mic button
+        if (!pointerStartedOnMic) return;
         if (pttPointerId !== -1 && e.pointerId !== pttPointerId) return;
         pttPointerId = -1;
+        pointerStartedOnMic = false;
         clearTimeout(pttTimer);
 
         // Always clean up PTT state, even if processing
@@ -2065,10 +2074,11 @@ export function voicePage(
         }
       });
 
+      // pointercancel can fire on mobile touch-move; do NOT stop PTT.
+      // Just reset pointer tracking so the global pointerup won't match stale IDs.
       document.addEventListener('pointercancel', function(e) {
         if (pttPointerId !== -1 && e.pointerId === pttPointerId) {
           pttPointerId = -1;
-          pttCleanup();
         }
       });
 
