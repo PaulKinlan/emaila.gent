@@ -1906,7 +1906,7 @@ export function voicePage(
         agentSelect.addEventListener('change', function() {
           conversationHistory = [];
           transcript.innerHTML = '';
-          setStatus('Agent changed. Click the mic to start a new task.');
+          setStatus('Agent changed. Tap or hold the mic to start a new task.');
         });
       }
 
@@ -1950,12 +1950,33 @@ export function voicePage(
       var pointerDownTime = 0;
       var pttTimer = null;
       var isPTT = false;
+      var pttPendingStop = false; // true if released before onstart fired
+      var handledByPointer = false; // suppress click when pointer handled it
+
+      function pttCleanup() {
+        clearTimeout(pttTimer);
+        pttTimer = null;
+        if (isPTT) {
+          if (isListening) {
+            recognition.stop();
+          } else {
+            // Released before onstart — flag so onstart can stop immediately
+            pttPendingStop = true;
+          }
+          isPTT = false;
+        }
+      }
 
       micBtn.addEventListener('pointerdown', function(e) {
+        if (e.button !== 0) return; // ignore non-primary buttons
         e.preventDefault();
         if (isProcessing) return;
+        handledByPointer = true;
         pointerDownTime = Date.now();
         isPTT = false;
+        pttPendingStop = false;
+
+        micBtn.setPointerCapture(e.pointerId);
 
         pttTimer = setTimeout(function() {
           isPTT = true;
@@ -1966,19 +1987,24 @@ export function voicePage(
       });
 
       micBtn.addEventListener('pointerup', function(e) {
+        if (e.button !== 0) return;
         e.preventDefault();
-        if (isProcessing) return;
         clearTimeout(pttTimer);
 
-        var elapsed = Date.now() - pointerDownTime;
-
+        // Always clean up PTT state, even if processing
         if (isPTT) {
-          // PTT release — stop recognition
           if (isListening) {
             recognition.stop();
+          } else {
+            pttPendingStop = true;
           }
           isPTT = false;
-        } else if (elapsed < pttThreshold) {
+        }
+
+        if (isProcessing) return;
+
+        var elapsed = Date.now() - pointerDownTime;
+        if (!isPTT && elapsed < pttThreshold) {
           // Quick tap — toggle
           if (isListening) {
             recognition.stop();
@@ -1988,21 +2014,41 @@ export function voicePage(
         }
       });
 
-      micBtn.addEventListener('pointerleave', function(e) {
-        if (isPTT && isListening) {
-          recognition.stop();
-          isPTT = false;
-        }
-        clearTimeout(pttTimer);
+      micBtn.addEventListener('pointercancel', function(e) {
+        pttCleanup();
+      });
+
+      micBtn.addEventListener('lostpointercapture', function(e) {
+        pttCleanup();
       });
 
       micBtn.addEventListener('contextmenu', function(e) {
         e.preventDefault();
       });
 
+      // Keyboard/accessibility fallback: Enter/Space activate via click
+      micBtn.addEventListener('click', function(e) {
+        if (handledByPointer) {
+          handledByPointer = false;
+          return;
+        }
+        if (isProcessing) return;
+        if (isListening) {
+          recognition.stop();
+        } else {
+          startRecognitionWithVisualizer();
+        }
+      });
+
       recognition.onstart = function() {
         isListening = true;
         micPermissionGranted = true;
+        // If PTT was released before onstart fired, stop immediately
+        if (pttPendingStop) {
+          pttPendingStop = false;
+          recognition.stop();
+          return;
+        }
         micBtn.classList.add('listening');
         statusEl.classList.remove('voice-error');
         setStatus('Listening...');
@@ -2121,7 +2167,7 @@ export function voicePage(
           if (data.error) {
             addMessage('system', 'Error: ' + data.error);
             conversationHistory.pop();
-            setStatus('Click the mic to try again');
+            setStatus('Tap the mic to try again');
             return;
           }
 
@@ -2132,11 +2178,11 @@ export function voicePage(
             addMessage('system', 'Task dispatched — check your email for results.');
             newTaskBtn.style.display = 'inline-block';
             conversationHistory = [];
-            setStatus('Task sent! Click the mic for another.');
+            setStatus('Task sent! Tap the mic for another.');
           } else if (data.needsClarification) {
-            setStatus('Click the mic to respond');
+            setStatus('Tap the mic to respond');
           } else {
-            setStatus('Click the mic to continue');
+            setStatus('Tap the mic to continue');
           }
         })
         .catch(function(err) {
@@ -2144,7 +2190,7 @@ export function voicePage(
           micBtn.disabled = false;
           conversationHistory.pop();
           addMessage('system', 'Network error. Please try again.');
-          setStatus('Click the mic to try again');
+          setStatus('Tap the mic to try again');
         });
       }
     })();
