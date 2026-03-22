@@ -1773,14 +1773,6 @@ export function voicePage(
         50% { transform: scale(1.08); }
       }
       .mic-btn svg { width: 28px; height: 28px; }
-      .voice-visualizer {
-        width: 100%; max-width: 400px; height: 80px;
-        border-radius: 12px; overflow: hidden;
-        opacity: 0; transition: opacity 0.3s ease;
-      }
-      .voice-visualizer.active {
-        opacity: 1;
-      }
       .voice-status {
         font-size: 0.85em; color: var(--muted); min-height: 1.4em;
       }
@@ -1811,13 +1803,6 @@ export function voicePage(
         <select id="voice-agent">${agentOptions}</select>
       </div>
 
-      <div class="voice-agent-select" id="voice-mic-container" style="display:none;">
-        <label for="voice-mic" style="font-size:0.8em;color:var(--muted);margin-bottom:2px;display:block;">Audio monitor</label>
-        <select id="voice-mic" aria-label="Audio monitor microphone (visualizer only)">
-          <option value="">Default microphone</option>
-        </select>
-      </div>
-
       <div class="voice-transcript" id="transcript"></div>
 
       <div class="voice-controls">
@@ -1829,7 +1814,6 @@ export function voicePage(
             <line x1="8" y1="23" x2="16" y2="23"></line>
           </svg>
         </button>
-        <canvas class="voice-visualizer" id="visualizer" aria-hidden="true"></canvas>
         <div class="voice-status" id="voice-status">Click the mic to start</div>
         <button class="voice-new-btn" id="new-task-btn" style="display:none;">New task</button>
       </div>
@@ -1854,8 +1838,6 @@ export function voicePage(
       var transcript = document.getElementById('transcript');
       var agentSelect = document.getElementById('voice-agent');
       var newTaskBtn = document.getElementById('new-task-btn');
-      var canvas = document.getElementById('visualizer');
-      var canvasCtx = canvas.getContext('2d');
 
       var conversationHistory = [];
       var isListening = false;
@@ -1880,110 +1862,6 @@ export function voicePage(
             .catch(function() {});
         } catch (e) {
           // Some browsers throw for unsupported permission names
-        }
-      }
-
-      // Audio visualizer state
-      var audioCtx = null;
-      var analyser = null;
-      var audioStream = null;
-      var animFrameId = null;
-
-      function initCanvas() {
-        var rect = canvas.parentElement.getBoundingClientRect();
-        var dpr = window.devicePixelRatio || 1;
-        var w = Math.min(rect.width, 400);
-        canvas.width = w * dpr;
-        canvas.height = 80 * dpr;
-        canvas.style.width = w + 'px';
-        canvas.style.height = '80px';
-        canvasCtx.scale(dpr, dpr);
-      }
-      initCanvas();
-
-      function startVisualizer(stream) {
-        if (!audioCtx) {
-          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        }
-        if (audioCtx.state === 'suspended') {
-          try {
-            var resumeResult = audioCtx.resume();
-            if (resumeResult && typeof resumeResult.catch === 'function') {
-              resumeResult.catch(function() {});
-            }
-          } catch (e) {
-            // Ignore synchronous errors from resume
-          }
-        }
-        var source = audioCtx.createMediaStreamSource(stream);
-        analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        analyser.smoothingTimeConstant = 0.75;
-        source.connect(analyser);
-        canvas.classList.add('active');
-        drawVisualizer();
-      }
-
-      function drawVisualizer() {
-        if (!analyser) return;
-        animFrameId = requestAnimationFrame(drawVisualizer);
-
-        var bufLen = analyser.frequencyBinCount;
-        var data = new Uint8Array(bufLen);
-        analyser.getByteFrequencyData(data);
-
-        var w = canvas.width / (window.devicePixelRatio || 1);
-        var h = canvas.height / (window.devicePixelRatio || 1);
-        canvasCtx.clearRect(0, 0, w, h);
-
-        // Draw frequency bars with gradient colors
-        var barCount = Math.min(bufLen, 64);
-        var gap = 2;
-        var barW = (w - gap * (barCount - 1)) / barCount;
-        var centerY = h / 2;
-
-        for (var i = 0; i < barCount; i++) {
-          var val = data[i] / 255;
-          var barH = Math.max(2, val * centerY * 0.95);
-
-          // Color gradient: blue -> cyan -> purple based on frequency
-          var hue = 220 + (i / barCount) * 80;
-          var sat = 70 + val * 30;
-          var light = 45 + val * 25;
-          canvasCtx.fillStyle = 'hsl(' + hue + ',' + sat + '%,' + light + '%)';
-
-          // Mirror: draw bar above and below center
-          var x = i * (barW + gap);
-          canvasCtx.beginPath();
-          if (canvasCtx.roundRect) {
-            canvasCtx.roundRect(x, centerY - barH, barW, barH, 2);
-            canvasCtx.roundRect(x, centerY, barW, barH, 2);
-          } else {
-            canvasCtx.rect(x, centerY - barH, barW, barH);
-            canvasCtx.rect(x, centerY, barW, barH);
-          }
-          canvasCtx.fill();
-        }
-      }
-
-      function stopVisualizer() {
-        if (animFrameId) {
-          cancelAnimationFrame(animFrameId);
-          animFrameId = null;
-        }
-        analyser = null;
-        // Fade out and clear
-        canvas.classList.remove('active');
-        var w = canvas.width / (window.devicePixelRatio || 1);
-        var h = canvas.height / (window.devicePixelRatio || 1);
-        canvasCtx.clearRect(0, 0, w, h);
-      }
-
-      function stopAudioStream() {
-        stopVisualizer();
-        if (audioStream) {
-          audioStream.getTracks().forEach(function(t) { t.stop(); });
-          audioStream = null;
         }
       }
 
@@ -2019,44 +1897,6 @@ export function voicePage(
 
       newTaskBtn.addEventListener('click', resetConversation);
 
-      // Microphone enumeration for device selection.
-      // Hidden until mic permission is granted and labeled devices are available.
-      var micSelectEl = document.getElementById('voice-mic');
-      var micContainer = document.getElementById('voice-mic-container');
-      function refreshMicList() {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
-        navigator.mediaDevices.enumerateDevices().then(function(devices) {
-          var mics = devices.filter(function(d) { return d.kind === 'audioinput'; });
-          // Only show picker when we have labeled devices (permission granted)
-          // and there are multiple mics to choose from
-          var hasLabels = mics.some(function(m) { return !!m.label; });
-          if (!hasLabels || mics.length < 2) {
-            micContainer.style.display = 'none';
-            return;
-          }
-          var currentVal = micSelectEl.value;
-          micSelectEl.innerHTML = '<option value="">Default microphone</option>';
-          mics.forEach(function(mic) {
-            var opt = document.createElement('option');
-            opt.value = mic.deviceId;
-            opt.textContent = mic.label;
-            if (mic.deviceId === currentVal) opt.selected = true;
-            micSelectEl.appendChild(opt);
-          });
-          micContainer.style.display = '';
-        }).catch(function(e) {
-          console.log('[Voice] enumerateDevices failed:', e);
-        });
-      }
-      if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-        navigator.mediaDevices.addEventListener('devicechange', refreshMicList);
-      }
-      refreshMicList();
-
-      // Always start recognition first to avoid mobile mic contention.
-      // The mic selector controls the visualizer stream; SpeechRecognition
-      // always uses the browser's default input device (Web Speech API
-      // limitation — there is no deviceId option for SpeechRecognition).
       function startRecognitionWithVisualizer(onFail) {
         try {
           recognition.start();
@@ -2082,32 +1922,12 @@ export function voicePage(
         statusEl.classList.remove('voice-error');
         setStatus('Listening...');
         console.log('[Voice] onstart');
-        // Start visualizer AFTER recognition has the mic to avoid contention.
-        // Use selected mic device for the visualizer stream if one is chosen.
-        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          var selectedMic = micSelectEl ? micSelectEl.value : '';
-          var constraints = selectedMic
-            ? { audio: { deviceId: { exact: selectedMic } } }
-            : { audio: true };
-          navigator.mediaDevices.getUserMedia(constraints).then(function(stream) {
-            if (!isListening) {
-              stream.getTracks().forEach(function(t) { t.stop(); });
-              return;
-            }
-            audioStream = stream;
-            startVisualizer(stream);
-            refreshMicList();
-          }).catch(function(e) {
-            console.log('[Voice] getUserMedia for visualizer failed:', e);
-          });
-        }
       };
 
       recognition.onend = function() {
         console.log('[Voice] onend');
         isListening = false;
         micBtn.classList.remove('listening');
-        stopAudioStream();
         if (interimBubble) {
           interimBubble.remove();
           interimBubble = null;
