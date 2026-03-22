@@ -1830,6 +1830,11 @@ export function voicePage(
         0%, 80%, 100% { transform: translateY(0); }
         40% { transform: translateY(-8px); }
       }
+      @media (prefers-reduced-motion: reduce) {
+        .voice-msg-thinking .dot {
+          animation: none;
+        }
+      }
       .voice-unsupported {
         text-align: center; padding: 40px; color: var(--muted);
       }
@@ -2425,6 +2430,7 @@ export function voicePage(
       };
 
       function showThinkingBubble() {
+        if (document.getElementById('thinking-bubble')) return;
         var bubble = document.createElement('div');
         bubble.className = 'voice-msg voice-msg-thinking';
         bubble.id = 'thinking-bubble';
