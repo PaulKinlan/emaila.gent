@@ -1784,6 +1784,9 @@ export function voicePage(
       .voice-status {
         font-size: 0.85em; color: var(--muted); min-height: 1.4em;
       }
+      .voice-status.voice-error {
+        color: var(--red); font-weight: 500; font-size: 0.95em;
+      }
       .voice-new-btn {
         font-size: 0.85em; color: var(--primary); background: none;
         border: 1px solid var(--border); border-radius: 6px;
@@ -1806,6 +1809,13 @@ export function voicePage(
 
       <div class="voice-agent-select">
         <select id="voice-agent">${agentOptions}</select>
+      </div>
+
+      <div class="voice-agent-select" id="voice-mic-container" style="display:none;">
+        <label for="voice-mic" style="font-size:0.8em;color:var(--muted);margin-bottom:2px;display:block;">Audio monitor</label>
+        <select id="voice-mic" aria-label="Audio monitor microphone (visualizer only)">
+          <option value="">Default microphone</option>
+        </select>
       </div>
 
       <div class="voice-transcript" id="transcript"></div>
@@ -1894,6 +1904,16 @@ export function voicePage(
       function startVisualizer(stream) {
         if (!audioCtx) {
           audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === 'suspended') {
+          try {
+            var resumeResult = audioCtx.resume();
+            if (resumeResult && typeof resumeResult.catch === 'function') {
+              resumeResult.catch(function() {});
+            }
+          } catch (e) {
+            // Ignore synchronous errors from resume
+          }
         }
         var source = audioCtx.createMediaStreamSource(stream);
         analyser = audioCtx.createAnalyser();
@@ -1999,35 +2019,50 @@ export function voicePage(
 
       newTaskBtn.addEventListener('click', resetConversation);
 
-      // Start recognition with optional visualizer. Guards against missing
-      // mediaDevices API and cleans up the stream if recognition.start() fails.
-      function startRecognitionWithVisualizer(onFail) {
-        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
-            audioStream = stream;
-            startVisualizer(stream);
-            try {
-              recognition.start();
-            } catch (e) {
-              // recognition.start() failed (e.g. already started) — clean up stream
-              stopAudioStream();
-              if (onFail) onFail();
-            }
-          }).catch(function() {
-            // getUserMedia denied or failed — try recognition without visualizer
-            try {
-              recognition.start();
-            } catch (e) {
-              if (onFail) onFail();
-            }
-          });
-        } else {
-          // mediaDevices not available — start recognition without visualizer
-          try {
-            recognition.start();
-          } catch (e) {
-            if (onFail) onFail();
+      // Microphone enumeration for device selection.
+      // Hidden until mic permission is granted and labeled devices are available.
+      var micSelectEl = document.getElementById('voice-mic');
+      var micContainer = document.getElementById('voice-mic-container');
+      function refreshMicList() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+        navigator.mediaDevices.enumerateDevices().then(function(devices) {
+          var mics = devices.filter(function(d) { return d.kind === 'audioinput'; });
+          // Only show picker when we have labeled devices (permission granted)
+          // and there are multiple mics to choose from
+          var hasLabels = mics.some(function(m) { return !!m.label; });
+          if (!hasLabels || mics.length < 2) {
+            micContainer.style.display = 'none';
+            return;
           }
+          var currentVal = micSelectEl.value;
+          micSelectEl.innerHTML = '<option value="">Default microphone</option>';
+          mics.forEach(function(mic) {
+            var opt = document.createElement('option');
+            opt.value = mic.deviceId;
+            opt.textContent = mic.label;
+            if (mic.deviceId === currentVal) opt.selected = true;
+            micSelectEl.appendChild(opt);
+          });
+          micContainer.style.display = '';
+        }).catch(function(e) {
+          console.log('[Voice] enumerateDevices failed:', e);
+        });
+      }
+      if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+        navigator.mediaDevices.addEventListener('devicechange', refreshMicList);
+      }
+      refreshMicList();
+
+      // Always start recognition first to avoid mobile mic contention.
+      // The mic selector controls the visualizer stream; SpeechRecognition
+      // always uses the browser's default input device (Web Speech API
+      // limitation — there is no deviceId option for SpeechRecognition).
+      function startRecognitionWithVisualizer(onFail) {
+        try {
+          recognition.start();
+        } catch (e) {
+          console.log('[Voice] recognition.start() threw:', e);
+          if (onFail) onFail();
         }
       }
 
@@ -2044,10 +2079,32 @@ export function voicePage(
         isListening = true;
         micPermissionGranted = true;
         micBtn.classList.add('listening');
+        statusEl.classList.remove('voice-error');
         setStatus('Listening...');
+        console.log('[Voice] onstart');
+        // Start visualizer AFTER recognition has the mic to avoid contention.
+        // Use selected mic device for the visualizer stream if one is chosen.
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          var selectedMic = micSelectEl ? micSelectEl.value : '';
+          var constraints = selectedMic
+            ? { audio: { deviceId: { exact: selectedMic } } }
+            : { audio: true };
+          navigator.mediaDevices.getUserMedia(constraints).then(function(stream) {
+            if (!isListening) {
+              stream.getTracks().forEach(function(t) { t.stop(); });
+              return;
+            }
+            audioStream = stream;
+            startVisualizer(stream);
+            refreshMicList();
+          }).catch(function(e) {
+            console.log('[Voice] getUserMedia for visualizer failed:', e);
+          });
+        }
       };
 
       recognition.onend = function() {
+        console.log('[Voice] onend');
         isListening = false;
         micBtn.classList.remove('listening');
         stopAudioStream();
@@ -2061,6 +2118,7 @@ export function voicePage(
       };
 
       recognition.onerror = function(event) {
+        console.log('[Voice] onerror:', event.error);
         isListening = false;
         micBtn.classList.remove('listening');
         if (event.error === 'no-speech') {
@@ -2070,17 +2128,24 @@ export function voicePage(
             setStatus('Tap the mic to continue.');
           } else {
             setStatus('Microphone access denied. Please allow mic access.');
+            statusEl.classList.add('voice-error');
           }
+        } else if (event.error === 'audio-capture') {
+          setStatus('Microphone busy — try again.');
+          statusEl.classList.add('voice-error');
         } else if (event.error === 'aborted') {
           if (!isProcessing) {
             setStatus('Click the mic to speak');
           }
         } else {
           setStatus('Error: ' + event.error);
+          statusEl.classList.add('voice-error');
         }
       };
 
       recognition.onresult = function(event) {
+        var lastResult = event.results[event.results.length - 1];
+        console.log('[Voice] onresult, isFinal=' + lastResult.isFinal);
         var finalText = '';
         var interimText = '';
 
