@@ -53,7 +53,7 @@ be relied upon for correctness. They are best-effort, not guarantees.
 
 | Need                        | Wrong approach              | Correct approach                              |
 | --------------------------- | --------------------------- | --------------------------------------------- |
-| Cross-request locks         | In-memory Map               | `pg_advisory_lock` / `FOR UPDATE SKIP LOCKED` |
+| Cross-request locks         | In-memory Map               | `pg_advisory_xact_lock` / `pg_try_advisory_lock` via `sql.begin()` or `sql.reserve()` / `FOR UPDATE SKIP LOCKED` |
 | Deduplication               | In-memory Set               | Database table with unique constraint          |
 | Initialization flags        | Module-level boolean        | Database schema_version table                  |
 | Rate limiting               | In-memory counter           | Database COUNT query with time window          |
@@ -87,12 +87,21 @@ We use a two-layer locking strategy for sandbox dispatch:
 1. **In-memory lock** (`sandboxAcquisitionLocks` Map): Fast path — prevents
    duplicate work within a single isolate. Zero latency, but only works
    intra-isolate.
-2. **Database advisory lock** (`pg_try_advisory_lock`): Correctness layer —
-   coordinates across all isolates. If another isolate holds the lock, we fall
-   back to a safe enqueue-only path.
+2. **Database advisory lock** (`pg_try_advisory_lock` on a `sql.reserve()`d
+   connection): Correctness layer — coordinates across all isolates. If another
+   isolate holds the lock, we fall back to a safe enqueue-only path.
 
 Neither layer alone is sufficient. The in-memory lock prevents unnecessary DB
 round-trips. The DB lock prevents cross-isolate races.
+
+**Important**: With `postgresjs`, advisory locks are session-scoped — they bind
+to a specific PostgreSQL connection. In a connection pool, consecutive statements
+may run on different connections. Always use `sql.reserve()` (dedicated
+connection) for session-level locks like `pg_try_advisory_lock`, or
+`sql.begin()` (transaction) for transaction-scoped locks like
+`pg_advisory_xact_lock`. Never call advisory lock functions on the bare `sql`
+pool — the lock may be acquired on one connection while the critical section
+runs on another.
 
 ### Execution Tracking
 
@@ -112,8 +121,12 @@ must be globally visible.
 
 ### Schema Migrations
 
-Migrations use `pg_advisory_lock` (not an in-memory flag) to prevent multiple
-isolates from running migrations concurrently on startup.
+Migrations use `pg_advisory_xact_lock` (transaction-scoped, via `sql.begin()`)
+to prevent multiple isolates from running migrations concurrently on startup. A
+module-level `dbInitialized` flag serves as a best-effort per-isolate
+optimization to skip the migration check on subsequent requests within the same
+isolate — but correctness relies on the database lock, not the flag. If the
+isolate restarts, the flag resets and the migration path re-checks safely.
 
 ---
 
@@ -133,8 +146,9 @@ return new Response("OK", { status: 200 });
 ```
 
 After an HTTP response is sent, Deno Deploy may terminate the isolate at any
-time. Never rely on post-response async work completing. Use the database
-(e.g., `scheduled_tasks` table, `Deno.cron`) for durable background work.
+time. Never rely on post-response async work completing. Use a durable mechanism
+— for example, a database-backed queue (the `scheduled_tasks` table) or
+scheduled jobs (`Deno.cron`) — for background work that must complete.
 
 ### Assuming Isolate Reuse
 
