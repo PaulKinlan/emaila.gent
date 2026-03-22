@@ -1815,6 +1815,26 @@ export function voicePage(
         margin-left: auto; border-bottom-right-radius: 4px;
         font-style: italic;
       }
+      .voice-msg-thinking {
+        background: #e5e7eb; margin-right: auto; border-bottom-left-radius: 4px;
+        display: flex; align-items: center; gap: 4px;
+        padding: 12px 18px; min-height: 0;
+      }
+      .voice-msg-thinking .dot {
+        width: 8px; height: 8px; border-radius: 50%;
+        background: #9ca3af; animation: bounce-dot 1.4s ease-in-out infinite;
+      }
+      .voice-msg-thinking .dot:nth-child(2) { animation-delay: 0.2s; }
+      .voice-msg-thinking .dot:nth-child(3) { animation-delay: 0.4s; }
+      @keyframes bounce-dot {
+        0%, 80%, 100% { transform: translateY(0); }
+        40% { transform: translateY(-8px); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .voice-msg-thinking .dot {
+          animation: none;
+        }
+      }
       .voice-unsupported {
         text-align: center; padding: 40px; color: var(--muted);
       }
@@ -2409,10 +2429,26 @@ export function voicePage(
         }
       };
 
+      function showThinkingBubble() {
+        if (document.getElementById('thinking-bubble')) return;
+        var bubble = document.createElement('div');
+        bubble.className = 'voice-msg voice-msg-thinking';
+        bubble.id = 'thinking-bubble';
+        bubble.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+        transcript.appendChild(bubble);
+        transcript.scrollTop = transcript.scrollHeight;
+      }
+
+      function removeThinkingBubble() {
+        var bubble = document.getElementById('thinking-bubble');
+        if (bubble) bubble.remove();
+      }
+
       function sendToServer(text) {
         isProcessing = true;
         micBtn.disabled = true;
         setStatus('Processing...');
+        showThinkingBubble();
 
         fetch('/api/voice/task', {
           method: 'POST',
@@ -2425,6 +2461,7 @@ export function voicePage(
         })
         .then(function(res) { return res.json(); })
         .then(function(data) {
+          removeThinkingBubble();
           isProcessing = false;
           micBtn.disabled = false;
 
@@ -2450,6 +2487,7 @@ export function voicePage(
           }
         })
         .catch(function(err) {
+          removeThinkingBubble();
           isProcessing = false;
           micBtn.disabled = false;
           conversationHistory.pop();
