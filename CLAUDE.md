@@ -688,6 +688,32 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
   authenticating worker→app callbacks via `/internal/sandbox-callback`.
 - **BASE_URL** — optional. Base URL for callback URL construction (default:
   `https://emaila.gent`).
+- **GITHUB_TOKEN** — available in the development environment. Used
+  automatically by `gh` CLI and git operations.
+
+## GitHub Access
+
+The `GITHUB_TOKEN` env var is set automatically and provides authenticated
+access to GitHub. Use these approaches:
+
+- **`gh` CLI** (preferred for GitHub API operations): Already authenticated via
+  `GITHUB_TOKEN`. Use for issues, PRs, repo info, API calls.
+  - `gh issue list`, `gh pr list`, `gh pr create`, `gh api repos/...`
+  - `gh repo view`, `gh pr view`, `gh issue view`
+- **`git` CLI** (for push/pull/fetch): The remote uses a local proxy that
+  handles auth. Standard `git push`, `git pull`, `git fetch` work directly.
+- **`gh api`** (for raw GitHub API calls): Use instead of `curl` with manual
+  auth headers. Example: `gh api repos/PaulKinlan/emaila.gent/pulls/123/comments`
+
+**Do NOT**:
+
+- Manually set `Authorization` headers or construct API URLs with tokens
+- Use `curl` for GitHub API calls — use `gh api` instead
+- Try to configure git credentials — the proxy handles it
+
+**Token scopes**: `repo`, `workflow`, `user`, `project`, `codespace`, `gist`,
+`notifications`, `write:discussion`, `write:packages`. Note: `read:org` is
+missing — org-level queries may fail.
 
 ## Dependencies
 
