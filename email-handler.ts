@@ -993,9 +993,15 @@ export async function handleSandboxCallback(
   });
 
   if (payload.event === "execution_started") {
-    console.log(
+    const diagParts = [
       `🔔 Execution started: id=${executionId} agent=${payload.agentId}`,
-    );
+    ];
+    if (payload.callbackConfigured != null) {
+      diagParts.push(
+        `callbackConfigured=${payload.callbackConfigured} timeoutS=${payload.executionTimeoutS} maxTurns=${payload.maxTurns}`,
+      );
+    }
+    console.log(diagParts.join(" "));
     await updateExecutionLiveState(executionId, {
       status: "running",
       logOutput: payload.logChunk ?? "",

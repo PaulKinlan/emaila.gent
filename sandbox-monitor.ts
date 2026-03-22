@@ -14,9 +14,11 @@ import {
   cleanupStaleEmailData,
   clearAgentWorkerState,
   getAgentById,
+  getSandboxExecutionById,
   getStaleWorkerAgents,
   updateAgentSandboxId,
 } from "./db/schema.ts";
+import { sendEmail } from "./lib/email.ts";
 import {
   isSandboxDefinitelyGone,
   recoverProcessingQueueFiles,
@@ -217,6 +219,50 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
       console.log(
         `   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, trigger=${exec.trigger_type}, started=${exec.created_at}`,
       );
+    }
+
+    // Send timeout notification emails so users know their task didn't complete
+    for (const exec of timedOutExecutions) {
+      try {
+        const execution = await getSandboxExecutionById(exec.id as number);
+        if (!execution) continue;
+
+        const triggerType = execution.trigger_type as string;
+        if (
+          !["email", "voice", "scheduled_task", "admin"].includes(triggerType)
+        ) {
+          continue;
+        }
+
+        const userEmail = execution.user_email as string;
+        const agentAddress = (execution.agent_address as string) ||
+          "agent@emaila.gent";
+        const agentName = (execution.agent_name as string) || "Agent";
+        const taskTitle = (execution.task_title as string) || "Your task";
+
+        const suffix = triggerType === "scheduled_task"
+          ? "\n\nI'll try again if this is a recurring task."
+          : "";
+        const body =
+          `My work on "${taskTitle}" timed out before I could finish. The task was queued but the sandbox may have stopped before it could complete.${suffix}`;
+
+        await sendEmail({
+          from: `${agentName} <${agentAddress}>`,
+          to: userEmail,
+          subject: `Task timed out: ${taskTitle}`,
+          replyTo: agentAddress,
+          text: body,
+        });
+
+        console.log(
+          `📧 Sent timeout notification for execution ${exec.id} to ${userEmail}`,
+        );
+      } catch (notifyErr) {
+        console.error(
+          `📧 Failed to send timeout notification for execution ${exec.id}:`,
+          notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+        );
+      }
     }
   }
 

@@ -1911,7 +1911,7 @@ async function _dispatchSandboxTaskInner(
         EMAILAGENT_WORKER_IDLE_TIMEOUT_MS: String(WORKER_IDLE_TIMEOUT_MS),
         AGENT_MODEL: "claude-sonnet-4-6",
         AGENT_MAX_TURNS: String(effectiveMaxTurns),
-        AGENT_EXECUTION_TIMEOUT: String(effectiveTimeoutS),
+        AGENT_EXECUTION_TIMEOUT_S: String(effectiveTimeoutS),
       },
       stdout: "piped",
       stderr: "piped",
