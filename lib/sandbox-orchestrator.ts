@@ -1874,18 +1874,16 @@ async function _dispatchSandboxTaskInner(
       `[${tid}] Worker spawned: pid=${workerChild.pid} sandbox=${sandboxId}`,
     );
 
-    // Explicitly close the sandbox connection so the Deno Deploy isolate
-    // can shut down cleanly without dragging the sandbox VM with it.
-    // The sandbox VM continues running independently with its configured
-    // lifetime (60+ min). The worker sends logs via HTTP callbacks to
-    // /internal/sandbox-callback, not via the WebSocket stream.
-    // Previous behavior: fire-and-forget stream forwarding that broke when
-    // the isolate shut down anyway, potentially causing sandbox termination.
-    runningWorkers.delete(freshAgent.id);
-    try {
-      await sandbox.close();
-    } catch { /* ignore close errors */ }
-    sandbox = null;
+    // Keep the sandbox connection alive in runningWorkers — do NOT close it.
+    // Closing the connection immediately after spawning the worker terminates
+    // the sandbox VM before the worker can process any tasks.  The sandbox has
+    // its own lifetime (60+ min) set at creation; if the Deno Deploy isolate
+    // shuts down the WebSocket drops but the sandbox VM keeps running.
+    // The worker sends logs via HTTP callbacks to /internal/sandbox-callback,
+    // so an active WebSocket is not required for normal operation — but closing
+    // it prematurely kills the sandbox entirely.
+    // runningWorkers already has the entry (set at line 1736); leave it there
+    // so closeAgentWorkerSandbox() can disconnect gracefully when needed.
 
     return { executionId, sandboxId };
   } catch (error) {
