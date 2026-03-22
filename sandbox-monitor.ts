@@ -117,7 +117,13 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
       if (sandbox) {
         try {
           await sandbox.close();
-        } catch { /* ignore close errors */ }
+        } catch (closeErr) {
+          console.error(
+            `⚠️ Failed to close sandbox in monitor: ${
+              closeErr instanceof Error ? closeErr.message : String(closeErr)
+            }`,
+          );
+        }
       }
     }
   }
@@ -166,7 +172,15 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
           } finally {
             try {
               await sbx.close();
-            } catch { /* ignore */ }
+            } catch (closeErr) {
+              console.error(
+                `⚠️ Failed to close sandbox after stale worker kill: ${
+                  closeErr instanceof Error
+                    ? closeErr.message
+                    : String(closeErr)
+                }`,
+              );
+            }
           }
         } catch (killErr) {
           console.warn(
