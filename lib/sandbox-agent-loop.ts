@@ -735,7 +735,7 @@ const SANDBOX_ID = process.env.EMAILAGENT_SANDBOX_ID || "";
 const AGENT_ID = parseInt(process.env.EMAILAGENT_AGENT_ID || "", 10);
 const MODEL = process.env.AGENT_MODEL || "claude-sonnet-4-6";
 const MAX_TURNS = parseInt(process.env.AGENT_MAX_TURNS || "100", 10);
-const EXECUTION_TIMEOUT_S = parseInt(process.env.AGENT_EXECUTION_TIMEOUT || "1200", 10);
+const EXECUTION_TIMEOUT_S = parseInt(process.env.AGENT_EXECUTION_TIMEOUT_S || "1200", 10);
 const WORKER_IDLE_TIMEOUT_MS = parseInt(process.env.EMAILAGENT_WORKER_IDLE_TIMEOUT_MS || "60000", 10);
 const QUEUE_POLL_INTERVAL_MS = 2000;
 const WORKER_HEARTBEAT_INTERVAL_MS = 10000;
@@ -979,11 +979,22 @@ async function runExecution(item, processingPath) {
     }
   }
 
+  // Log diagnostics so they appear in execution log (captured by appendExecutionLogChunk)
+  const diagLine = "[" + ts() + "] [worker_diag] callbackConfigured=" + (!!CALLBACK_URL && !!CALLBACK_SECRET) +
+    " timeoutS=" + EXECUTION_TIMEOUT_S + " maxTurns=" + MAX_TURNS +
+    " triggerType=" + item.triggerType + " agentId=" + AGENT_ID +
+    " sandboxId=" + SANDBOX_ID + " session=" + WORKER_SESSION_ID;
+  console.log(diagLine);
+  currentExecutionLogChunk += diagLine + "\\n";
+
   await sendCallback("execution_started", {
     executionId: item.executionId,
     triggerType: item.triggerType,
     triggerId: item.triggerId,
     scheduledTaskId: item.scheduledTaskId ?? null,
+    callbackConfigured: !!CALLBACK_URL && !!CALLBACK_SECRET,
+    executionTimeoutS: EXECUTION_TIMEOUT_S,
+    maxTurns: MAX_TURNS,
     message: "Execution started",
   });
 

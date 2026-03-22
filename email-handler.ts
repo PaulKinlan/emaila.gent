@@ -80,6 +80,11 @@ export interface SandboxCallbackPayload {
   scheduleManages?: ScheduleManageRequest[];
   fileAttachments?: FileAttachment[];
   reason?: string;
+  // Diagnostic fields from execution_started (optional for backward compat)
+  callbackConfigured?: boolean;
+  executionTimeoutS?: number;
+  maxTurns?: number;
+  totalToolCalls?: number;
 }
 
 const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
@@ -993,9 +998,15 @@ export async function handleSandboxCallback(
   });
 
   if (payload.event === "execution_started") {
-    console.log(
+    const diagParts = [
       `🔔 Execution started: id=${executionId} agent=${payload.agentId}`,
-    );
+    ];
+    if (payload.callbackConfigured != null) {
+      diagParts.push(
+        `callbackConfigured=${payload.callbackConfigured} timeoutS=${payload.executionTimeoutS} maxTurns=${payload.maxTurns}`,
+      );
+    }
+    console.log(diagParts.join(" "));
     await updateExecutionLiveState(executionId, {
       status: "running",
       logOutput: payload.logChunk ?? "",

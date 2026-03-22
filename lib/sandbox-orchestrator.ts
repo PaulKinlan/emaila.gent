@@ -1108,69 +1108,6 @@ const WORKER_HEARTBEAT_STALE_MS = 45_000;
 /** Default worker idle timeout in ms. */
 const WORKER_IDLE_TIMEOUT_MS = 60_000;
 
-// ============ STREAM FORWARDING ============
-
-/**
- * Forward a child process ReadableStream (stdout/stderr) to the Deno Deploy
- * console line-by-line. Runs as a background task; the returned promise
- * resolves when the stream closes or errors.
- */
-function forwardChildStream(
-  stream: ReadableStream<Uint8Array<ArrayBufferLike>> | null,
-  streamName: "STDOUT" | "STDERR",
-  tid: string,
-): { promise: Promise<void>; cancel: () => Promise<void> } {
-  if (!stream) {
-    return { promise: Promise.resolve(), cancel: async () => {} };
-  }
-  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
-  let remainder = "";
-
-  const promise = (async () => {
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const combined = remainder + (value ?? "");
-        const parts = combined.split(/\r?\n/);
-        remainder = parts.pop() ?? "";
-        for (const line of parts) {
-          if (!line) continue;
-          if (streamName === "STDERR") {
-            console.error(`[${tid}] [SANDBOX:${streamName}] ${line}`);
-          } else {
-            console.log(`[${tid}] [SANDBOX:${streamName}] ${line}`);
-          }
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(
-        `[${tid}] [SANDBOX:${streamName}] Stream reader failed: ${msg}`,
-      );
-    } finally {
-      // Flush any remaining partial line
-      if (remainder) {
-        if (streamName === "STDERR") {
-          console.error(`[${tid}] [SANDBOX:${streamName}] ${remainder}`);
-        } else {
-          console.log(`[${tid}] [SANDBOX:${streamName}] ${remainder}`);
-        }
-      }
-      reader.releaseLock();
-    }
-  })();
-
-  return {
-    promise,
-    cancel: async () => {
-      try {
-        await reader.cancel();
-      } catch { /* stream may already be closed */ }
-    },
-  };
-}
-
 /** Queue item written to volume for the worker to pick up. */
 export interface QueueTaskItem {
   executionId: number;
@@ -1654,7 +1591,6 @@ async function _dispatchSandboxTaskInner(
       try {
         sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
         sandboxWasReused = true;
-        runningWorkers.set(freshAgent.id, { sandbox });
 
         const queueItem = buildQueueItem(
           executionId,
@@ -1675,7 +1611,15 @@ async function _dispatchSandboxTaskInner(
         console.log(
           `[${tid}] Fast path: enqueued on active worker for agent ${agent.id}: sandbox=${sandbox.id}`,
         );
-        return { executionId, sandboxId: sandbox.id };
+
+        // Close the sandbox connection after enqueuing — the worker
+        // picks up the task via its 2s poll loop, no open connection needed.
+        const fastSandboxId = sandbox.id;
+        try {
+          await sandbox.close();
+        } catch { /* ignore */ }
+        sandbox = null;
+        return { executionId, sandboxId: fastSandboxId };
       } catch (fastErr) {
         const errMsg = fastErr instanceof Error
           ? fastErr.message
@@ -1911,7 +1855,7 @@ async function _dispatchSandboxTaskInner(
         EMAILAGENT_WORKER_IDLE_TIMEOUT_MS: String(WORKER_IDLE_TIMEOUT_MS),
         AGENT_MODEL: "claude-sonnet-4-6",
         AGENT_MAX_TURNS: String(effectiveMaxTurns),
-        AGENT_EXECUTION_TIMEOUT: String(effectiveTimeoutS),
+        AGENT_EXECUTION_TIMEOUT_S: String(effectiveTimeoutS),
       },
       stdout: "piped",
       stderr: "piped",
@@ -1925,50 +1869,25 @@ async function _dispatchSandboxTaskInner(
       workerLastHeartbeatAt: new Date().toISOString(),
     });
 
+    const sandboxId = sandbox.id;
     console.log(
-      `[${tid}] Worker spawned: pid=${workerChild.pid} sandbox=${sandbox.id}`,
+      `[${tid}] Worker spawned: pid=${workerChild.pid} sandbox=${sandboxId}`,
     );
 
-    // Forward worker stdout/stderr to Deno Deploy console so we can see
-    // agent-loop logs, callback errors, and worker lifecycle events.
-    const stdoutFwd = forwardChildStream(
-      workerChild.stdout,
-      "STDOUT",
-      tid,
-    );
-    const stderrFwd = forwardChildStream(
-      workerChild.stderr,
-      "STDERR",
-      tid,
-    );
+    // Explicitly close the sandbox connection so the Deno Deploy isolate
+    // can shut down cleanly without dragging the sandbox VM with it.
+    // The sandbox VM continues running independently with its configured
+    // lifetime (60+ min). The worker sends logs via HTTP callbacks to
+    // /internal/sandbox-callback, not via the WebSocket stream.
+    // Previous behavior: fire-and-forget stream forwarding that broke when
+    // the isolate shut down anyway, potentially causing sandbox termination.
+    runningWorkers.delete(freshAgent.id);
+    try {
+      await sandbox.close();
+    } catch { /* ignore close errors */ }
+    sandbox = null;
 
-    // Monitor worker exit and clean up stream forwarding
-    void workerChild.status
-      .then(
-        async (status: { code: number; success: boolean }) => {
-          console.log(
-            `[${tid}] Worker exited: agent=${freshAgent.id} pid=${workerChild.pid} code=${status.code}`,
-          );
-          // Drain remaining stream output (with 1s timeout)
-          await Promise.race([
-            Promise.allSettled([stdoutFwd.promise, stderrFwd.promise]),
-            new Promise((r) => setTimeout(r, 1000)),
-          ]);
-        },
-      )
-      .catch(async (error: unknown) => {
-        console.error(
-          `[${tid}] Worker status error: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-        await Promise.allSettled([
-          stdoutFwd.cancel(),
-          stderrFwd.cancel(),
-        ]);
-      });
-
-    return { executionId, sandboxId: sandbox.id };
+    return { executionId, sandboxId };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
     // Only kill sandbox if we created a new one. Reused sandboxes may still

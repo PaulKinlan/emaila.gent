@@ -17,6 +17,10 @@ import {
   getStaleWorkerAgents,
   updateAgentSandboxId,
 } from "./db/schema.ts";
+import { sendEmail } from "./lib/email.ts";
+
+const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
+const DEFAULT_AGENT_EMAIL = `agent@${INBOUND_DOMAIN}`;
 import {
   isSandboxDefinitelyGone,
   recoverProcessingQueueFiles,
@@ -217,6 +221,64 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
       console.log(
         `   ⏱️ Execution ${exec.id}: user_id=${exec.user_id}, trigger=${exec.trigger_type}, started=${exec.created_at}`,
       );
+    }
+
+    // Send timeout notification emails so users know their task didn't complete.
+    // Batch-fetch execution details to avoid N+1 queries.
+    const execIds = timedOutExecutions.map((e) => e.id as number);
+    const execDetails = await sql`
+      SELECT se.id, se.trigger_type, se.task_title,
+             a.agent_name, a.agent_address, u.email as user_email
+      FROM sandbox_executions se
+      LEFT JOIN agents a ON se.agent_id = a.id
+      JOIN users u ON se.user_id = u.id
+      WHERE se.id = ANY(${execIds})
+    `;
+    const execMap = new Map(
+      execDetails.map((r) => [r.id as number, r]),
+    );
+
+    for (const exec of timedOutExecutions) {
+      try {
+        const execution = execMap.get(exec.id as number);
+        if (!execution) continue;
+
+        const triggerType = execution.trigger_type as string;
+        if (
+          !["email", "voice", "scheduled_task", "admin"].includes(triggerType)
+        ) {
+          continue;
+        }
+
+        const userEmail = execution.user_email as string;
+        const agentAddress = (execution.agent_address as string) ||
+          DEFAULT_AGENT_EMAIL;
+        const agentName = (execution.agent_name as string) || "Agent";
+        const taskTitle = (execution.task_title as string) || "Your task";
+
+        const suffix = triggerType === "scheduled_task"
+          ? "\n\nI'll try again if this is a recurring task."
+          : "";
+        const body =
+          `My work on "${taskTitle}" timed out before I could finish. The task was queued but the sandbox may have stopped before it could complete.${suffix}`;
+
+        await sendEmail({
+          from: `${agentName} <${agentAddress}>`,
+          to: userEmail,
+          subject: `Task timed out: ${taskTitle}`,
+          replyTo: agentAddress,
+          text: body,
+        });
+
+        console.log(
+          `📧 Sent timeout notification for execution ${exec.id} to ${userEmail}`,
+        );
+      } catch (notifyErr) {
+        console.error(
+          `📧 Failed to send timeout notification for execution ${exec.id}:`,
+          notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+        );
+      }
     }
   }
 
