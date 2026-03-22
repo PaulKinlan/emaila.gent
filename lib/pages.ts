@@ -1751,10 +1751,10 @@ export function voicePage(
         overflow-y: auto; margin-bottom: 16px;
         padding: 16px; background: var(--card-bg);
         border: 1px solid var(--border); border-radius: 12px;
-        -webkit-user-select: text; user-select: text;
+        -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
       }
       .voice-transcript * {
-        -webkit-user-select: text; user-select: text;
+        -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
       }
       .voice-msg {
         margin-bottom: 12px; padding: 10px 14px;
