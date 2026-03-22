@@ -86,6 +86,22 @@ const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
 const AGENT_EMAIL = `agent@${INBOUND_DOMAIN}`;
 const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function wrapHtmlEmail(body: string): string {
+  return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 680px; margin: 0 auto; padding: 16px;">
+${body}
+</body></html>`;
+}
+
 /**
  * Check if any of the To: addresses target our configured inbound domain.
  * Returns false if the email is not addressed to us at all.
@@ -746,22 +762,61 @@ async function processVerifiedEmail(
   console.log(
     `🚀 Dispatching to worker for agent ${agent.agent_name} (${agent.agent_address})...`,
   );
-  const result = await dispatchSandboxTask(
-    user,
-    agent,
-    {
-      title: subject,
-      description: taskDescription,
-      context: user.email,
-      inboundAttachments,
-    },
-    { type: "email", triggerId: email.messageId || null },
-    BASE_URL,
-  );
+  try {
+    const result = await dispatchSandboxTask(
+      user,
+      agent,
+      {
+        title: subject,
+        description: taskDescription,
+        context: user.email,
+        inboundAttachments,
+      },
+      { type: "email", triggerId: email.messageId || null },
+      BASE_URL,
+    );
 
-  console.log(
-    `📋 Email queued: execution=${result.executionId} sandbox=${result.sandboxId}`,
-  );
+    console.log(
+      `📋 Email queued: execution=${result.executionId} sandbox=${result.sandboxId}`,
+    );
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    console.error(
+      `❌ Dispatch failed for ${user.email} → ${agent.agent_address}: ${errMsg}`,
+    );
+    try {
+      const threadingHeaders: Record<string, string> | undefined =
+        email.messageId
+          ? {
+            "In-Reply-To": email.messageId.replace(/[\r\n]+/g, ""),
+            References: email.messageId.replace(/[\r\n]+/g, ""),
+          }
+          : undefined;
+      await sendEmail({
+        from: agentFromAddress(agent.agent_name, agent.agent_address),
+        to: user.email,
+        subject: `Re: ${subject}`,
+        replyTo: agent.agent_address,
+        text:
+          `I'm sorry, I wasn't able to process your message "${subject}" due to a temporary issue:\n\n${errMsg}\n\nPlease try again in a few minutes.`,
+        html: wrapHtmlEmail(
+          `<p>I&rsquo;m sorry, I wasn&rsquo;t able to process your message &ldquo;${
+            escapeHtml(subject)
+          }&rdquo; due to a temporary issue:</p>` +
+            `<pre style="background: #fef2f2; padding: 12px; border-radius: 6px; border-left: 3px solid #ef4444; color: #991b1b; white-space: pre-wrap; font-size: 0.9em;">${
+              escapeHtml(errMsg)
+            }</pre>` +
+            `<p>Please try again in a few minutes.</p>`,
+        ),
+        headers: threadingHeaders,
+      });
+    } catch (emailErr) {
+      console.error(
+        `Failed to send dispatch error notification to ${user.email}:`,
+        emailErr,
+      );
+    }
+  }
 }
 
 /**
@@ -1159,24 +1214,126 @@ export async function handleSandboxCallback(
   // --- Send reply emails (only on success) ---
 
   if (finalStatus !== "success") {
-    // Send failure notification for scheduled tasks
-    if (triggerType === "scheduled_task") {
-      const userEmail = execution.user_email as string;
-      const agentAddress = (execution.agent_address as string) ||
-        AGENT_EMAIL;
-      const agentName = (execution.agent_name as string) || "Agent";
-      const taskTitle = (execution.task_title as string) || "Scheduled task";
-      try {
-        await sendEmail({
-          from: `${agentName} <${agentAddress}>`,
-          to: userEmail,
-          subject: `Task failed: ${taskTitle}`,
-          replyTo: agentAddress,
-          text: `I encountered an error while working on "${taskTitle}":\n\n${
-            payload.error || "Unknown error"
-          }\n\nI'll try again if this is a recurring task.`,
-        });
-      } catch { /* silently fail */ }
+    const userEmail = execution.user_email as string;
+    const agentAddress = (execution.agent_address as string) || AGENT_EMAIL;
+    const agentName = (execution.agent_name as string) || "Agent";
+    const taskTitle = (execution.task_title as string) ||
+      (triggerType === "scheduled_task" ? "Scheduled task" : "Your message");
+    const isTimeout = finalStatus === "timeout";
+    const errorMessage = payload.error || "Unknown error";
+
+    // Build execution stats line
+    const stats: string[] = [];
+    if (payload.turns != null) stats.push(`${payload.turns} turns`);
+    if (payload.costUsd != null) {
+      stats.push(`$${payload.costUsd.toFixed(4)} cost`);
+    }
+    if (payload.elapsedMs != null) {
+      const seconds = Math.round(payload.elapsedMs / 1000);
+      const minutes = Math.floor(seconds / 60);
+      const remainingSeconds = seconds % 60;
+      stats.push(
+        minutes > 0 ? `${minutes}m ${remainingSeconds}s` : `${seconds}s`,
+      );
+    }
+    const statsLine = stats.length > 0 ? stats.join(" \u00b7 ") : null;
+
+    const executionUrl = `${BASE_URL}/execution/${executionId}`;
+
+    // Contextual suggestion based on failure type
+    let suggestion: string;
+    if (isTimeout) {
+      suggestion =
+        "This task took too long to complete. Try breaking it into smaller, more focused requests.";
+    } else if (triggerType === "scheduled_task") {
+      suggestion = "I'll try again if this is a recurring task.";
+    } else {
+      suggestion =
+        "You can reply to try again, or view the full execution log for details.";
+    }
+
+    // Text version
+    const textParts = [
+      isTimeout
+        ? `I ran out of time while working on "${taskTitle}".`
+        : `I encountered an error while working on "${taskTitle}":`,
+    ];
+    if (!isTimeout) textParts.push("", errorMessage);
+    textParts.push("");
+    if (statsLine) textParts.push(`Execution: ${statsLine}`, "");
+    textParts.push(suggestion);
+    textParts.push("", `View details: ${executionUrl}`);
+
+    // HTML version
+    const htmlParts = [
+      `<p>${
+        isTimeout
+          ? `I ran out of time while working on &ldquo;${
+            escapeHtml(taskTitle)
+          }&rdquo;.`
+          : `I encountered an error while working on &ldquo;${
+            escapeHtml(taskTitle)
+          }&rdquo;:`
+      }</p>`,
+    ];
+    if (!isTimeout) {
+      htmlParts.push(
+        `<pre style="background: #fef2f2; padding: 12px; border-radius: 6px; border-left: 3px solid #ef4444; color: #991b1b; white-space: pre-wrap; font-size: 0.9em;">${
+          escapeHtml(errorMessage)
+        }</pre>`,
+      );
+    }
+    if (statsLine) {
+      htmlParts.push(
+        `<p style="color: #666; font-size: 0.9em;">Execution: ${
+          escapeHtml(statsLine)
+        }</p>`,
+      );
+    }
+    htmlParts.push(`<p>${escapeHtml(suggestion)}</p>`);
+    htmlParts.push(
+      `<p><a href="${executionUrl}" style="color: #0066cc;">View execution details</a></p>`,
+    );
+
+    // Determine subject
+    const emailSubject = isTimeout
+      ? `Timed out: ${taskTitle}`
+      : triggerType === "scheduled_task"
+      ? `Task failed: ${taskTitle}`
+      : `Re: ${taskTitle}`;
+
+    try {
+      const emailOpts: Parameters<typeof sendEmail>[0] = {
+        from: `${agentName} <${agentAddress}>`,
+        to: userEmail,
+        subject: emailSubject,
+        replyTo: agentAddress,
+        text: textParts.join("\n"),
+        html: wrapHtmlEmail(htmlParts.join("\n")),
+      };
+
+      // Add threading headers for email-triggered failures
+      if (triggerType === "email" && triggerId) {
+        const sanitizedMessageId = triggerId.replace(/[\r\n]+/g, "");
+        if (sanitizedMessageId) {
+          emailOpts.headers = {
+            "In-Reply-To": sanitizedMessageId,
+            References: sanitizedMessageId,
+          };
+        }
+      }
+
+      await sendEmail(emailOpts);
+      console.log(
+        `\u{1f4e4} ${
+          isTimeout ? "Timeout" : "Failure"
+        } notification sent to ${userEmail} for execution ${executionId}`,
+      );
+    } catch (err) {
+      console.error(
+        `Failed to send ${finalStatus} notification for execution ${executionId}:`,
+        err,
+      );
     }
     return;
   }

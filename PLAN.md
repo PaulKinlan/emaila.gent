@@ -113,7 +113,7 @@ users:
       morning review").
 - [ ] **Conversation history in dashboard** — Show recent email exchanges per
       agent, not just execution logs.
-- [ ] **Improved error emails** — When things fail, send more helpful context
+- [x] **Improved error emails** — When things fail, send more helpful context
       about what went wrong and what the user can do.
 
 ### Priority 3 — Platform & Ecosystem

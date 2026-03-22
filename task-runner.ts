@@ -26,6 +26,22 @@ import { getNextRecurrence } from "./lib/scheduler.ts";
 const AGENT_EMAIL = "agent@emaila.gent";
 const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function wrapHtmlEmail(body: string): string {
+  return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 680px; margin: 0 auto; padding: 16px;">
+${body}
+</body></html>`;
+}
+
 export async function runScheduledTasks() {
   console.log(`⏰ Task runner started at ${new Date().toISOString()}`);
 
@@ -100,19 +116,32 @@ export async function runScheduledTasks() {
         );
         await updateScheduledTaskStatus(task.id, "pending");
         try {
+          const limit = spendCheck.limit.toFixed(2);
+          const spent = spendCheck.spent.toFixed(2);
           await sendEmail({
             from: fromAddr,
             to: user.email,
             subject: `Deferred: ${task.title}`,
             replyTo: agentAddress,
             text:
-              `I couldn't run "${task.title}" because the daily spend limit of $${
-                spendCheck.limit.toFixed(2)
-              } has been reached (spent $${
-                spendCheck.spent.toFixed(2)
-              } in the last 24 hours). I'll try again at the next scheduled run.`,
+              `I couldn't run "${task.title}" because the daily spend limit of $${limit} has been reached (spent $${spent} in the last 24 hours). I'll try again at the next scheduled run.`,
+            html: wrapHtmlEmail(
+              `<p>I couldn&rsquo;t run &ldquo;${
+                escapeHtml(task.title)
+              }&rdquo; because the daily spend limit of <strong>$${
+                escapeHtml(limit)
+              }</strong> has been reached (spent $${
+                escapeHtml(spent)
+              } in the last 24 hours).</p>` +
+                `<p>I&rsquo;ll try again at the next scheduled run.</p>`,
+            ),
           });
-        } catch { /* silently fail */ }
+        } catch (err) {
+          console.error(
+            `Failed to send spend limit deferral email for task ${task.id}:`,
+            err,
+          );
+        }
         // Still reschedule recurring tasks
         if (task.is_recurring && task.schedule_description) {
           try {
@@ -160,8 +189,22 @@ export async function runScheduledTasks() {
           replyTo: failAddress,
           text:
             `I'm sorry, I encountered an error while setting up "${task.title}":\n\n${errMsg}\n\nI'll try again if this is a recurring task.`,
+          html: wrapHtmlEmail(
+            `<p>I encountered an error while setting up &ldquo;${
+              escapeHtml(task.title)
+            }&rdquo;:</p>` +
+              `<pre style="background: #fef2f2; padding: 12px; border-radius: 6px; border-left: 3px solid #ef4444; color: #991b1b; white-space: pre-wrap; font-size: 0.9em;">${
+                escapeHtml(errMsg)
+              }</pre>` +
+              `<p>I&rsquo;ll try again if this is a recurring task.</p>`,
+          ),
         });
-      } catch { /* silently fail */ }
+      } catch (err) {
+        console.error(
+          `Failed to send dispatch failure email for task ${task.id}:`,
+          err,
+        );
+      }
 
       // Still reschedule recurring tasks even on dispatch failure
       if (task.is_recurring && task.schedule_description) {
