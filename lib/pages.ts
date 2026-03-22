@@ -1704,7 +1704,7 @@ export function voicePage(
   user: UserV2,
   agents: AgentV2[],
 ): string {
-  const singleAgent = agents.length <= 1;
+  const singleAgent = agents.length === 1;
   const defaultAgent = agents.find((a) => a.is_default) || agents[0];
   const agentOptions = agents
     .map(
