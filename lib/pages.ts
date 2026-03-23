@@ -643,14 +643,14 @@ export function dashboardContent(data: DashboardData): string {
         const nextRun = String(t.next_run_at || "");
         const recurring = t.is_recurring === true ? "🔄 Yes" : "—";
         return `<tr>
-          <td class="truncate" title="${escapeHtml(t.title as string)}">${
+          <td><span class="truncate" title="${escapeHtml(t.title as string)}">${
           escapeHtml(t.title as string)
-        }${agentBadge(t.agent_name as string | null)}</td>
+        }</span>${agentBadge(t.agent_name as string | null)}</td>
           <td>${statusBadge(t.status as string)}</td>
           <td>${recurring}</td>
-          <td class="text-sm text-muted truncate">${
+          <td class="text-sm text-muted"><span class="truncate">${
           escapeHtml(String(t.schedule_description || "—"))
-        }</td>
+        }</span></td>
           <td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${
           timeAgo(nextRun)
         }</td>
@@ -1200,13 +1200,13 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
       const nextRun = String(t.next_run_at || "");
       const recurring = t.is_recurring === true ? "🔄 Yes" : "—";
       const agentName = (t.agent_name as string) || null;
-      return `<tr><td class="truncate" title="${
+      return `<tr><td><span class="truncate" title="${
         escapeHtml(t.title as string)
-      }">${escapeHtml(t.title as string)}${agentBadge(agentName)}</td><td>${
+      }">${escapeHtml(t.title as string)}</span>${agentBadge(agentName)}</td><td>${
         statusBadge(t.status as string)
-      }</td><td>${recurring}</td><td class="text-sm text-muted truncate">${
+      }</td><td>${recurring}</td><td class="text-sm text-muted"><span class="truncate">${
         escapeHtml(String(t.schedule_description || "—"))
-      }</td><td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${
+      }</span></td><td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${
         timeAgo(nextRun)
       }</td><td>
         <button class="btn-delete-task" data-task-id="${t.id}" onclick="adminDeleteTask(this)">Delete</button>
