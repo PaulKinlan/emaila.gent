@@ -1070,6 +1070,13 @@ export async function handleSandboxCallback(
   const existingLog = (execution.log_output as string) ?? "";
   const finalLog = `${existingLog}${payload.logChunk ?? ""}`;
 
+  // Combine outbox responses into a single response text for conversation history
+  const outboxResponses = payload.outboxResponses ?? [];
+  const combinedResponseText = outboxResponses
+    .map((r: { response: string }) => r.response)
+    .filter(Boolean)
+    .join("\n\n---\n\n") || undefined;
+
   await completeSandboxExecution(executionId, {
     status: finalStatus,
     turns: payload.turns,
@@ -1078,6 +1085,7 @@ export async function handleSandboxCallback(
     errorMessage: payload.error,
     logOutput: finalLog,
     stopReason,
+    responseText: combinedResponseText,
   });
 
   console.log(
@@ -1212,7 +1220,6 @@ export async function handleSandboxCallback(
     return;
   }
 
-  const outboxResponses = payload.outboxResponses ?? [];
   if (outboxResponses.length === 0) return;
 
   const userEmail = execution.user_email as string;

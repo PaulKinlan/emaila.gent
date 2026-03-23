@@ -10,8 +10,8 @@ Sandboxes with full Linux tooling.
 > **Deep-dive docs**: See `docs/architecture/` for detailed design documents on
 > individual components. Start with
 > [deno-deploy-isolate-model.md](docs/architecture/deno-deploy-isolate-model.md)
-> to understand the isolate execution model and why in-memory state is unreliable
-> across requests. Then read
+> to understand the isolate execution model and why in-memory state is
+> unreliable across requests. Then read
 > [task-lifecycle.md](docs/architecture/task-lifecycle.md) for the full dispatch
 > → execution → callback → reply flow, and
 > [agent-loop.md](docs/architecture/agent-loop.md) for what happens inside the
@@ -21,9 +21,9 @@ Sandboxes with full Linux tooling.
 > isolates. Each request may hit a different isolate. **In-memory state
 > (module-level Maps, locks, flags, caches) is not shared between isolates and
 > can vanish at any time.** Any state that must be consistent across requests —
-> locks, dedup, rate limits, execution tracking — must live in PostgreSQL. We use
-> in-memory state only as a performance optimization with database fallbacks for
-> correctness. See the
+> locks, dedup, rate limits, execution tracking — must live in PostgreSQL. We
+> use in-memory state only as a performance optimization with database fallbacks
+> for correctness. See the
 > [isolate model doc](docs/architecture/deno-deploy-isolate-model.md) for the
 > full decision framework.
 
@@ -304,7 +304,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v9).
+Schema migrations are tracked in the `schema_version` table (current: v10).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -460,6 +460,7 @@ sandbox_executions (
   agent_id INTEGER REFERENCES agents(id),
   sandbox_id TEXT,                -- sandbox where execution ran
   stop_reason TEXT,               -- 'completed' | 'timeout' | 'error' | 'force_stopped'
+  response_text TEXT,             -- agent's reply text (markdown), truncated to 500KB
   created_at TIMESTAMPTZ DEFAULT NOW(),
   completed_at TIMESTAMPTZ
 )
@@ -499,7 +500,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 9. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 10. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)
@@ -647,6 +648,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 ### Authenticated
 
 - `GET /dashboard` — User dashboard (agents, executions, scheduled tasks)
+- `GET /agent/:id/conversations` — Per-agent conversation history (paginated)
 - `GET /execution/:id` — Execution detail page with live log streaming
 - `DELETE /api/scheduled-tasks/:id` — Delete a scheduled task
 - `POST /api/scheduled-tasks/:id/retry` — Retry a failed/completed scheduled
@@ -717,7 +719,8 @@ access to GitHub. Use these approaches:
 - **`git` CLI** (for push/pull/fetch): The remote uses a local proxy that
   handles auth. Standard `git push`, `git pull`, `git fetch` work directly.
 - **`gh api`** (for raw GitHub API calls): Use instead of `curl` with manual
-  auth headers. Example: `gh api repos/PaulKinlan/emaila.gent/pulls/123/comments`
+  auth headers. Example:
+  `gh api repos/PaulKinlan/emaila.gent/pulls/123/comments`
 
 **Do NOT**:
 

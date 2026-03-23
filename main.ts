@@ -17,6 +17,7 @@
  *   POST /admin/execution/:id/stop — Stop a single execution
  *   DELETE /admin/scheduled-tasks/:id — Admin delete any scheduled task
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
+ *   GET  /agent/:id/conversations — Agent conversation history
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream
@@ -78,6 +79,7 @@ import {
   adminDashboardContent,
   adminUserDetailContent,
   authErrorPage,
+  conversationHistoryPage,
   dashboardContent,
   executionDetailPage,
   homePage,
@@ -1442,6 +1444,44 @@ Rules:
           pendingEmails: Number(pendingEmailResult[0].count),
         });
       });
+    }
+
+    // ============ CONVERSATION HISTORY (per-agent) ============
+
+    if (url.pathname.match(/^\/agent\/\d+\/conversations$/)) {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const agentId = parseInt(url.pathname.split("/")[2], 10);
+      const agent = await getAgentById(agentId);
+      if (!agent || agent.user_id !== user.id) {
+        return htmlResponse("<h1>404 — Agent not found</h1>", 404);
+      }
+
+      const page = Math.max(1, parseInt(url.searchParams.get("page") || "1"));
+      const pageSize = 20;
+      const offset = (page - 1) * pageSize;
+
+      const executions = await sql`
+        SELECT se.*, a.agent_name, a.agent_address
+        FROM sandbox_executions se
+        LEFT JOIN agents a ON se.agent_id = a.id
+        WHERE se.agent_id = ${agentId} AND se.user_id = ${user.id}
+        ORDER BY se.created_at DESC
+        LIMIT ${pageSize + 1} OFFSET ${offset}
+      `;
+
+      const hasMore = executions.length > pageSize;
+      const pageExecs = hasMore ? executions.slice(0, pageSize) : executions;
+
+      return htmlResponse(
+        conversationHistoryPage({
+          agent,
+          executions: pageExecs as unknown as Record<string, unknown>[],
+          page,
+          hasMore,
+        }, user),
+      );
     }
 
     // ============ EXECUTION DETAIL (user) ============

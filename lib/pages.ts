@@ -695,6 +695,8 @@ export function dashboardContent(data: DashboardData): string {
       const downloadBtn = a.volume_slug
         ? `<button class="btn-action" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
         : "";
+      const historyBtn =
+        `<a href="/agent/${a.id}/conversations" class="btn-action" style="text-decoration: none;">History</a>`;
       const renameBtn =
         `<button class="btn-action" onclick="startRename(${a.id})">Rename</button>`;
       const deleteBtn = !a.is_default
@@ -717,7 +719,7 @@ export function dashboardContent(data: DashboardData): string {
         <td>${volumeInfo}</td>
         <td>${workerStatusBadge(a)}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
-        <td>${sshBtn} ${downloadBtn} ${renameBtn} ${deleteBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
+        <td>${historyBtn} ${sshBtn} ${downloadBtn} ${renameBtn} ${deleteBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
@@ -1483,6 +1485,7 @@ export function executionDetailPage(
   const sandboxId = (e.sandbox_id as string) || null;
   const taskTitle = (e.task_title as string) || null;
   const taskDescription = (e.task_description as string) || null;
+  const responseText = (e.response_text as string) || null;
 
   const liveIndicator = isLive
     ? `<span class="live-indicator"><span class="live-dot"></span> Live</span>`
@@ -1698,6 +1701,15 @@ export function executionDetailPage(
         : ""
     }
 
+    ${
+      responseText
+        ? `<div class="card" style="margin-bottom: 16px;">
+      <div class="card-header"><h2>Agent Response</h2></div>
+      <pre class="task-input-body">${escapeHtml(responseText)}</pre>
+    </div>`
+        : ""
+    }
+
     <div class="card">
       <div class="card-header"><h2>Agent Log</h2></div>
       ${logHtml}
@@ -1705,6 +1717,131 @@ export function executionDetailPage(
     ${streamScript}
     ${retryScript}
     ${stopScript}
+  `,
+    user,
+  );
+}
+
+// ============ CONVERSATION HISTORY ============
+
+export interface ConversationHistoryData {
+  agent: AgentV2;
+  executions: Record<string, unknown>[];
+  page: number;
+  hasMore: boolean;
+}
+
+export function conversationHistoryPage(
+  data: ConversationHistoryData,
+  user: UserV2,
+): string {
+  const { agent, executions, page, hasMore } = data;
+
+  let conversationsHtml: string;
+  if (executions.length === 0) {
+    conversationsHtml = `<div class="empty-state">
+      <p>No conversations yet.</p>
+      <p class="text-sm">Send an email to <strong>${
+      escapeHtml(agent.agent_address)
+    }</strong> to get started!</p>
+    </div>`;
+  } else {
+    const items = executions
+      .map((e) => {
+        const id = e.id as number;
+        const status = e.status as string;
+        const taskTitle = (e.task_title as string) || "Untitled";
+        const taskDescription = (e.task_description as string) || null;
+        const responseText = (e.response_text as string) || null;
+        const triggerType = e.trigger_type as string;
+        const createdAt = String(e.created_at || "");
+        const costUsd = e.cost_usd as number | null;
+        const cost = costUsd ? `$${costUsd.toFixed(4)}` : "";
+
+        // Truncate description for preview
+        const descriptionPreview = taskDescription
+          ? escapeHtml(taskDescription.slice(0, 200)) +
+            (taskDescription.length > 200 ? "…" : "")
+          : "";
+
+        // Truncate response for preview
+        const responsePreview = responseText
+          ? escapeHtml(responseText.slice(0, 300)) +
+            (responseText.length > 300 ? "…" : "")
+          : '<span class="text-muted">No response recorded</span>';
+
+        return `<div class="card conversation-item" style="margin-bottom: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px 0;">
+            <div>
+              ${triggerBadge(triggerType)} ${statusBadge(status)}
+              ${cost ? `<span class="text-muted text-sm">${cost}</span>` : ""}
+            </div>
+            <div class="text-muted text-sm" title="${escapeHtml(createdAt)}">${
+          timeAgo(createdAt)
+        }</div>
+          </div>
+          <div style="padding: 8px 16px;">
+            <div style="margin-bottom: 8px;">
+              <div style="font-weight: 600; margin-bottom: 4px;">
+                <a href="/execution/${id}" style="color: var(--fg); text-decoration: none;">${
+          escapeHtml(taskTitle)
+        }</a>
+              </div>
+              ${
+          descriptionPreview
+            ? `<div class="text-sm text-muted">${descriptionPreview}</div>`
+            : ""
+        }
+            </div>
+            ${
+          responseText
+            ? `<div style="border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px;">
+                <div class="text-sm" style="font-weight: 500; color: var(--primary); margin-bottom: 4px;">Agent reply:</div>
+                <div class="text-sm">${responsePreview}</div>
+              </div>`
+            : `<div style="border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px;">
+                <div class="text-sm text-muted">No response recorded</div>
+              </div>`
+        }
+          </div>
+          <div style="padding: 0 16px 12px;">
+            <a href="/execution/${id}" class="text-sm" style="color: var(--primary);">View full details &rarr;</a>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    const prevBtn = page > 1
+      ? `<a href="/agent/${agent.id}/conversations?page=${
+        page - 1
+      }" class="btn-action" style="text-decoration: none;">&larr; Newer</a>`
+      : "";
+    const nextBtn = hasMore
+      ? `<a href="/agent/${agent.id}/conversations?page=${
+        page + 1
+      }" class="btn-action" style="text-decoration: none;">Older &rarr;</a>`
+      : "";
+    const pagination = prevBtn || nextBtn
+      ? `<div style="display: flex; justify-content: space-between; margin-top: 16px;">${prevBtn}<span></span>${nextBtn}</div>`
+      : "";
+
+    conversationsHtml = items + pagination;
+  }
+
+  return baseLayout(
+    `${agent.agent_name} — Conversations`,
+    `
+    <p><a href="/dashboard" style="color: var(--primary); text-decoration: none;">&larr; Back to Dashboard</a></p>
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
+      <h1>${escapeHtml(agent.agent_name)}</h1>
+      <span class="mono text-sm text-muted">${
+      escapeHtml(agent.agent_address)
+    }</span>
+    </div>
+    <p class="subtitle" style="margin-bottom: 16px;">Conversation history — showing ${executions.length} execution${
+      executions.length !== 1 ? "s" : ""
+    }${page > 1 ? ` (page ${page})` : ""}</p>
+    ${conversationsHtml}
   `,
     user,
   );
