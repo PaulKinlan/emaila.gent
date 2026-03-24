@@ -88,10 +88,10 @@ users:
 - [x] **Post-cycle reflection** — After completing main work, agent assesses
       whether patterns emerged that warrant new directories, workflows, scripts,
       or CLAUDE.md updates. Small adaptations compound over time.
-- [ ] **Smarter proactive suggestions** — Go beyond daily reviews. Detect
+- [x] **Smarter proactive suggestions** — Go beyond daily reviews. Detect
       patterns like "you mentioned wanting to do X three times but never
       scheduled it" or "your TODO has items from 2 weeks ago."
-- [ ] **Context window management** — As agent volumes grow, implement
+- [x] **Context window management** — As agent volumes grow, implement
       summarization and archival strategies so Claude's context stays focused.
 - [ ] **Priority inbox** — Agent triages incoming work, handles low-priority
       items silently, escalates important things.

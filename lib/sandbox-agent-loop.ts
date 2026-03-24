@@ -24,7 +24,7 @@ export const AGENT_LOOP_SOURCE = `#!/usr/bin/env node
  */
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { readdir, readFile, writeFile, unlink, mkdir, access } from "node:fs/promises";
+import { readdir, readFile, writeFile, unlink, mkdir, access, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 const HOME = process.env.HOME || "/home/app";
@@ -276,14 +276,26 @@ async function loadUserEnv() {
 }
 
 /**
+ * Format bytes into a human-readable size string.
+ */
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + "B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + "KB";
+  return (bytes / (1024 * 1024)).toFixed(1) + "MB";
+}
+
+/**
  * Snapshot the workspace structure for the agent's context.
  * Lists top-level and one level deep to give the agent awareness of
  * any custom directories/files it has created in prior cycles.
+ * Includes size information for key files to help with context management.
  */
 async function snapshotWorkspace() {
   try {
     const entries = await readdir(HOME, { withFileTypes: true });
     const structure = [];
+    const warnings = [];
+
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.name.startsWith(".") && !entry.name.startsWith(".env")) continue;
       if (entry.isDirectory()) {
@@ -292,14 +304,51 @@ async function snapshotWorkspace() {
           const preview = children.slice(0, 10).join(", ");
           const more = children.length > 10 ? " (+" + (children.length - 10) + " more)" : "";
           structure.push(entry.name + "/ \\u2014 " + children.length + " items: " + preview + more);
+          // Warn on large directories that may need consolidation
+          if (entry.name === "memories" && children.length > 30) {
+            warnings.push("\\u26a0\\ufe0f memories/ has " + children.length + " files \\u2014 consider consolidating (see Context Window Management in CLAUDE.md)");
+          }
+          if (entry.name === "people" && children.length > 20) {
+            warnings.push("\\u26a0\\ufe0f people/ has " + children.length + " files \\u2014 consider consolidating infrequent entries");
+          }
         } catch {
           structure.push(entry.name + "/");
         }
       } else {
-        structure.push(entry.name);
+        // Show file sizes for key files
+        try {
+          const st = await stat(join(HOME, entry.name));
+          const sizeStr = formatSize(st.size);
+          structure.push(entry.name + " (" + sizeStr + ")");
+          // Warn on oversized files
+          if (entry.name === "CLAUDE.md" && st.size > 8192) {
+            warnings.push("\\u26a0\\ufe0f CLAUDE.md is " + sizeStr + " \\u2014 consider moving detailed workflows to docs/workflows/ (see Context Window Management)");
+          }
+          if (entry.name === "TODO.md" && st.size > 4096) {
+            warnings.push("\\u26a0\\ufe0f TODO.md is " + sizeStr + " \\u2014 consider archiving completed items to TODO-archive.md");
+          }
+        } catch {
+          structure.push(entry.name);
+        }
       }
     }
-    return structure.length > 0 ? structure.join("\\n") : null;
+
+    // Check activity journal size
+    try {
+      const journalPath = join(HOME, ".agent-journal", "activity-log.jsonl");
+      const jStat = await stat(journalPath);
+      if (jStat.size > 50000) {
+        warnings.push("\\u26a0\\ufe0f activity-log.jsonl is " + formatSize(jStat.size) + " \\u2014 consider archiving old entries");
+      }
+    } catch {
+      // No journal yet, that's fine
+    }
+
+    let result = structure.join("\\n");
+    if (warnings.length > 0) {
+      result += "\\n\\n### Maintenance Notices\\n" + warnings.join("\\n");
+    }
+    return result || null;
   } catch {
     return null;
   }

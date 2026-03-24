@@ -113,7 +113,10 @@ import {
 } from "./email-handler.ts";
 import Anthropic from "@anthropic-ai/sdk";
 import { runScheduledTasks } from "./task-runner.ts";
-import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
+import {
+  seedMaintenanceTask,
+  seedProactiveSuggestionsTask,
+} from "./lib/proactive-suggestions.ts";
 import { monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
@@ -505,9 +508,10 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
             "agent@emaila.gent",
           );
           await seedProactiveSuggestionsTask(user.id, agent.id);
+          await seedMaintenanceTask(user.id, agent.id);
         } catch (err) {
           console.error(
-            `Failed to seed proactive suggestions for ${user.email}:`,
+            `Failed to seed proactive suggestions/maintenance for ${user.email}:`,
             err,
           );
         }

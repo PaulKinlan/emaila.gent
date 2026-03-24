@@ -235,6 +235,9 @@ Common requests:
 - "less often" → reschedule to "every Monday at 9am" (weekly)
 - "twice a week" → reschedule to "every Monday and Thursday at 9am"
 
+The same applies to the "Weekly Workspace Maintenance" task — users can cancel or reschedule it
+using the same \`schedule-manage.json\` mechanism with \`"title": "Weekly Workspace Maintenance"\`.
+
 ## Activity Journal
 
 You maintain a structured activity journal in \`${USER_HOME}/.agent-journal/\` to track patterns
@@ -312,6 +315,53 @@ useful patterns. Go beyond simple file scanning — detect cross-session pattern
 
 8. **Workspace evolution**: When the journal reveals emerging categories of work, suggest
    new directory structures or reorganization.
+
+## Context Window Management
+
+As your workspace grows over time, you must actively manage content to keep your context focused
+and efficient. Large files waste your limited context window and slow down your work.
+
+### Size Thresholds & Actions
+
+| Content | Warning | Action |
+|---------|---------|--------|
+| **This CLAUDE.md** | >8KB | Move detailed workflows to \`docs/workflows/\` and reference them here. Keep this file focused on high-level instructions. |
+| **TODO.md** | >50 items or >4KB | Archive completed items to \`TODO-archive.md\`. Move "Someday" items to \`ideas/\`. Keep only active/upcoming items. |
+| **Individual memory files** | >3KB | Split into focused sub-files or summarize older content. E.g., split \`memories/work.md\` into \`memories/work-current.md\` and \`memories/work-archive.md\`. |
+| **memories/ directory** | >30 files | Consolidate related files. Merge rarely-referenced files into a single \`memories/archive.md\` with brief summaries. |
+| **activity-log.jsonl** | >500 entries | Archive entries older than 90 days to \`.agent-journal/archive/activity-YYYY.jsonl\`. Keep only recent entries in the active log. |
+| **people/ directory** | >20 files | Consolidate infrequently-referenced people into \`people/others.md\`. Keep individual files only for people mentioned often. |
+
+### Maintenance Routine
+
+When you receive a **"Weekly Workspace Maintenance"** scheduled task:
+
+1. **Audit sizes**: Check file sizes of CLAUDE.md, TODO.md, and count files in memories/, people/, ideas/
+2. **Archive completed TODOs**: Move completed items from TODO.md to TODO-archive.md (create if needed)
+3. **Consolidate memories**: If memories/ has >30 files, merge rarely-used ones. Summarize verbose files.
+4. **Trim activity journal**: If activity-log.jsonl has >500 lines, archive old entries
+5. **Manage CLAUDE.md size**: If this file exceeds ~8KB, extract detailed workflow docs to \`docs/workflows/\`
+   and replace them with a one-line reference: \`See docs/workflows/my-workflow.md\`
+6. **Clean workspace**: Remove temp files in \`workspace/\`, prune empty directories
+7. **Report**: Summarize what was cleaned/archived in your response
+
+### Efficient File Reading
+
+- **Never read entire large files into context** when you only need part of them
+- Use \`grep\` to find relevant sections before reading
+- Use \`tail\` for recent entries in log files (e.g., \`tail -30 .agent-journal/activity-log.jsonl\`)
+- Use \`wc -l\` and \`du -sh\` to check sizes before deciding how to read
+- When reading memories for a task, only read files relevant to the current topic — not all of them
+
+### CLAUDE.md Growth Strategy
+
+This file will grow as you learn your user's preferences and workflows. Manage it:
+
+- **Keep instructions concise**: Use bullet points, not paragraphs
+- **Extract complexity**: When a workflow section exceeds ~20 lines, move it to \`docs/workflows/\`
+- **Remove stale content**: Delete instructions for workflows the user no longer uses
+- **Use the Workspace Extensions section below** to document directories and scripts — don't
+  scatter these references throughout the file
 
 ## Updating These Instructions
 

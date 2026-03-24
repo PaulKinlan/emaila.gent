@@ -57,6 +57,101 @@ Log what you suggest to \`.agent-journal/suggestions-log.jsonl\` (append a singl
 - End with a short note: "Reply to this email to adjust the frequency of these reviews or to turn them off."
 `;
 
+export const MAINTENANCE_TASK_TITLE = "Weekly Workspace Maintenance";
+export const MAINTENANCE_TASK_SCHEDULE = "Every Sunday at 06:00 UTC";
+
+export const MAINTENANCE_TASK_DESCRIPTION =
+  `## System Task: Weekly Workspace Maintenance
+
+You are running a scheduled maintenance task. This is NOT a response to a user email — it is
+an automated cleanup to keep your workspace efficient and your context window focused.
+
+### Step 1: Audit workspace sizes
+
+Run these checks and note the results:
+\`\`\`bash
+wc -c ~/CLAUDE.md 2>/dev/null || echo "no CLAUDE.md"
+wc -c ~/TODO.md 2>/dev/null || echo "no TODO.md"
+ls memories/ 2>/dev/null | wc -l
+ls people/ 2>/dev/null | wc -l
+ls ideas/ 2>/dev/null | wc -l
+wc -l .agent-journal/activity-log.jsonl 2>/dev/null || echo "no activity log"
+du -sh . 2>/dev/null
+\`\`\`
+
+### Step 2: Archive completed TODOs
+
+If TODO.md has completed items (\`[x]\`):
+1. Read TODO.md
+2. Move all completed items to TODO-archive.md (create if needed, append with date header)
+3. Rewrite TODO.md with only active/pending/someday items
+4. If TODO.md had items older than 2 weeks that aren't completed, flag them in your response
+
+### Step 3: Consolidate memories
+
+If memories/ has more than 30 files:
+1. Identify files not referenced in recent activity (last 30 journal entries)
+2. Merge rarely-used files into memories/archive.md with brief one-line summaries
+3. Delete the merged individual files
+4. Keep frequently-referenced files individual
+
+If any single memory file exceeds 3KB:
+1. Summarize the older/less-relevant content
+2. Keep only current, actionable information in the main file
+
+### Step 4: Trim activity journal
+
+If .agent-journal/activity-log.jsonl has more than 500 lines:
+1. Count total lines
+2. Keep the most recent 200 lines in the active file
+3. Move older entries to .agent-journal/archive/activity-YYYY.jsonl (use the year from the entries)
+
+Do the same for suggestions-log.jsonl if it exceeds 100 entries.
+
+### Step 5: Manage CLAUDE.md size
+
+If CLAUDE.md exceeds 8KB:
+1. Identify sections with detailed workflow documentation (>20 lines each)
+2. Move each to docs/workflows/<workflow-name>.md (create the directory if needed)
+3. Replace the section in CLAUDE.md with a one-line reference: "See docs/workflows/<name>.md"
+4. Keep core instructions (environment, workflow, memory organization) in CLAUDE.md
+
+### Step 6: Clean workspace
+
+1. Remove any temp files in workspace/ older than 7 days
+2. Remove empty directories (except the standard ones)
+3. Check for large files (>10MB) that might be unnecessary — flag them in your response
+
+### Output guidelines:
+
+- Summarize what was cleaned, archived, or consolidated
+- Report current workspace stats (file counts, key file sizes, total volume usage)
+- If nothing needed maintenance, say so briefly
+- End with: "Reply to adjust the frequency of maintenance or turn it off."
+`;
+
+/**
+ * Compute the next 06:00 UTC on Sunday. If it's already past that this week, use next Sunday.
+ */
+function nextSundaySixAmUtc(): string {
+  const now = new Date();
+  const target = new Date(now);
+  // Set to Sunday (day 0)
+  const daysUntilSunday = (7 - target.getUTCDay()) % 7;
+  if (daysUntilSunday === 0) {
+    // It's already Sunday — check if we're past 06:00
+    target.setUTCHours(6, 0, 0, 0);
+    if (target <= now) {
+      target.setUTCDate(target.getUTCDate() + 7);
+    }
+  } else {
+    target.setUTCDate(target.getUTCDate() + daysUntilSunday);
+    target.setUTCHours(6, 0, 0, 0);
+  }
+
+  return target.toISOString();
+}
+
 /**
  * Compute the next 09:00 UTC. If it's already past 09:00 today, use tomorrow.
  */
@@ -129,6 +224,69 @@ export async function seedProactiveSuggestionsTask(
   } else {
     console.log(
       `📋 Proactive suggestions task already exists for user ${userId}, skipping`,
+    );
+  }
+
+  return result;
+}
+
+/**
+ * Seed the weekly workspace maintenance recurring task for a user.
+ * No-ops if the task already exists (idempotent).
+ *
+ * Uses pg_advisory_xact_lock to prevent TOCTOU races when concurrent
+ * requests seed for the same user.
+ */
+export async function seedMaintenanceTask(
+  userId: number,
+  agentId: number,
+): Promise<boolean> {
+  const nextRunAt = nextSundaySixAmUtc();
+
+  const result = await sql.begin(async (tx) => {
+    // Serialize per-user (different lock key from proactive suggestions)
+    await tx`SELECT pg_advisory_xact_lock(${userId + 2_000_000})`;
+
+    const existing = await tx`
+      SELECT id, description FROM scheduled_tasks
+      WHERE user_id = ${userId}
+        AND agent_id = ${agentId}
+        AND title = ${MAINTENANCE_TASK_TITLE}
+        AND status IN ('pending', 'running', 'completed')
+      LIMIT 1
+    `;
+
+    if (existing.length > 0) {
+      // Update the description if the prompt has changed (e.g. after a deploy)
+      if (existing[0].description !== MAINTENANCE_TASK_DESCRIPTION) {
+        await tx`
+          UPDATE scheduled_tasks
+          SET description = ${MAINTENANCE_TASK_DESCRIPTION}, updated_at = NOW()
+          WHERE id = ${existing[0].id}
+        `;
+        console.log(
+          `🔄 Updated maintenance task prompt for user ${userId}`,
+        );
+      }
+      return false;
+    }
+
+    await tx`
+      INSERT INTO scheduled_tasks (user_id, title, description, next_run_at, schedule_description, is_recurring, agent_id)
+      VALUES (${userId}, ${MAINTENANCE_TASK_TITLE}, ${MAINTENANCE_TASK_DESCRIPTION}, ${nextRunAt},
+              ${MAINTENANCE_TASK_SCHEDULE}, true, ${agentId})
+    `;
+
+    return true;
+  });
+
+  if (result) {
+    console.log(
+      `🧹 Seeded maintenance task for user ${userId}, next run: ${nextRunAt}`,
+    );
+  } else {
+    console.log(
+      `📋 Maintenance task already exists for user ${userId}, skipping`,
     );
   }
 
