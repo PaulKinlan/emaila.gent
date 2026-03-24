@@ -95,6 +95,7 @@ const SHARED_CSS = `
     td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
     tr:last-child td { border-bottom: none; }
     .truncate { display: block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .truncate-inline { display: inline-block; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
     .mono { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.85em; }
     .text-muted { color: var(--muted); }
     .text-sm { font-size: 0.85em; }
@@ -643,7 +644,7 @@ export function dashboardContent(data: DashboardData): string {
         const nextRun = String(t.next_run_at || "");
         const recurring = t.is_recurring === true ? "🔄 Yes" : "—";
         return `<tr>
-          <td><span class="truncate" title="${escapeHtml(t.title as string)}">${
+          <td><span class="truncate-inline" title="${escapeHtml(t.title as string)}">${
           escapeHtml(t.title as string)
         }</span>${agentBadge(t.agent_name as string | null)}</td>
           <td>${statusBadge(t.status as string)}</td>
@@ -1200,7 +1201,7 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
       const nextRun = String(t.next_run_at || "");
       const recurring = t.is_recurring === true ? "🔄 Yes" : "—";
       const agentName = (t.agent_name as string) || null;
-      return `<tr><td><span class="truncate" title="${
+      return `<tr><td><span class="truncate-inline" title="${
         escapeHtml(t.title as string)
       }">${escapeHtml(t.title as string)}</span>${agentBadge(agentName)}</td><td>${
         statusBadge(t.status as string)
