@@ -239,7 +239,7 @@ function buildBreadcrumbs(relativePath) {
   let crumbs = '<a href="/">~/</a>';
   let accumulated = "";
   for (let i = 0; i < parts.length; i++) {
-    accumulated += "/" + parts[i];
+    accumulated += "/" + encodeURIComponent(parts[i]);
     if (i === parts.length - 1) {
       crumbs += \` <span>/</span> \${escapeHtml(parts[i])}\`;
     } else {
@@ -371,6 +371,29 @@ async function handleSave(reqPath, body) {
     return { status: 403, html: "Forbidden" };
   }
 
+  // Resolve symlinks and re-check containment
+  try {
+    const realPath = await fs.realpath(resolved);
+    if (realPath !== HOME && !realPath.startsWith(HOME_PREFIX)) {
+      return { status: 403, html: "Forbidden" };
+    }
+    const realRelativePath = realPath.slice(HOME.length);
+    if (isBlocked(realRelativePath)) {
+      return { status: 404, html: "Not found" };
+    }
+  } catch {
+    // File doesn't exist yet — that's OK for new file creation, parent dir check suffices
+    const parentResolved = path.dirname(resolved);
+    try {
+      const realParent = await fs.realpath(parentResolved);
+      if (realParent !== HOME && !realParent.startsWith(HOME_PREFIX)) {
+        return { status: 403, html: "Forbidden" };
+      }
+    } catch {
+      return { status: 404, html: "Not found" };
+    }
+  }
+
   // Enforce max edit size on incoming content
   if (Buffer.byteLength(body, "utf-8") > MAX_EDIT_SIZE) {
     return { status: 413, html: "File too large to save (max " + formatSize(MAX_EDIT_SIZE) + ")" };
@@ -478,9 +501,25 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Check blocked paths
+    // Resolve symlinks and re-check containment
+    let realPath;
+    try {
+      realPath = await fs.realpath(resolved);
+    } catch {
+      res.writeHead(404, { "Content-Type": "text/html" });
+      res.end(pageLayout("Not Found", buildBreadcrumbs(reqPath), "<h1>Not Found</h1><p>File or directory not found.</p>"));
+      return;
+    }
+    if (realPath !== HOME && !realPath.startsWith(HOME_PREFIX)) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden");
+      return;
+    }
+
+    // Check blocked paths (against both lexical and real paths)
     const relativePath = resolved.slice(HOME.length);
-    if (isBlocked(relativePath)) {
+    const realRelativePath = realPath.slice(HOME.length);
+    if (isBlocked(relativePath) || isBlocked(realRelativePath)) {
       res.writeHead(404, { "Content-Type": "text/html" });
       res.end(pageLayout("Not Found", buildBreadcrumbs(reqPath), "<h1>Not Found</h1><p>This path is not accessible.</p>"));
       return;

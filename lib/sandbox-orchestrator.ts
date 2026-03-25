@@ -2198,7 +2198,8 @@ export async function exposeSandboxFileBrowser(
 
     // Kill any existing file server on port 8080
     try {
-      await sandbox.sh`pkill -f 'file-server.mjs' 2>/dev/null || true`;
+      await sandbox
+        .sh`if [ -f /tmp/file-server.pid ]; then kill $(cat /tmp/file-server.pid) 2>/dev/null; fi; pkill -f 'file-server.mjs' 2>/dev/null || true; rm -f /tmp/file-server.pid`;
       // Brief pause to let port release
       await sandbox.sh`sleep 1`;
     } catch {
@@ -2213,14 +2214,17 @@ export async function exposeSandboxFileBrowser(
       .join("");
     const tokenTtlSeconds = "3600"; // 1 hour
 
-    // Start file server in the background
+    // Start file server in the background, recording its PID
     await sandbox
-      .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node /opt/file-server/file-server.mjs > /tmp/file-server.log 2>&1 &`;
+      .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node /opt/file-server/file-server.mjs > /tmp/file-server.log 2>&1 & echo $! > /tmp/file-server.pid`;
 
-    // Wait for server to be ready — check for a valid HTTP status code
+    // Wait for server to be ready — verify the file server process owns port 8080
     let ready = false;
     for (let i = 0; i < 10; i++) {
       try {
+        // Check the file server process is still alive
+        await sandbox.sh`kill -0 $(cat /tmp/file-server.pid) 2>/dev/null`;
+        // Check it responds with a valid HTTP status
         const result = await sandbox
           .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/`;
         const statusCode = (result?.stdout ?? "").trim();
