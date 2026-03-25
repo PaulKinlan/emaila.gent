@@ -37,6 +37,7 @@
  *   Every 15 minutes — run scheduled tasks
  */
 
+import { timingSafeEqual } from "node:crypto";
 import sql from "./db/client.ts";
 import {
   checkDailySpendLimit,
@@ -207,12 +208,11 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           responseStatus = 401;
           return new Response("Unauthorized", { status: 401 });
         }
-        const enc = new TextEncoder();
-        const expectedBuf = enc.encode(expectedSecret);
-        const providedBuf = enc.encode(providedSecret);
+        const expectedBuf = Buffer.from(expectedSecret);
+        const providedBuf = Buffer.from(providedSecret);
         if (
           expectedBuf.byteLength !== providedBuf.byteLength ||
-          !crypto.subtle.timingSafeEqual(expectedBuf, providedBuf)
+          !timingSafeEqual(expectedBuf, providedBuf)
         ) {
           console.error("🚫 Sandbox callback: secret mismatch");
           responseStatus = 401;

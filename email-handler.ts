@@ -944,15 +944,25 @@ export async function handleSandboxCallback(
     return;
   }
   // For non-startup events, verify the sandbox_id matches the agent's recorded sandbox
-  if (
-    payload.event !== "worker_started" &&
-    agent.sandboxId && payload.sandboxId &&
-    agent.sandboxId !== payload.sandboxId
-  ) {
-    console.error(
-      `🚫 Callback rejected: sandbox mismatch for agent ${payload.agentId} (expected=${agent.sandboxId}, got=${payload.sandboxId})`,
-    );
-    return;
+  if (payload.event !== "worker_started") {
+    if (!payload.sandboxId) {
+      console.error(
+        `🚫 Callback rejected: missing sandboxId for event ${payload.event} (agent=${payload.agentId})`,
+      );
+      return;
+    }
+    if (!agent.sandbox_id) {
+      console.error(
+        `🚫 Callback rejected: agent ${payload.agentId} has no recorded sandbox for event ${payload.event}`,
+      );
+      return;
+    }
+    if (agent.sandbox_id !== payload.sandboxId) {
+      console.error(
+        `🚫 Callback rejected: sandbox mismatch for agent ${payload.agentId} (expected=${agent.sandbox_id}, got=${payload.sandboxId})`,
+      );
+      return;
+    }
   }
 
   // --- Worker lifecycle events ---
@@ -1019,7 +1029,13 @@ export async function handleSandboxCallback(
     );
     return;
   }
-  if (execution.agent_id != null && execution.agent_id !== payload.agentId) {
+  if (execution.agent_id == null) {
+    console.error(
+      `🚫 Callback rejected: execution ${executionId} has no agent_id`,
+    );
+    return;
+  }
+  if (execution.agent_id !== payload.agentId) {
     console.error(
       `🚫 Callback rejected: execution ${executionId} belongs to agent ${execution.agent_id}, not ${payload.agentId}`,
     );
