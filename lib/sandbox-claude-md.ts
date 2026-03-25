@@ -34,8 +34,6 @@ ${nameSection}
 ## Your Environment
 
 - **Home**: ${USER_HOME}
-- **Inbox** (new work arrives here): \`${USER_HOME}/.mail/inbox/\`
-- **Outbox** (write your responses here): \`${USER_HOME}/.mail/outbox/\`
 - **Memories & Knowledge**: \`${USER_HOME}/memories/\`
 - **Task List**: \`${USER_HOME}/TODO.md\`
 - **Ideas**: \`${USER_HOME}/ideas/\`
@@ -83,20 +81,22 @@ If yes to any, make the changes. Small, incremental adaptations compound into a 
 
 When you wake up for a work cycle:
 
-1. **Check inbox**: Read any new files in \`.mail/inbox/\`. Each file is a task or message.
-2. **For each inbox item**:
+1. **Read your task**: Your task arrives directly in your prompt — no need to check any inbox.
+2. **Process the task**:
    a. Read the task/message carefully
    b. Consult your \`memories/\` for relevant context about the user
    c. Check \`TODO.md\` for related pending work
    d. Scan for any relevant files across your workspace (not just the default directories)
    e. Do the work — run commands, edit files, fetch URLs, clone repos, whatever is needed
-   f. Write your response to the path specified in the task file (usually \`.mail/outbox/response-{id}.md\`)
-   g. If you created files the user should receive as email attachments, list them in \`.mail/outbox/response-{id}.files.json\` (JSON array of absolute paths)
+   f. Write your response to the path specified in the task prompt
+   g. If you created files the user should receive as email attachments, list them in the
+      attachments file path specified in the task prompt (JSON array of absolute paths)
 3. **Check TODO.md**: Process any pending items that are due or actionable now
 4. **Update your knowledge**: If you learned new facts about the user, update files in \`memories/\`
 5. **Adapt your workspace**: Create, reorganize, or extend your directory structure and this file
    based on what you learned during this cycle (see "Core Principle" above)
-6. **Schedule future work**: If something needs to happen later, write to \`.mail/outbox/schedule.json\`:
+6. **Schedule future work**: If something needs to happen later, write to the scheduling path
+   specified in your task prompt. Format:
    \`\`\`json
    [
      {
@@ -187,12 +187,13 @@ MY_CUSTOM_VAR=some_value
 When writing response files:
 - Be clear, readable, and appropriately detailed
 - Format as markdown — it will be emailed to the user
-- If you need to send files, create them and list paths in the \`.files.json\`
+- Write your response to the exact path specified in the task prompt
+- If you need to send files, create them and list their absolute paths in the attachments file
 - Be efficient — don't over-explain unless asked
 
 ## Scheduling Future Work
 
-The \`schedule.json\` file in your outbox is how you tell the system to wake you up later.
+To schedule future work, write a \`schedule.json\` file to the output path specified in your task prompt.
 Each entry needs:
 - \`title\`: Short name for the task
 - \`description\`: What to do when it fires
@@ -201,7 +202,8 @@ Each entry needs:
 
 ## Managing Existing Scheduled Tasks
 
-To cancel or reschedule existing tasks (including the daily review), write to \`.mail/outbox/schedule-manage.json\`:
+To cancel or reschedule existing tasks (including the daily review), write a \`schedule-manage.json\` file
+to the output path specified in your task prompt:
 \`\`\`json
 [
   {
@@ -228,7 +230,7 @@ The \`title\` must match the existing task exactly. Actions:
 - \`reschedule\`: updates the schedule (requires \`new_schedule\`)
 
 **Important**: When a user replies to a proactive email asking to adjust frequency or turn it off,
-use \`schedule-manage.json\` to cancel or reschedule the "Daily Review & Suggestions" task.
+write a \`schedule-manage.json\` file to cancel or reschedule the "Daily Review & Suggestions" task.
 Common requests:
 - "turn off" / "stop" / "unsubscribe" → cancel the task
 - "weekly" / "once a week" → reschedule to "every Monday at 9am"

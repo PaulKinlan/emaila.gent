@@ -84,8 +84,8 @@ Sandboxes with full Linux tooling.
 │                                                                │
 │  Long-lived queue-worker.mjs process:                          │
 │  ├── Polls queue/pending/ for task JSON files (FIFO)           │
-│  ├── For each item: clears inbox/outbox, writes task, runs     │
-│  │   agent-loop.mjs, reads results, sends callback             │
+│  ├── For each item: pipes task JSON via stdin to agent-loop,   │
+│  │   reads results from /tmp outbox, sends callback             │
 │  ├── Sends heartbeat every 10s to /internal/sandbox-callback   │
 │  └── Exits after 60s idle timeout                              │
 │                                                                │
@@ -108,9 +108,7 @@ Sandboxes with full Linux tooling.
 │  ├── scripts/         ← agent-created automation scripts       │
 │  ├── .ssh/            ← SSH keys                               │
 │  ├── .env.agent       ← user secrets/env vars (dotenv format)  │
-│  ├── .mail/                                                    │
-│  │   ├── inbox/       ← tasks arrive here (written by worker)  │
-│  │   └── outbox/      ← responses go here (written by agent)   │
+│  ├── .mail/           ← legacy dir (no longer used for I/O)    │
 │  ├── .agent-results/  ← cycle metrics (turns, cost, timing)    │
 │  ├── .agent-journal/  ← cross-session activity & suggestion logs│
 │  ├── queue/                                                    │
@@ -233,17 +231,22 @@ The agent-loop.mjs inside the sandbox uses the **Claude Agent SDK** with:
 - `WebFetch` — fetch and process web pages
 - `WebSearch` — search the web for information
 
-Claude reads CLAUDE.md on the volume, checks the inbox, decides what to do, does
-it, and writes results to the outbox. The orchestrator just reads the output.
+Claude reads CLAUDE.md on the volume, receives the task via stdin, does the work,
+and writes results to an ephemeral `/tmp/` outbox. The orchestrator reads the output.
 
-### 5. Inbox/Outbox File Convention
+### 5. Execution I/O Convention
 
-Communication between Deno Deploy and the sandbox is via files:
+Task data never touches the persistent volume — this prevents sensitive email
+content from lingering on disk where prompt injection could expose it:
 
-- **Orchestrator → Sandbox**: writes task files to `.mail/inbox/`
-- **Sandbox → Orchestrator**: writes response files to `.mail/outbox/`
-- **Schedule requests**: agent writes `.mail/outbox/schedule.json`
-- **File attachments**: agent writes `.mail/outbox/response-{id}.files.json`
+- **Task input (Orchestrator → Agent)**: piped via stdin as JSON to agent-loop.mjs.
+  Queue-worker reads queue files from `queue/pending/` and pipes the task JSON
+  directly to the agent's stdin. No `.mail/inbox/` files.
+- **Task output (Agent → Orchestrator)**: written to ephemeral `/tmp/outbox-{executionId}/`.
+  The queue-worker reads results from there and sends them via HTTP callback.
+  The `/tmp/` directory is cleaned up immediately after reading.
+- **Schedule requests**: agent writes `schedule.json` to the ephemeral outbox
+- **File attachments**: agent writes `response-{id}.files.json` to the ephemeral outbox
 
 ### 6. Sandbox Warm-Keep Strategy & Dispatch Design
 
@@ -533,10 +536,9 @@ schema_version (
      enqueue → return
    - Return immediately with executionId + sandboxId e. **Worker processes task
      asynchronously**:
-   - Worker picks up queue item, clears inbox/outbox
-   - Writes task to `.mail/inbox/`, spawns agent-loop.mjs
-   - Agent reads CLAUDE.md, processes task, writes to outbox
-   - Worker reads results, sends `execution_completed` callback f. **Callback
+   - Worker picks up queue item, pipes task JSON to agent-loop stdin
+   - Agent reads CLAUDE.md, processes task, writes to `/tmp/` outbox
+   - Worker reads results from `/tmp/`, sends `execution_completed` callback f. **Callback
      handler** (`/internal/sandbox-callback`):
    - Complete execution in DB
    - Process schedule requests → insert into `scheduled_tasks`
@@ -575,7 +577,7 @@ First time an agent needs a sandbox:
    1GB)
 2. Record volume_slug in agents table
 3. Boot sandbox with volume mounted at `/home/app`
-4. Create directory structure: `.mail/inbox`, `.mail/outbox`, `memories/`, etc.
+4. Create directory structure: `memories/`, `workspace/`, `scripts/`, etc.
 5. Write initial CLAUDE.md, TODO.md
 6. Install agent-loop.mjs and dependencies
 7. All subsequent runs mount the same volume — memories, files, and agent state

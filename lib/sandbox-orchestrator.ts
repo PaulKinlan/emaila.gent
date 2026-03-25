@@ -5,9 +5,9 @@
  * 1. Ensures the user has a persistent volume (creates one if first time)
  * 2. Tries to RECONNECT to the user's existing running sandbox
  * 3. Only creates a new sandbox if none is running
- * 4. Writes task to the user's inbox on the volume
+ * 4. Pipes task data to agent-loop via stdin (never touches persistent volume)
  * 5. Runs agent-loop.mjs (Claude Agent SDK with full Linux tools)
- * 6. Reads results from the outbox
+ * 6. Reads results from ephemeral /tmp outbox
  * 7. Disconnects (close) without killing — sandbox stays warm for next request
  *
  * Migrated from Val Town to Deno Deploy. Uses PostgreSQL for state tracking.
@@ -134,8 +134,7 @@ const DEFAULT_EXECUTION_TIMEOUT_MS = 20 * 60 * 1000;
 const DEFAULT_MAX_TURNS = 100;
 
 const VOLUME_DIRS = [
-  ".mail/inbox",
-  ".mail/outbox",
+  ".mail", // kept for backwards compatibility but no longer used for I/O
   ".agent-results",
   ".agent-journal",
   ".agent-journal/archive",
@@ -589,7 +588,7 @@ export async function executeSandboxTask(
     : DEFAULT_EXECUTION_TIMEOUT_MS;
 
   // Serialize full execution per agent to prevent concurrent agent-loops
-  // from competing for inbox tasks and exhausting turn budgets.
+  // from exhausting turn budgets.
   // The lock callback returns a result or a { needsRetry } sentinel so
   // the retry can happen OUTSIDE the lock (avoiding deadlock).
   const lockResult = await withSandboxAcquisitionLock(agent.id, async () => {
@@ -626,12 +625,10 @@ export async function executeSandboxTask(
         await ensureAgentLoop(sandbox, agent.id, isNew);
       }
 
-      // Write task to inbox
+      // Prepare task identifiers and ephemeral outbox
       const taskId = Date.now();
       const taskRand = Math.random().toString(36).slice(2, 8);
-      const taskFilename = `task-${taskId}-${taskRand}-${
-        slugify(task.title)
-      }.md`;
+      const execOutboxDir = `/tmp/outbox-${taskId}-${taskRand}`;
 
       // Write inbound attachment files to the sandbox so the agent can read them
       const attachmentPaths: string[] = [];
@@ -685,22 +682,23 @@ export async function executeSandboxTask(
         }
       }
 
-      const taskContent = buildTaskFile(taskId, task, attachmentPaths);
-      try {
-        await sandbox.fs.writeTextFile(
-          `${USER_HOME}/.mail/inbox/${taskFilename}`,
-          taskContent,
-        );
-        console.log(`📥 Wrote task file: ${taskFilename}`);
-      } catch (writeErr) {
-        const writeErrMsg = writeErr instanceof Error
-          ? writeErr.message
-          : String(writeErr);
-        console.error(`❌ Failed to write task to inbox: ${writeErrMsg}`);
-        throw writeErr;
-      }
+      // Build task JSON for stdin piping (no inbox files — task data stays off persistent volume)
+      const taskJson = JSON.stringify({
+        executionId,
+        title: task.title,
+        description: task.description,
+        triggerType: task.context ? "email" : "admin",
+        senderEmail: task.context || "",
+        subject: task.title,
+        attachments: attachmentPaths.map((p) => ({
+          filename: p.split("/").pop(),
+          savedPath: p,
+        })),
+      });
+      const taskJsonFile = `/tmp/task-${taskId}-${taskRand}.json`;
+      await sandbox.fs.writeTextFile(taskJsonFile, taskJson);
 
-      // Run the agent loop
+      // Run the agent loop — task piped via stdin, outbox in /tmp
       const logFile = `/tmp/agent-${taskId}-${taskRand}.log`;
       const scriptFile = `/tmp/run-agent-${taskId}-${taskRand}.sh`;
       runningSandboxes.set(executionId, { sandbox, logFile });
@@ -713,7 +711,7 @@ export async function executeSandboxTask(
         scriptFile,
         `cd ${USER_HOME} && AGENT_MAX_TURNS=${effectiveMaxTurns} AGENT_EXECUTION_TIMEOUT_S=${
           Math.floor(effectiveTimeoutMs / 1000)
-        } node ${AGENT_DIR}/agent-loop.mjs > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
+        } AGENT_OUTBOX_DIR=${execOutboxDir} node ${AGENT_DIR}/agent-loop.mjs < ${taskJsonFile} > ${logFile} 2>&1; echo "EXIT=\\$?" >> ${logFile}`,
       );
       console.log(
         `🔧 Command: node agent-loop.mjs (maxTurns=${effectiveMaxTurns}, timeout=${
@@ -845,12 +843,19 @@ export async function executeSandboxTask(
         );
       }
 
-      // Read results (even on timeout — agent may have written some responses)
-      console.log(`📤 Reading outbox results...`);
-      const response = await readOutboxResponse(sandbox, taskId);
-      const filesCreated = await readOutboxFiles(sandbox, taskId);
-      const schedules = await readOutboxSchedules(sandbox);
-      const scheduleManages = await readOutboxScheduleManage(sandbox);
+      // Read results from ephemeral /tmp outbox (even on timeout — agent may have written some responses)
+      console.log(`📤 Reading outbox results from ${execOutboxDir}...`);
+      const response = await readOutboxResponse(sandbox, taskId, execOutboxDir);
+      const filesCreated = await readOutboxFiles(
+        sandbox,
+        taskId,
+        execOutboxDir,
+      );
+      const schedules = await readOutboxSchedules(sandbox, execOutboxDir);
+      const scheduleManages = await readOutboxScheduleManage(
+        sandbox,
+        execOutboxDir,
+      );
       const cycleResult = await readLatestCycleResult(sandbox);
       console.log(
         `📤 Outbox: response=${
@@ -2257,9 +2262,11 @@ export async function downloadAgentVolume(
 async function readOutboxResponse(
   sandbox: Sandbox,
   taskId: number,
+  outboxDir?: string,
 ): Promise<string | null> {
+  const dir = outboxDir || `${USER_HOME}/.mail/outbox`;
   try {
-    const responsePath = `${USER_HOME}/.mail/outbox/response-${taskId}.md`;
+    const responsePath = `${dir}/response-${taskId}.md`;
     const content = await sandbox.sh`cat ${responsePath} 2>/dev/null || true`
       .text();
     if (content.trim()) {
@@ -2268,9 +2275,9 @@ async function readOutboxResponse(
       );
       return content;
     }
-    // Fallback: try to find any .md response file
+    // Fallback: try to find any .md response file in the outbox dir
     const fallback = await sandbox
-      .sh`cat "$(ls -t ${USER_HOME}/.mail/outbox/*.md 2>/dev/null | head -1)" 2>/dev/null || true`
+      .sh`cat "$(ls -t ${dir}/*.md 2>/dev/null | head -1)" 2>/dev/null || true`
       .text();
     if (fallback.trim()) {
       console.log(
@@ -2290,9 +2297,11 @@ async function readOutboxResponse(
 async function readOutboxFiles(
   sandbox: Sandbox,
   taskId: number,
+  outboxDir?: string,
 ): Promise<string[]> {
+  const dir = outboxDir || `${USER_HOME}/.mail/outbox`;
   try {
-    const filePath = `${USER_HOME}/.mail/outbox/response-${taskId}.files.json`;
+    const filePath = `${dir}/response-${taskId}.files.json`;
     const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
     if (!json.trim()) return [];
     const files = JSON.parse(json);
@@ -2309,13 +2318,15 @@ async function readOutboxFiles(
 
 async function readOutboxSchedules(
   sandbox: Sandbox,
+  outboxDir?: string,
 ): Promise<ScheduleRequest[]> {
+  const dir = outboxDir || `${USER_HOME}/.mail/outbox`;
   try {
-    const filePath = `${USER_HOME}/.mail/outbox/schedule.json`;
+    const filePath = `${dir}/schedule.json`;
     const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
     if (!json.trim()) return [];
     const schedules = JSON.parse(json);
-    await sandbox.sh`rm -f ${filePath}`;
+    // No need to rm — ephemeral /tmp outbox is cleaned up by caller
     const result = Array.isArray(schedules) ? schedules : [];
     if (result.length > 0) {
       console.log(`📤 Outbox schedules: ${result.length} schedule(s)`);
@@ -2330,8 +2341,10 @@ async function readOutboxSchedules(
 
 async function readOutboxScheduleManage(
   sandbox: Sandbox,
+  outboxDir?: string,
 ): Promise<ScheduleManageRequest[]> {
-  const filePath = `${USER_HOME}/.mail/outbox/schedule-manage.json`;
+  const dir = outboxDir || `${USER_HOME}/.mail/outbox`;
+  const filePath = `${dir}/schedule-manage.json`;
   try {
     const json = await sandbox.sh`cat ${filePath} 2>/dev/null || true`.text();
     if (!json.trim()) return [];
@@ -2352,16 +2365,6 @@ async function readOutboxScheduleManage(
       }`,
     );
     return [];
-  } finally {
-    try {
-      await sandbox.sh`rm -f ${filePath}`;
-    } catch (rmErr) {
-      console.error(
-        `⚠️ Failed to clean up ${filePath}: ${
-          rmErr instanceof Error ? rmErr.message : String(rmErr)
-        }`,
-      );
-    }
   }
 }
 
@@ -2497,54 +2500,7 @@ function guessMimeType(filename: string): string {
 
 // ============ HELPERS ============
 
-function buildTaskFile(
-  taskId: number,
-  task: SandboxTaskInput,
-  attachmentPaths: string[] = [],
-): string {
-  const parts: string[] = [
-    `# ${task.title}`,
-    "",
-    task.description,
-    "",
-  ];
-
-  if (attachmentPaths.length > 0) {
-    parts.push("## Attachment Files", "");
-    parts.push(
-      "The following files from the email have been saved to the sandbox:",
-    );
-    for (const p of attachmentPaths) {
-      parts.push(`- \`${p}\``);
-    }
-    parts.push("");
-  }
-
-  if (task.context) {
-    parts.push("## Additional Context", "", task.context, "");
-  }
-
-  parts.push(
-    "## Instructions",
-    "",
-    "Complete this task. Write your response (what to email back to the user) to:",
-    `\`${USER_HOME}/.mail/outbox/response-${taskId}.md\``,
-    "",
-    "If you create any files the user should receive as email attachments, list their absolute paths in:",
-    `\`${USER_HOME}/.mail/outbox/response-${taskId}.files.json\``,
-    "(JSON array of absolute paths)",
-    "",
-    "If you need to schedule future work, write to:",
-    `\`${USER_HOME}/.mail/outbox/schedule.json\``,
-    "(JSON array of objects with: title, description, schedule, is_recurring)",
-    "",
-    "If you need to cancel or reschedule existing tasks, write to:",
-    `\`${USER_HOME}/.mail/outbox/schedule-manage.json\``,
-    '(JSON array of objects with: action ("cancel"|"reschedule"), title; for "reschedule" also include new_schedule and optionally new_is_recurring)',
-  );
-
-  return parts.join("\n");
-}
+// buildTaskFile removed — task data is now passed via stdin as JSON, not written to inbox files
 
 function slugify(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")

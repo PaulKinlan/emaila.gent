@@ -13,8 +13,11 @@ export const AGENT_LOOP_SOURCE = `#!/usr/bin/env node
 /**
  * agent-loop.mjs — Runs inside the Deno Sandbox
  *
- * Reads tasks from .mail/inbox/, processes them with Claude Agent SDK,
- * writes results to .mail/outbox/, then exits.
+ * Receives task JSON via stdin from the queue-worker, processes it with
+ * Claude Agent SDK, writes results to an ephemeral /tmp outbox, then exits.
+ *
+ * Security: Task data never touches the persistent volume. Input arrives via
+ * stdin (no files), output goes to /tmp (cleaned up by queue-worker).
  *
  * Robustness features:
  * - Retry loop with session resume on premature SDK exits
@@ -32,8 +35,8 @@ const MODEL = process.env.AGENT_MODEL || "claude-sonnet-4-6";
 const MAX_TURNS = parseInt(process.env.AGENT_MAX_TURNS || "45", 10);
 const EXECUTION_TIMEOUT_S = parseInt(process.env.AGENT_EXECUTION_TIMEOUT_S || "1200", 10);
 
-const INBOX = join(HOME, ".mail", "inbox");
-const OUTBOX = join(HOME, ".mail", "outbox");
+// Ephemeral outbox in /tmp — never on persistent volume. Set by queue-worker.
+const OUTBOX_DIR = process.env.AGENT_OUTBOX_DIR || "/tmp/outbox-default";
 const RESULTS_DIR = join(HOME, ".agent-results");
 const ENV_FILE = join(HOME, ".env.agent");
 
@@ -236,7 +239,7 @@ async function* withIdleTimeout(generator, idleTimeoutMs) {
 }
 
 async function ensureDirs() {
-  for (const dir of [INBOX, OUTBOX, RESULTS_DIR, join(HOME, ".agent-journal"), join(HOME, ".agent-journal/archive"), join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh"), join(HOME, "scripts")]) {
+  for (const dir of [OUTBOX_DIR, RESULTS_DIR, join(HOME, ".agent-journal"), join(HOME, ".agent-journal/archive"), join(HOME, "memories"), join(HOME, "repos"), join(HOME, "workspace"), join(HOME, "ideas"), join(HOME, "people"), join(HOME, ".ssh"), join(HOME, "scripts")]) {
     await mkdir(dir, { recursive: true });
   }
 }
@@ -310,23 +313,33 @@ async function readSystemPrompt() {
   try {
     return await readFile(claudeMdPath, "utf-8");
   } catch {
-    return "You are a helpful personal AI agent. Check .mail/inbox/ for tasks.";
+    return "You are a helpful personal AI agent.";
   }
 }
 
-async function getInboxTasks() {
-  try {
-    const files = await readdir(INBOX);
-    const tasks = [];
-    for (const file of files.sort()) {
-      if (file.startsWith(".")) continue;
-      const content = await readFile(join(INBOX, file), "utf-8");
-      tasks.push({ filename: file, content, path: join(INBOX, file) });
-    }
-    return tasks;
-  } catch {
-    return [];
-  }
+/**
+ * Read task JSON from stdin. The queue-worker pipes the task data directly
+ * to avoid writing sensitive email content to the persistent volume.
+ */
+async function readTaskFromStdin() {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    process.stdin.setEncoding("utf-8");
+    process.stdin.on("data", (chunk) => { data += chunk; });
+    process.stdin.on("end", () => {
+      if (!data.trim()) {
+        resolve(null);
+        return;
+      }
+      try { resolve(JSON.parse(data)); }
+      catch (e) { reject(new Error("Failed to parse task from stdin: " + (e instanceof Error ? e.message : String(e)))); }
+    });
+    process.stdin.on("error", reject);
+    // Timeout if no stdin data within 10s (generous for large payloads)
+    setTimeout(() => {
+      if (!data.trim()) resolve(null);
+    }, 10000);
+  });
 }
 
 async function readTodo() {
@@ -408,11 +421,11 @@ async function main() {
   await writeHeartbeat("starting");
 
   const systemPrompt = await readSystemPrompt();
-  const inboxTasks = await getInboxTasks();
+  const task = await readTaskFromStdin();
   const todo = await readTodo();
 
-  if (inboxTasks.length === 0 && !todo) {
-    console.log("[" + ts() + "] No tasks in inbox and no TODO.md. Nothing to do.");
+  if (!task && !todo) {
+    console.log("[" + ts() + "] No task on stdin and no TODO.md. Nothing to do.");
     await writeHeartbeat("idle");
     await saveCycleResult({
       status: "idle",
@@ -429,11 +442,37 @@ async function main() {
 
   const parts = [];
 
-  if (inboxTasks.length > 0) {
-    parts.push("## New Tasks in Inbox\\n");
-    for (const task of inboxTasks) {
-      parts.push("### " + task.filename + "\\n\\n" + task.content + "\\n");
+  if (task) {
+    parts.push("## Task\\n");
+    if (task.triggerType === "email") {
+      parts.push("**From**: " + (task.senderEmail || "") + "\\n**Subject**: " + (task.subject || task.title || "Task") + "\\n**Type**: email\\n");
+    } else if (task.triggerType === "scheduled_task") {
+      parts.push("**Type**: scheduled task\\n**Title**: " + (task.title || "Task") + "\\n");
+    } else if (task.triggerType === "voice") {
+      parts.push("**From**: " + (task.senderEmail || "") + "\\n**Type**: voice task\\n");
+    } else {
+      parts.push("**Type**: " + (task.triggerType || "task") + "\\n");
     }
+    parts.push(task.description || "");
+
+    // Attachments info
+    if (task.attachments && task.attachments.length > 0) {
+      parts.push("\\n## Attachments\\n");
+      for (const att of task.attachments) {
+        if (att.savedPath) {
+          parts.push("- " + att.savedPath + " (" + (att.filename || "file") + ")");
+        } else {
+          parts.push("- " + (att.filename || "attachment"));
+        }
+      }
+    }
+
+    const execId = task.executionId || "unknown";
+    parts.push("\\n---\\n");
+    parts.push("Write your response (what to email back to the user) to:\\n" + OUTBOX_DIR + "/response-" + execId + ".md\\n");
+    parts.push("If you create files the user should receive as email attachments, list their absolute paths in:\\n" + OUTBOX_DIR + "/response-" + execId + ".files.json (JSON array of absolute paths)\\n");
+    parts.push("If you need to schedule future work, write to:\\n" + OUTBOX_DIR + "/schedule.json (JSON array of objects with: title, description, schedule, is_recurring)\\n");
+    parts.push("If you need to cancel or reschedule existing tasks, write to:\\n" + OUTBOX_DIR + "/schedule-manage.json (JSON array with: action, title; for reschedule also include new_schedule)");
   }
 
   if (todo) {
@@ -447,13 +486,13 @@ async function main() {
   parts.push("---");
   parts.push("Process the above tasks following the instructions in CLAUDE.md.");
   parts.push("After completing the main work:");
-  parts.push("1. **Activity journal**: Append a single JSON line to .agent-journal/activity-log.jsonl summarizing this cycle: {timestamp, trigger (email or scheduled_task), summary, topics (lowercase tags), actions (files touched), pending_items}. Keep it concise.");
+  parts.push("1. **Activity journal**: Append a single JSON line to .agent-journal/activity-log.jsonl summarizing this cycle: {timestamp, trigger (" + (task ? task.triggerType || "task" : "todo") + "), summary, topics (lowercase tags), actions (files touched), pending_items}. Keep it concise.");
   parts.push("2. **Workspace adaptation**: Briefly consider whether this cycle revealed patterns worth adapting to (new directories, updated workflows in CLAUDE.md, scripts to automate recurring work). Make any small adaptations that would improve future cycles.");
   parts.push("When done, exit.");
 
   const userPrompt = parts.join("\\n\\n");
 
-  console.log("[" + ts() + "] Starting agent cycle: " + inboxTasks.length + " inbox task(s), model=" + MODEL + ", maxTurns=" + MAX_TURNS);
+  console.log("[" + ts() + "] Starting agent cycle: " + (task ? "task from stdin (type=" + task.triggerType + ")" : "TODO.md only") + ", model=" + MODEL + ", maxTurns=" + MAX_TURNS);
   await writeHeartbeat("running");
 
   // ============ RETRY LOOP WITH SESSION RESUME ============
@@ -491,7 +530,7 @@ async function main() {
       // On retry, resume the existing session if we have a session ID
       if (isRetry && sessionId) {
         queryOpts.resume = sessionId;
-        effectivePrompt = "The previous session was interrupted (possibly by a transient API error or network issue). Please continue the task from where you left off. Check the outbox to see if you already wrote a response — if so, verify it is complete. If not, complete the remaining work.";
+        effectivePrompt = "The previous session was interrupted (possibly by a transient API error or network issue). Please continue the task from where you left off. Check " + OUTBOX_DIR + " to see if you already wrote a response — if so, verify it is complete. If not, complete the remaining work.";
         console.log("[" + ts() + "] [retry] Attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + " — resuming session " + sessionId);
       } else if (isRetry) {
         console.log("[" + ts() + "] [retry] Attempt " + queryAttempt + "/" + MAX_QUERY_RETRIES + " — no session ID, starting fresh");
@@ -615,17 +654,7 @@ async function main() {
 
   // ============ POST-EXECUTION CLEANUP ============
 
-  // Clean up inbox files (only if we got some work done or received a result)
-  if (receivedResult || currentTurn > 0) {
-    for (const task of inboxTasks) {
-      try {
-        await unlink(task.path);
-        console.log("[" + ts() + "] Cleaned up inbox: " + task.filename);
-      } catch (e) {
-        console.warn("[" + ts() + "] Failed to clean up " + task.filename + ": " + (e instanceof Error ? e.message : String(e)));
-      }
-    }
-  }
+  // No inbox files to clean up — task data arrived via stdin and never touched disk.
 
   // Determine final stop reason
   let finalStopReason;
@@ -654,7 +683,7 @@ async function main() {
     stop_reason: finalStopReason,
     last_tool_call: lastToolCall,
     total_tool_calls: totalToolCalls,
-    tasks_processed: inboxTasks.length,
+    tasks_processed: task ? 1 : 0,
     query_attempts: queryAttempt,
     session_id: sessionId,
     idle_timeout: idleTimedOut,
@@ -743,8 +772,6 @@ const EXECUTION_LOG_FLUSH_INTERVAL_MS = 5000;
 
 const QUEUE_PENDING_DIR = join(HOME, "queue", "pending");
 const QUEUE_PROCESSING_DIR = join(HOME, "queue", "processing");
-const INBOX_DIR = join(HOME, ".mail", "inbox");
-const OUTBOX_DIR = join(HOME, ".mail", "outbox");
 const RESULTS_DIR = join(HOME, ".agent-results");
 const AGENT_SCRIPT = join(HOME, "agent", "agent-loop.mjs");
 const WORKER_SESSION_ID = randomUUID();
@@ -809,7 +836,7 @@ function consumeExecutionLogChunk() {
 }
 
 async function ensureWorkerDirs() {
-  for (const dir of [QUEUE_PENDING_DIR, QUEUE_PROCESSING_DIR, INBOX_DIR, OUTBOX_DIR, RESULTS_DIR]) {
+  for (const dir of [QUEUE_PENDING_DIR, QUEUE_PROCESSING_DIR, RESULTS_DIR]) {
     await mkdir(dir, { recursive: true });
   }
 }
@@ -837,61 +864,16 @@ async function takeNextQueueItem() {
   return { item, path: to };
 }
 
-async function clearDir(dir) {
-  try {
-    const files = await readdir(dir);
-    for (const file of files) {
-      if (file.startsWith(".")) continue;
-      try { await unlink(join(dir, file)); } catch { /* ignore */ }
-    }
-  } catch { /* dir may not exist yet */ }
-}
+// clearDir and writeTaskFile removed — task data now flows via stdin, outbox uses /tmp
 
-async function writeTaskFile(item) {
-  const taskId = item.executionId;
-  const slug = (item.title || "task").replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 50).toLowerCase();
-  const filename = "task-" + taskId + "-" + slug + ".md";
-  const parts = [
-    "# " + (item.title || "Task"),
-    "",
-  ];
-
-  if (item.triggerType === "email") {
-    parts.push("## Email from: " + (item.senderEmail || ""));
-    parts.push("**Subject**: " + (item.subject || item.title || "Task"));
-    parts.push("");
-  } else if (item.triggerType === "scheduled_task") {
-    parts.push("## Scheduled Task");
-    parts.push("");
-  } else if (item.triggerType === "voice") {
-    parts.push("## Voice Task from: " + (item.senderEmail || ""));
-    parts.push("");
-  }
-
-  parts.push(item.description || "");
-
-  if (item.triggerType === "email" || item.triggerType === "voice") {
-    parts.push("");
-    parts.push("---");
-    parts.push("");
-    parts.push("Reply by writing your response to a file in .mail/outbox/ named response-" + taskId + ".md");
-    parts.push("");
-    parts.push("If the user is asking you to schedule something, write schedule.json to .mail/outbox/");
-    parts.push("If you need to manage existing scheduled tasks, write schedule-manage.json to .mail/outbox/");
-    parts.push("If you want to attach files in your reply, write response-" + taskId + ".files.json to .mail/outbox/");
-  }
-
-  await writeFile(join(INBOX_DIR, filename), parts.join("\n"), "utf-8");
-}
-
-async function readOutboxResponses(item) {
+async function readOutboxResponses(item, outboxDir) {
   const responses = [];
   try {
-    const files = (await readdir(OUTBOX_DIR))
+    const files = (await readdir(outboxDir))
       .filter((name) => name.endsWith(".md") && !name.startsWith("."))
       .sort();
     for (const file of files) {
-      const content = (await readFile(join(OUTBOX_DIR, file), "utf-8")).trim();
+      const content = (await readFile(join(outboxDir, file), "utf-8")).trim();
       if (!content) continue;
       const match = file.match(/^response-(\d+)\.md$/);
       responses.push({
@@ -906,23 +888,23 @@ async function readOutboxResponses(item) {
   return responses;
 }
 
-async function readScheduleRequests() {
+async function readScheduleRequests(outboxDir) {
   try {
-    const raw = await readFile(join(OUTBOX_DIR, "schedule.json"), "utf-8");
+    const raw = await readFile(join(outboxDir, "schedule.json"), "utf-8");
     return JSON.parse(raw);
   } catch { return []; }
 }
 
-async function readScheduleManages() {
+async function readScheduleManages(outboxDir) {
   try {
-    const raw = await readFile(join(OUTBOX_DIR, "schedule-manage.json"), "utf-8");
+    const raw = await readFile(join(outboxDir, "schedule-manage.json"), "utf-8");
     return JSON.parse(raw);
   } catch { return []; }
 }
 
-async function readFileAttachments(item) {
+async function readFileAttachments(item, outboxDir) {
   try {
-    const raw = await readFile(join(OUTBOX_DIR, "response-" + item.executionId + ".files.json"), "utf-8");
+    const raw = await readFile(join(outboxDir, "response-" + item.executionId + ".files.json"), "utf-8");
     const filePaths = JSON.parse(raw);
     const attachments = [];
     for (const fp of filePaths) {
@@ -961,20 +943,19 @@ async function runExecution(item, processingPath) {
   currentExecution = item.executionId;
   currentExecutionLogChunk = "";
 
-  // Clear inbox and outbox for this execution
-  await clearDir(INBOX_DIR);
-  await clearDir(OUTBOX_DIR);
+  // Ephemeral outbox in /tmp — never on persistent volume
+  const execOutboxDir = "/tmp/outbox-" + item.executionId;
+  await mkdir(execOutboxDir, { recursive: true });
 
-  // Write the task file to inbox
-  await writeTaskFile(item);
-
-  // Write attachments if any
+  // Write attachments if any (to /tmp, not persistent volume)
   if (item.attachments && item.attachments.length > 0) {
     const attachDir = "/tmp/mail-attachments-" + item.executionId;
     await mkdir(attachDir, { recursive: true });
     for (const att of item.attachments) {
       try {
-        await writeFile(join(attachDir, att.filename), att.content || "", "utf-8");
+        const savedPath = join(attachDir, att.filename);
+        await writeFile(savedPath, att.content || "", "utf-8");
+        att.savedPath = savedPath;
       } catch { /* skip */ }
     }
   }
@@ -998,6 +979,7 @@ async function runExecution(item, processingPath) {
     message: "Execution started",
   });
 
+  // Pipe task JSON to agent-loop via stdin — task data never touches persistent volume
   const child = spawn("node", [AGENT_SCRIPT], {
     cwd: HOME,
     env: {
@@ -1006,9 +988,18 @@ async function runExecution(item, processingPath) {
       AGENT_MODEL: MODEL,
       AGENT_MAX_TURNS: String(MAX_TURNS),
       AGENT_EXECUTION_TIMEOUT_S: String(EXECUTION_TIMEOUT_S),
+      AGENT_OUTBOX_DIR: execOutboxDir,
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
+
+  // Write task data to agent's stdin and close it
+  try {
+    child.stdin.write(JSON.stringify(item));
+    child.stdin.end();
+  } catch (stdinErr) {
+    console.error("[" + ts() + "] [stdin_error] Failed to pipe task to agent: " + (stdinErr.message || stdinErr));
+  }
 
   const executionStart = Date.now();
   child.stdout.on("data", (chunk) => appendExecutionLogChunk("stdout", String(chunk)));
@@ -1050,12 +1041,12 @@ async function runExecution(item, processingPath) {
   // Flush remaining logs
   await emitExecutionLog(item.executionId);
 
-  // Read results
+  // Read results from ephemeral /tmp outbox
   const cycleResult = await readLatestCycleResult();
-  const outboxResponses = await readOutboxResponses(item);
-  const scheduleRequests = await readScheduleRequests();
-  const scheduleManages = await readScheduleManages();
-  const fileAttachments = await readFileAttachments(item);
+  const outboxResponses = await readOutboxResponses(item, execOutboxDir);
+  const scheduleRequests = await readScheduleRequests(execOutboxDir);
+  const scheduleManages = await readScheduleManages(execOutboxDir);
+  const fileAttachments = await readFileAttachments(item, execOutboxDir);
   const errorMessage = cycleResult?.error || null;
   const stopReasonVal = cycleResult?.stop_reason || (exitCode === 124 ? "timeout" : exitCode === 0 ? "completed" : "error");
   const elapsedMs = cycleResult?.elapsed_ms || (Date.now() - executionStart);
@@ -1086,6 +1077,8 @@ async function runExecution(item, processingPath) {
       : (errorMessage || "Execution failed"),
   });
 
+  // Clean up ephemeral outbox and processing file
+  try { await rm(execOutboxDir, { recursive: true, force: true }); } catch { /* ignore */ }
   try { await unlink(processingPath); } catch { /* ignore */ }
   currentExecution = null;
 }
