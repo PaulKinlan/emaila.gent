@@ -840,12 +840,19 @@ export function dashboardContent(data: DashboardData): string {
       const agentId = btn.dataset.agentId;
       btn.disabled = true;
       btn.textContent = 'Opening\u2026';
+      // Open tab synchronously within click gesture to avoid popup blockers
+      const tab = window.open('about:blank', '_blank');
       try {
         const res = await fetch('/api/browse/' + agentId, { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed');
-        window.open(data.url, '_blank');
+        if (tab) {
+          tab.location.href = data.url;
+        } else {
+          window.location.href = data.url;
+        }
       } catch (err) {
+        if (tab) tab.close();
         alert('Failed to open file browser: ' + (err.message || 'Unknown error'));
       } finally {
         btn.textContent = 'Browse';

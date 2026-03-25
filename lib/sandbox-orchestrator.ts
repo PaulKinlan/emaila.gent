@@ -2211,20 +2211,27 @@ export async function exposeSandboxFileBrowser(
     const token = Array.from(tokenBytes)
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
-    const tokenExpires = String(Date.now() + 3600000); // 1 hour
+    const tokenTtlSeconds = "3600"; // 1 hour
 
     // Start file server in the background
     await sandbox
-      .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_EXPIRES=${tokenExpires} nohup node /opt/file-server/file-server.mjs > /tmp/file-server.log 2>&1 &`;
+      .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node /opt/file-server/file-server.mjs > /tmp/file-server.log 2>&1 &`;
 
-    // Wait for server to be ready
+    // Wait for server to be ready — check for a valid HTTP status code
     let ready = false;
     for (let i = 0; i < 10; i++) {
       try {
-        await sandbox
-          .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/ || true`;
-        ready = true;
-        break;
+        const result = await sandbox
+          .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/`;
+        const statusCode = (result?.stdout ?? "").trim();
+        if (
+          statusCode === "200" || statusCode === "302" ||
+          statusCode === "401"
+        ) {
+          ready = true;
+          break;
+        }
+        await sandbox.sh`sleep 0.5`;
       } catch {
         await sandbox.sh`sleep 0.5`;
       }

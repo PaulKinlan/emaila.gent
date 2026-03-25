@@ -29,8 +29,10 @@ import crypto from "node:crypto";
 
 const PORT = 8080;
 const HOME = "/home/app";
+const HOME_PREFIX = HOME + "/"; // for safe startsWith checks
 const TOKEN = process.env.FILE_SERVER_TOKEN || "";
-const TOKEN_EXPIRES = parseInt(process.env.FILE_SERVER_TOKEN_EXPIRES || "0", 10);
+const TOKEN_TTL_S = parseInt(process.env.FILE_SERVER_TOKEN_TTL_S || "3600", 10);
+const TOKEN_EXPIRES = Date.now() + (TOKEN_TTL_S * 1000); // compute expiry locally to avoid clock skew
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_EDIT_SIZE = 1 * 1024 * 1024; // 1MB
 const MAX_VIEW_SIZE = 5 * 1024 * 1024; // 5MB
@@ -362,12 +364,16 @@ async function handleFile(reqPath, fullPath, mode) {
 }
 
 async function handleSave(reqPath, body) {
-  const fullPath = path.join(HOME, reqPath);
+  const resolved = path.resolve(HOME, "." + reqPath);
 
   // Security: ensure path is within HOME
-  const resolved = path.resolve(fullPath);
-  if (!resolved.startsWith(HOME)) {
+  if (resolved !== HOME && !resolved.startsWith(HOME_PREFIX)) {
     return { status: 403, html: "Forbidden" };
+  }
+
+  // Enforce max edit size on incoming content
+  if (Buffer.byteLength(body, "utf-8") > MAX_EDIT_SIZE) {
+    return { status: 413, html: "File too large to save (max " + formatSize(MAX_EDIT_SIZE) + ")" };
   }
 
   // Check blocked
@@ -377,7 +383,7 @@ async function handleSave(reqPath, body) {
   }
 
   try {
-    await fs.writeFile(fullPath, body, "utf-8");
+    await fs.writeFile(resolved, body, "utf-8");
     const filename = path.basename(reqPath);
     const parentDir = path.dirname(reqPath) || "/";
     const successBody = \`<h1>Saved: \${escapeHtml(filename)}</h1>
@@ -430,9 +436,17 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // Read body
+      // Read body with size limit
       const chunks = [];
+      let totalSize = 0;
+      const MAX_BODY_SIZE = MAX_EDIT_SIZE + 4096; // allow small overhead for form encoding
       for await (const chunk of req) {
+        totalSize += chunk.length;
+        if (totalSize > MAX_BODY_SIZE) {
+          res.writeHead(413, { "Content-Type": "text/plain" });
+          res.end("Request body too large (max " + formatSize(MAX_EDIT_SIZE) + ")");
+          return;
+        }
         chunks.push(chunk);
       }
       const rawBody = Buffer.concat(chunks).toString("utf-8");
@@ -457,9 +471,8 @@ const server = http.createServer(async (req, res) => {
     if (reqPath !== "/" && reqPath.endsWith("/")) reqPath = reqPath.slice(0, -1);
 
     // Security: prevent path traversal
-    const fullPath = path.join(HOME, reqPath);
-    const resolved = path.resolve(fullPath);
-    if (!resolved.startsWith(HOME)) {
+    const resolved = path.resolve(HOME, "." + reqPath);
+    if (resolved !== HOME && !resolved.startsWith(HOME_PREFIX)) {
       res.writeHead(403, { "Content-Type": "text/plain" });
       res.end("Forbidden");
       return;
@@ -483,27 +496,32 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const htmlHeaders = {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+      "X-Content-Type-Options": "nosniff",
+    };
+
     if (stat.isDirectory()) {
       const html = await handleDirectory(reqPath, resolved);
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.writeHead(200, htmlHeaders);
       res.end(html);
     } else {
       const mode = url.searchParams.get("mode") || "view";
       const result = await handleFile(reqPath, resolved, mode);
 
       if (result.raw) {
-        // Stream the raw file
+        // Stream the raw file — always force download to prevent XSS via HTML files
         const { createReadStream } = await import("node:fs");
         res.writeHead(200, {
-          "Content-Type": result.mime,
+          "Content-Type": "application/octet-stream",
           "Content-Length": String(result.size),
-          "Content-Disposition": result.mime === "application/octet-stream"
-            ? \`attachment; filename="\${path.basename(result.fullPath)}"\`
-            : "inline",
+          "Content-Disposition": \`attachment; filename="\${path.basename(result.fullPath)}"\`,
+          "X-Content-Type-Options": "nosniff",
         });
         createReadStream(result.fullPath).pipe(res);
       } else {
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.writeHead(200, htmlHeaders);
         res.end(result.html);
       }
     }
