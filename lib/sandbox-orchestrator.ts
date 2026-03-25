@@ -43,6 +43,7 @@ import {
   AGENT_LOOP_SOURCE,
   QUEUE_WORKER_SOURCE,
 } from "./sandbox-agent-loop.ts";
+import { FILE_SERVER_SOURCE } from "./sandbox-file-server.ts";
 import sql from "../db/client.ts";
 
 // ============ SANDBOX GONE DETECTION ============
@@ -2154,6 +2155,118 @@ export async function exposeSandboxSsh(
     }
   }
 }
+
+// ============ FILE BROWSER ============
+
+/**
+ * Expose a file browser HTTP server inside the agent's sandbox.
+ * Boots or reconnects the sandbox, writes the file-server script,
+ * generates a short-lived auth token, starts the server, and calls
+ * exposeHttp() to get a public URL.
+ * Returns a URL with the auth token embedded as a query parameter.
+ */
+export async function exposeSandboxFileBrowser(
+  user: UserV2,
+  agent: AgentV2,
+): Promise<{ url: string }> {
+  const client = new Client();
+  const volumeSlug = await ensureAgentVolume(client, user, agent);
+  const { sandbox } = await getOrCreateSandbox(user, agent, volumeSlug);
+
+  try {
+    // Ensure directories exist
+    await ensureDirectories(sandbox);
+
+    // Check if workspace needs initialization
+    let needsInit = false;
+    try {
+      await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+    } catch {
+      needsInit = true;
+    }
+
+    if (needsInit) {
+      await initializeVolume(sandbox, user, agent);
+    }
+
+    // Write the file server script
+    await sandbox.sh`mkdir -p /opt/file-server`;
+    await sandbox.fs.writeTextFile(
+      "/opt/file-server/file-server.mjs",
+      FILE_SERVER_SOURCE,
+    );
+
+    // Kill any existing file server on port 8080
+    try {
+      await sandbox.sh`pkill -f 'file-server.mjs' 2>/dev/null || true`;
+      // Brief pause to let port release
+      await sandbox.sh`sleep 1`;
+    } catch {
+      // Ignore — no existing server
+    }
+
+    // Generate auth token (32 random bytes, hex-encoded)
+    const tokenBytes = new Uint8Array(32);
+    crypto.getRandomValues(tokenBytes);
+    const token = Array.from(tokenBytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const tokenExpires = String(Date.now() + 3600000); // 1 hour
+
+    // Start file server in the background
+    await sandbox
+      .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_EXPIRES=${tokenExpires} nohup node /opt/file-server/file-server.mjs > /tmp/file-server.log 2>&1 &`;
+
+    // Wait for server to be ready
+    let ready = false;
+    for (let i = 0; i < 10; i++) {
+      try {
+        await sandbox
+          .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/ || true`;
+        ready = true;
+        break;
+      } catch {
+        await sandbox.sh`sleep 0.5`;
+      }
+    }
+
+    if (!ready) {
+      // Try to get the log output for debugging
+      let logOutput = "";
+      try {
+        logOutput = await sandbox.fs.readTextFile("/tmp/file-server.log");
+      } catch {
+        // ignore
+      }
+      throw new Error(
+        `File server failed to start${
+          logOutput ? ": " + logOutput.slice(0, 500) : ""
+        }`,
+      );
+    }
+
+    // Expose HTTP
+    const httpUrl = await sandbox.exposeHttp({ port: 8080 });
+    console.log(
+      `📁 File browser exposed for agent ${agent.id} (${agent.agent_name}): ${httpUrl}`,
+    );
+
+    return { url: `${httpUrl}?token=${token}` };
+  } finally {
+    // Disconnect without killing — sandbox stays alive for file browsing
+    try {
+      await sandbox.close();
+    } catch (closeErr) {
+      console.error(
+        `⚠️ Failed to close sandbox after file browser: ${
+          closeErr instanceof Error ? closeErr.message : String(closeErr)
+        }`,
+      );
+    }
+  }
+}
+
+// ============ VOLUME DOWNLOAD ============
 
 /**
  * Download an agent's entire volume as a .tar.gz archive.

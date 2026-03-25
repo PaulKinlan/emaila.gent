@@ -692,6 +692,9 @@ export function dashboardContent(data: DashboardData): string {
       const sshBtn = a.volume_slug
         ? `<button class="btn-action" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
         : "";
+      const browseBtn = a.volume_slug
+        ? `<button class="btn-action" data-agent-id="${a.id}" onclick="browseFiles(this)">Browse</button>`
+        : "";
       const downloadBtn = a.volume_slug
         ? `<button class="btn-action" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
         : "";
@@ -717,7 +720,7 @@ export function dashboardContent(data: DashboardData): string {
         <td>${volumeInfo}</td>
         <td>${workerStatusBadge(a)}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
-        <td>${sshBtn} ${downloadBtn} ${renameBtn} ${deleteBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
+        <td>${browseBtn} ${sshBtn} ${downloadBtn} ${renameBtn} ${deleteBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
@@ -830,6 +833,22 @@ export function dashboardContent(data: DashboardData): string {
       } catch (err) {
         alert(err.message || 'Failed to delete task');
         btn.textContent = 'Delete';
+        btn.disabled = false;
+      }
+    }
+    async function browseFiles(btn) {
+      const agentId = btn.dataset.agentId;
+      btn.disabled = true;
+      btn.textContent = 'Opening\u2026';
+      try {
+        const res = await fetch('/api/browse/' + agentId, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed');
+        window.open(data.url, '_blank');
+      } catch (err) {
+        alert('Failed to open file browser: ' + (err.message || 'Unknown error'));
+      } finally {
+        btn.textContent = 'Browse';
         btn.disabled = false;
       }
     }
