@@ -202,7 +202,18 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       try {
         const expectedSecret = Deno.env.get("SANDBOX_CALLBACK_SECRET");
         const providedSecret = req.headers.get("x-sandbox-secret");
-        if (!expectedSecret || providedSecret !== expectedSecret) {
+        if (!expectedSecret || !providedSecret) {
+          console.error("🚫 Sandbox callback: missing secret");
+          responseStatus = 401;
+          return new Response("Unauthorized", { status: 401 });
+        }
+        const enc = new TextEncoder();
+        const expectedBuf = enc.encode(expectedSecret);
+        const providedBuf = enc.encode(providedSecret);
+        if (
+          expectedBuf.byteLength !== providedBuf.byteLength ||
+          !crypto.subtle.timingSafeEqual(expectedBuf, providedBuf)
+        ) {
           console.error("🚫 Sandbox callback: secret mismatch");
           responseStatus = 401;
           return new Response("Unauthorized", { status: 401 });
