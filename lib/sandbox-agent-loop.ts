@@ -881,6 +881,33 @@ async function writeTaskFile(item) {
     parts.push("If you want to attach files in your reply, write response-" + taskId + ".files.json to .mail/outbox/");
   }
 
+  // Include current scheduled tasks so the agent can see and manage them
+  if (item.scheduledTasks && item.scheduledTasks.length > 0) {
+    parts.push("");
+    parts.push("---");
+    parts.push("");
+    parts.push("## Your Current Scheduled Tasks");
+    parts.push("");
+    for (const task of item.scheduledTasks) {
+      const recurring = task.is_recurring ? " (recurring)" : " (one-time)";
+      const schedule = task.schedule_description ? " — " + task.schedule_description : "";
+      const nextRun = task.next_run_at ? " — next: " + task.next_run_at : "";
+      parts.push("- **" + task.title + "**" + recurring + schedule + nextRun);
+      if (task.description) {
+        parts.push("  " + task.description.split("\n")[0].slice(0, 200));
+      }
+    }
+    parts.push("");
+    parts.push("Use schedule-manage.json in .mail/outbox/ to cancel or reschedule these tasks. The title must match exactly.");
+  } else if (item.scheduledTasks && item.scheduledTasks.length === 0) {
+    parts.push("");
+    parts.push("---");
+    parts.push("");
+    parts.push("## Your Current Scheduled Tasks");
+    parts.push("");
+    parts.push("No scheduled tasks currently active.");
+  }
+
   await writeFile(join(INBOX_DIR, filename), parts.join("\n"), "utf-8");
 }
 

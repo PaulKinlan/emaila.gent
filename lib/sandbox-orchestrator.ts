@@ -21,6 +21,7 @@ import {
   completeSandboxExecution,
   failOrphanedExecutionsForAgent,
   getAgentById,
+  getAgentScheduledTasks,
   hasActiveExecutionsForAgent,
   logSandboxExecution,
   logSandboxExecutionWithStatus,
@@ -1182,6 +1183,15 @@ export interface QueueTaskItem {
   enqueuedAt: string;
   scheduledTaskId: number | null;
   attachments: Array<{ filename: string; content: string }>;
+  scheduledTasks?: Array<{
+    id: number;
+    title: string;
+    description: string;
+    next_run_at: string;
+    schedule_description: string | null;
+    is_recurring: boolean;
+    status: string;
+  }>;
 }
 
 /** Result returned from dispatchSandboxTask. */
@@ -1219,13 +1229,35 @@ async function ensureWorkerDirectories(sandbox: Sandbox): Promise<void> {
 }
 
 /** Build a QueueTaskItem from dispatch parameters. */
-function buildQueueItem(
+async function buildQueueItem(
   executionId: number,
   agent: AgentV2,
   user: UserV2,
   task: SandboxTaskInput,
   trigger: { type: QueueTaskItem["triggerType"]; triggerId?: string | null },
-): QueueTaskItem {
+): Promise<QueueTaskItem> {
+  // Fetch current scheduled tasks for this agent so the agent can see and manage them
+  let scheduledTasks: QueueTaskItem["scheduledTasks"];
+  try {
+    const tasks = await getAgentScheduledTasks(agent.id);
+    scheduledTasks = tasks.map((t) => ({
+      id: t.id,
+      title: t.title,
+      description: t.description,
+      next_run_at: t.next_run_at,
+      schedule_description: t.schedule_description,
+      is_recurring: t.is_recurring,
+      status: t.status,
+    }));
+  } catch (err) {
+    console.warn(
+      `⚠️ Failed to fetch scheduled tasks for agent ${agent.id}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    scheduledTasks = [];
+  }
+
   return {
     executionId,
     agentId: agent.id,
@@ -1246,6 +1278,7 @@ function buildQueueItem(
       ? Number(trigger.triggerId)
       : null,
     attachments: [],
+    scheduledTasks,
   };
 }
 
@@ -1593,7 +1626,7 @@ async function _crossIsolateEnqueue(
       let sandbox: Sandbox | null = null;
       try {
         sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
-        const queueItem = buildQueueItem(
+        const queueItem = await buildQueueItem(
           executionId,
           freshAgent,
           user,
@@ -1711,7 +1744,7 @@ async function _dispatchSandboxTaskInner(
           );
         }
 
-        const queueItem = buildQueueItem(
+        const queueItem = await buildQueueItem(
           executionId,
           freshAgent,
           user,
@@ -1929,7 +1962,7 @@ async function _dispatchSandboxTaskInner(
     );
 
     // Build and enqueue task
-    const queueItem = buildQueueItem(
+    const queueItem = await buildQueueItem(
       executionId,
       freshAgent,
       user,
