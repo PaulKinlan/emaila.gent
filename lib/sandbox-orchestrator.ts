@@ -127,6 +127,7 @@ async function shouldKillSandbox(
 
 const USER_HOME = "/home/app";
 const AGENT_DIR = "/home/app/agent";
+const FILE_SERVER_DIR = "/home/app/agent/file-server";
 const VOLUME_REGION = "ord";
 const VOLUME_CAPACITY = "1GB";
 /** Default execution timeout in milliseconds (20 minutes). Configurable per-user. */
@@ -2313,7 +2314,15 @@ export async function exposeSandboxFileBrowser(
 
   try {
     // Ensure directories exist
-    await ensureDirectories(sandbox);
+    try {
+      await ensureDirectories(sandbox);
+    } catch (err) {
+      throw new Error(
+        `File browser setup failed at ensureDirectories: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
 
     // Check if workspace needs initialization
     let needsInit = false;
@@ -2327,12 +2336,20 @@ export async function exposeSandboxFileBrowser(
       await initializeVolume(sandbox, user, agent);
     }
 
-    // Write the file server script
-    await sandbox.sh`mkdir -p /opt/file-server`;
-    await sandbox.fs.writeTextFile(
-      "/opt/file-server/file-server.mjs",
-      FILE_SERVER_SOURCE,
-    );
+    // Write the file server script to the persistent volume
+    try {
+      await sandbox.sh`mkdir -p ${FILE_SERVER_DIR}`;
+      await sandbox.fs.writeTextFile(
+        `${FILE_SERVER_DIR}/file-server.mjs`,
+        FILE_SERVER_SOURCE,
+      );
+    } catch (err) {
+      throw new Error(
+        `File browser setup failed writing file-server script: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
 
     // Kill any existing file server on port 8080
     try {
@@ -2353,8 +2370,16 @@ export async function exposeSandboxFileBrowser(
     const tokenTtlSeconds = "3600"; // 1 hour
 
     // Start file server in the background, recording its PID
-    await sandbox
-      .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node /opt/file-server/file-server.mjs > /tmp/file-server.log 2>&1 & echo $! > /tmp/file-server.pid`;
+    try {
+      await sandbox
+        .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${FILE_SERVER_DIR}/file-server.mjs > /tmp/file-server.log 2>&1 & echo $! > /tmp/file-server.pid`;
+    } catch (err) {
+      throw new Error(
+        `File browser setup failed starting file server process: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
 
     // Wait for server to be ready — verify the file server process owns port 8080
     let ready = false;

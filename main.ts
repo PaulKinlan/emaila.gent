@@ -1812,6 +1812,7 @@ Rules:
           `❌ File browser expose error for agent ${agentId}:`,
           errMsg,
         );
+        responseStatus = 500;
         return jsonResponse({
           error: "Failed to start file browser",
           code: "BROWSE_FAILED",
