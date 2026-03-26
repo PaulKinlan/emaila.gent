@@ -186,6 +186,32 @@ function withSandboxAcquisitionLock<T>(
 }
 
 /**
+ * Separate in-memory lock for interactive sandbox access (SSH, file browser).
+ * This is independent from sandboxAcquisitionLocks so that browse/SSH don't
+ * queue behind long-running task dispatches (which hold the main lock for
+ * the full init path). Interactive access only needs to serialize against
+ * other interactive access for the same agent.
+ */
+const interactiveSandboxLocks = new Map<number, Promise<unknown>>();
+
+function withInteractiveSandboxLock<T>(
+  agentId: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = interactiveSandboxLocks.get(agentId) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => fn());
+  interactiveSandboxLocks.set(agentId, next);
+  next.finally(() => {
+    if (interactiveSandboxLocks.get(agentId) === next) {
+      interactiveSandboxLocks.delete(agentId);
+    }
+  }).catch(() => {});
+  return next;
+}
+
+/**
  * DB-backed advisory lock — coordinates across Deno Deploy isolates.
  * Uses pg_try_advisory_lock (session-level, non-blocking) on a reserved
  * connection to prevent two isolates from racing on sandbox connect/create
@@ -2112,15 +2138,12 @@ export async function exposeSandboxSsh(
   user: UserV2,
   agent: AgentV2,
 ): Promise<SshConnectionInfo> {
-  // Narrow lock scope: only hold in-memory lock during sandbox connect/create
-  // to avoid blocking while a long task dispatch is in progress.
-  // No DB advisory lock here — SSH/browse are infrequent user-initiated ops,
-  // and getOrCreateSandbox already handles cross-isolate races safely
-  // (connects to existing sandbox first, only creates if definitively gone).
-  // Avoiding withDbSandboxLock prevents reserving an idle DB connection during
-  // the potentially slow sandbox connect/health-check, which could exhaust
-  // the pool (max 8) under concurrent requests.
-  const { sandbox, isNew } = await withSandboxAcquisitionLock(
+  // Use separate interactive lock so SSH/browse don't queue behind long-running
+  // task dispatches (which hold the main sandboxAcquisitionLock for the full
+  // init path). No DB advisory lock — SSH/browse are infrequent user-initiated
+  // ops, and getOrCreateSandbox handles cross-isolate races safely (connects
+  // to existing sandbox first, only creates if definitively gone).
+  const { sandbox, isNew } = await withInteractiveSandboxLock(
     agent.id,
     async () => {
       const client = new Client();
@@ -2184,8 +2207,8 @@ export async function exposeSandboxFileBrowser(
   user: UserV2,
   agent: AgentV2,
 ): Promise<{ url: string }> {
-  // Same lock strategy as SSH — see comment in exposeSandboxSsh()
-  const { sandbox } = await withSandboxAcquisitionLock(
+  // Same interactive lock strategy as SSH — see comment in exposeSandboxSsh()
+  const { sandbox } = await withInteractiveSandboxLock(
     agent.id,
     async () => {
       const client = new Client();
@@ -2314,8 +2337,8 @@ export async function downloadAgentVolume(
   const MAX_ARCHIVE_SIZE = 100 * 1024 * 1024; // 100MB
   const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB chunks for base64 reading
 
-  // Acquire sandbox under per-agent lock (same pattern as executeSandboxTask)
-  const { sandbox } = await withSandboxAcquisitionLock(
+  // Use interactive lock so downloads don't queue behind task dispatches
+  const { sandbox } = await withInteractiveSandboxLock(
     agent.id,
     async () => {
       const freshAgent = await getAgentById(agent.id) ?? agent;
