@@ -127,7 +127,7 @@ async function shouldKillSandbox(
 
 const USER_HOME = "/home/app";
 const AGENT_DIR = "/home/app/agent";
-const FILE_SERVER_DIR = "/home/app/agent/file-server";
+const FILE_SERVER_DIR = `${AGENT_DIR}/file-server`;
 const VOLUME_REGION = "ord";
 const VOLUME_CAPACITY = "1GB";
 /** Default execution timeout in milliseconds (20 minutes). Configurable per-user. */
@@ -2317,11 +2317,10 @@ export async function exposeSandboxFileBrowser(
     try {
       await ensureDirectories(sandbox);
     } catch (err) {
-      throw new Error(
-        `File browser setup failed at ensureDirectories: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      const message = `File browser setup failed at ensureDirectories: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
     }
 
     // Check if workspace needs initialization
@@ -2344,11 +2343,10 @@ export async function exposeSandboxFileBrowser(
         FILE_SERVER_SOURCE,
       );
     } catch (err) {
-      throw new Error(
-        `File browser setup failed writing file-server script: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      const message = `File browser setup failed writing file-server script: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
     }
 
     // Kill any existing file server on port 8080
@@ -2374,11 +2372,10 @@ export async function exposeSandboxFileBrowser(
       await sandbox
         .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${FILE_SERVER_DIR}/file-server.mjs > /tmp/file-server.log 2>&1 & echo $! > /tmp/file-server.pid`;
     } catch (err) {
-      throw new Error(
-        `File browser setup failed starting file server process: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      const message = `File browser setup failed starting file server process: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
     }
 
     // Wait for server to be ready — verify the file server process owns port 8080
