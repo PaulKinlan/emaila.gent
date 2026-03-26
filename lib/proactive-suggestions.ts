@@ -52,7 +52,7 @@ Before scanning files, read your cross-session data for pattern detection:
 ### Step 3: Write your suggestions
 
 Log what you suggest to \`.agent-journal/suggestions-log.jsonl\` (append a single JSON line):
-\`{"timestamp":"...","suggestions":[{"topic":"stale-todo","item":"Description of suggestion","priority":"high"},...]}\`
+\`{"timestamp":"...","review_type":"daily","suggestions":[{"topic":"stale-todo","item":"Description of suggestion","priority":"high"},...]}\`
 
 Suggestion topics include: \`stale-todo\`, \`repeated-theme\`, \`unfulfilled-intent\`, \`stalled-project\`, \`forgotten-followup\`, \`momentum\`, \`idea-nudge\`, \`people-followup\`, \`optimization\`, \`connection\`.
 
@@ -188,25 +188,35 @@ async function seedOrUpdateTask(
   nextRunAt: string,
 ): Promise<boolean> {
   const existing = await tx`
-    SELECT id, description FROM scheduled_tasks
+    SELECT id, description, status FROM scheduled_tasks
     WHERE user_id = ${userId}
       AND agent_id = ${agentId}
       AND title = ${title}
-      AND status IN ('pending', 'running', 'completed')
+      AND status IN ('pending', 'running', 'completed', 'failed')
     LIMIT 1
   `;
 
   if (existing.length > 0) {
-    // Update the description if the prompt has changed (e.g. after a deploy)
-    if (existing[0].description !== description) {
+    const needsDescUpdate = existing[0].description !== description;
+    const needsRevive = existing[0].status === "failed";
+
+    if (needsDescUpdate || needsRevive) {
       await tx`
         UPDATE scheduled_tasks
-        SET description = ${description}, updated_at = NOW()
+        SET description = ${needsDescUpdate ? description : existing[0].description},
+            status = ${needsRevive ? "pending" : existing[0].status},
+            next_run_at = ${needsRevive ? nextRunAt : tx`next_run_at`},
+            updated_at = NOW()
         WHERE id = ${existing[0].id}
       `;
-      console.log(
-        `🔄 Updated "${title}" prompt for user ${userId}`,
-      );
+      if (needsDescUpdate) {
+        console.log(`🔄 Updated "${title}" prompt for user ${userId}`);
+      }
+      if (needsRevive) {
+        console.log(
+          `🔄 Revived failed "${title}" task for user ${userId}, next run: ${nextRunAt}`,
+        );
+      }
     }
     return false;
   }

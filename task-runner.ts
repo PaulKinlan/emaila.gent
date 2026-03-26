@@ -20,6 +20,10 @@ import {
   updateScheduledTaskStatus,
 } from "./db/schema.ts";
 import { sendEmail } from "./lib/email.ts";
+import {
+  PROACTIVE_TASK_TITLE,
+  seedProactiveSuggestionsTask,
+} from "./lib/proactive-suggestions.ts";
 import { dispatchSandboxTask } from "./lib/sandbox-orchestrator.ts";
 import { getNextRecurrence } from "./lib/scheduler.ts";
 
@@ -86,6 +90,20 @@ export async function runScheduledTasks() {
 
       const agentAddress = agent!.agent_address;
       const fromAddr = `${agent!.agent_name} <${agentAddress}>`;
+
+      // Backfill: if this is a daily review task, ensure the weekly review task
+      // also exists (for users verified before the weekly review feature was added)
+      if (task.title === PROACTIVE_TASK_TITLE) {
+        try {
+          await seedProactiveSuggestionsTask(user.id, agent!.id);
+        } catch (seedErr) {
+          console.error(
+            `⚠️ Failed to backfill weekly review for user ${user.id}: ${
+              seedErr instanceof Error ? seedErr.message : String(seedErr)
+            }`,
+          );
+        }
+      }
 
       // Check daily spend limit before execution
       const spendCheck = await checkDailySpendLimit(
