@@ -2337,8 +2337,10 @@ export async function downloadAgentVolume(
   const MAX_ARCHIVE_SIZE = 100 * 1024 * 1024; // 100MB
   const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB chunks for base64 reading
 
-  // Use interactive lock so downloads don't queue behind task dispatches
-  const { sandbox } = await withInteractiveSandboxLock(
+  // Volume download uses the main execution lock (not interactive lock) because
+  // it calls getOrCreateSandbox which can create sandboxes and update sandbox_id.
+  // Racing with dispatch could overwrite the active worker's sandbox reference.
+  const { sandbox } = await withSandboxAcquisitionLock(
     agent.id,
     async () => {
       const freshAgent = await getAgentById(agent.id) ?? agent;
