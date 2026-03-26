@@ -952,12 +952,12 @@ export async function handleSandboxCallback(
       return;
     }
     if (!agent.sandbox_id) {
-      console.error(
-        `🚫 Callback rejected: agent ${payload.agentId} has no recorded sandbox for event ${payload.event}`,
+      // Agent has no recorded sandbox — likely missed worker_started callback.
+      // Accept the callback to avoid permanently blocking a live worker, but log a warning.
+      console.warn(
+        `⚠️ Agent ${payload.agentId} has no recorded sandbox_id, accepting callback from ${payload.sandboxId} for event ${payload.event}`,
       );
-      return;
-    }
-    if (agent.sandbox_id !== payload.sandboxId) {
+    } else if (agent.sandbox_id !== payload.sandboxId) {
       console.error(
         `🚫 Callback rejected: sandbox mismatch for agent ${payload.agentId} (expected=${agent.sandbox_id}, got=${payload.sandboxId})`,
       );
