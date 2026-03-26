@@ -2115,11 +2115,20 @@ export async function exposeSandboxSsh(
   return withSandboxAcquisitionLock(agent.id, async () => {
     const client = new Client();
     const volumeSlug = await ensureAgentVolume(client, user, agent);
-    const { sandbox, isNew } = await getOrCreateSandbox(
-      user,
-      agent,
-      volumeSlug,
+
+    // Use DB advisory lock to coordinate sandbox connect/create across isolates
+    const lockResult = await withDbSandboxLock(
+      agent.id,
+      async () => {
+        return await getOrCreateSandbox(user, agent, volumeSlug);
+      },
     );
+    if (lockResult == null) {
+      throw new Error(
+        "Another isolate is currently managing this agent's sandbox, please try again",
+      );
+    }
+    const { sandbox, isNew } = lockResult;
 
     try {
       // Check if workspace needs initialization (always check, not just when isNew)
@@ -2180,7 +2189,20 @@ export async function exposeSandboxFileBrowser(
   return withSandboxAcquisitionLock(agent.id, async () => {
     const client = new Client();
     const volumeSlug = await ensureAgentVolume(client, user, agent);
-    const { sandbox } = await getOrCreateSandbox(user, agent, volumeSlug);
+
+    // Use DB advisory lock to coordinate sandbox connect/create across isolates
+    const lockResult = await withDbSandboxLock(
+      agent.id,
+      async () => {
+        return await getOrCreateSandbox(user, agent, volumeSlug);
+      },
+    );
+    if (lockResult == null) {
+      throw new Error(
+        "Another isolate is currently managing this agent's sandbox, please try again",
+      );
+    }
+    const { sandbox } = lockResult;
 
     try {
       // Ensure directories exist

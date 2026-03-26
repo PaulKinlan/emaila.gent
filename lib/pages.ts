@@ -863,7 +863,7 @@ export function dashboardContent(data: DashboardData): string {
           window.location.href = data.url;
         }
       } catch (err) {
-        const errMsg = err.message || 'Unknown error';
+        const errMsg = String((err && err.message) || 'Unknown error');
         if (tab) {
           try {
             tab.document.open();

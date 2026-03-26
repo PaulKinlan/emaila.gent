@@ -1731,7 +1731,7 @@ Rules:
           errMsg,
         );
         return jsonResponse({
-          error: "Failed to start file browser: " + errMsg,
+          error: "Failed to start file browser",
           code: "BROWSE_FAILED",
         }, 500);
       }
