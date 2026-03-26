@@ -16,6 +16,7 @@
  *   POST /admin/agent/:id/stop-executions — Stop running executions (keep sandbox)
  *   POST /admin/execution/:id/stop — Stop a single execution
  *   DELETE /admin/scheduled-tasks/:id — Admin delete any scheduled task
+ *   GET  /admin/sandboxes      — List all sandboxes (API + DB reconciliation)
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
@@ -118,7 +119,7 @@ import {
 import Anthropic from "@anthropic-ai/sdk";
 import { runScheduledTasks } from "./task-runner.ts";
 import { seedProactiveSuggestionsTask } from "./lib/proactive-suggestions.ts";
-import { monitorSandboxes } from "./sandbox-monitor.ts";
+import { listAllSandboxes, monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 const BASE_URL_ENV = Deno.env.get("BASE_URL");
@@ -1372,6 +1373,87 @@ Rules:
         `🗑️ Admin ${user.email} deleted scheduled task ${taskId}`,
       );
       return jsonResponse({ ok: true });
+    }
+
+    // ============ ADMIN: List all sandboxes (API ground truth + DB state) ============
+
+    if (url.pathname === "/admin/sandboxes" && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const liveSandboxes = await listAllSandboxes();
+      if (!liveSandboxes) {
+        return jsonResponse(
+          { error: "Failed to list sandboxes from API" },
+          502,
+        );
+      }
+
+      // Get all agents with sandbox_id from DB
+      const agentsWithSandbox = await sql`
+        SELECT a.id as agent_id, a.agent_name, a.agent_address, a.sandbox_id,
+               a.user_id, a.worker_status, a.worker_last_heartbeat_at,
+               u.email as user_email
+        FROM agents a
+        JOIN users u ON a.user_id = u.id
+        WHERE a.sandbox_id IS NOT NULL
+      `;
+
+      const dbSandboxIds = new Set(
+        agentsWithSandbox.map((a) => a.sandbox_id as string),
+      );
+      const agentBySandboxId = new Map(
+        agentsWithSandbox.map((a) => [a.sandbox_id as string, a]),
+      );
+
+      // deno-lint-ignore no-explicit-any
+      const sandboxes: any[] = [];
+      for (const [sandboxId, metadata] of liveSandboxes) {
+        const labels = metadata.labels || {};
+        const dbAgent = agentBySandboxId.get(sandboxId);
+        sandboxes.push({
+          sandboxId,
+          status: metadata.status || "unknown",
+          region: metadata.region,
+          labels,
+          agentId: dbAgent ? dbAgent.agent_id : labels["agent-id"] || null,
+          userId: dbAgent ? dbAgent.user_id : labels["user-id"] || null,
+          agentName: dbAgent ? dbAgent.agent_name : null,
+          userEmail: dbAgent ? dbAgent.user_email : null,
+          workerStatus: dbAgent ? dbAgent.worker_status : null,
+          dbTracked: !!dbAgent,
+          orphaned: !dbAgent && !!(labels["agent-id"] || labels["user-id"]),
+        });
+      }
+
+      // Also include DB-tracked sandboxes not found in the API
+      for (const agent of agentsWithSandbox) {
+        const sandboxId = agent.sandbox_id as string;
+        if (!liveSandboxes.has(sandboxId)) {
+          sandboxes.push({
+            sandboxId,
+            status: "not_in_api",
+            region: null,
+            labels: {},
+            agentId: agent.agent_id,
+            userId: agent.user_id,
+            agentName: agent.agent_name,
+            userEmail: agent.user_email,
+            workerStatus: agent.worker_status,
+            dbTracked: true,
+            orphaned: false,
+            staleReference: true,
+          });
+        }
+      }
+
+      return jsonResponse({
+        total: sandboxes.length,
+        apiSandboxes: liveSandboxes.size,
+        dbTracked: dbSandboxIds.size,
+        sandboxes,
+      });
     }
 
     // ============ ADMIN: Audit/sync all sandbox state ============
