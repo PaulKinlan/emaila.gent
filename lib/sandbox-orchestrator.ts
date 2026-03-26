@@ -2112,27 +2112,20 @@ export async function exposeSandboxSsh(
   user: UserV2,
   agent: AgentV2,
 ): Promise<SshConnectionInfo> {
-  // Narrow lock scope: only hold locks during sandbox connect/create to avoid
-  // blocking browse/SSH while a long task dispatch is in progress
+  // Narrow lock scope: only hold in-memory lock during sandbox connect/create
+  // to avoid blocking while a long task dispatch is in progress.
+  // No DB advisory lock here — SSH/browse are infrequent user-initiated ops,
+  // and getOrCreateSandbox already handles cross-isolate races safely
+  // (connects to existing sandbox first, only creates if definitively gone).
+  // Avoiding withDbSandboxLock prevents reserving an idle DB connection during
+  // the potentially slow sandbox connect/health-check, which could exhaust
+  // the pool (max 8) under concurrent requests.
   const { sandbox, isNew } = await withSandboxAcquisitionLock(
     agent.id,
     async () => {
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, agent);
-
-      // Use DB advisory lock to coordinate sandbox connect/create across isolates
-      const lockResult = await withDbSandboxLock(
-        agent.id,
-        async () => {
-          return await getOrCreateSandbox(user, agent, volumeSlug);
-        },
-      );
-      if (lockResult == null) {
-        throw new Error(
-          "Another isolate is currently managing this agent's sandbox, please try again",
-        );
-      }
-      return lockResult;
+      return await getOrCreateSandbox(user, agent, volumeSlug);
     },
   );
 
@@ -2191,27 +2184,13 @@ export async function exposeSandboxFileBrowser(
   user: UserV2,
   agent: AgentV2,
 ): Promise<{ url: string }> {
-  // Narrow lock scope: only hold locks during sandbox connect/create to avoid
-  // blocking browse/SSH while a long task dispatch is in progress
+  // Same lock strategy as SSH — see comment in exposeSandboxSsh()
   const { sandbox } = await withSandboxAcquisitionLock(
     agent.id,
     async () => {
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, agent);
-
-      // Use DB advisory lock to coordinate sandbox connect/create across isolates
-      const lockResult = await withDbSandboxLock(
-        agent.id,
-        async () => {
-          return await getOrCreateSandbox(user, agent, volumeSlug);
-        },
-      );
-      if (lockResult == null) {
-        throw new Error(
-          "Another isolate is currently managing this agent's sandbox, please try again",
-        );
-      }
-      return lockResult;
+      return await getOrCreateSandbox(user, agent, volumeSlug);
     },
   );
 
