@@ -842,6 +842,17 @@ export function dashboardContent(data: DashboardData): string {
       btn.textContent = 'Opening\u2026';
       // Open tab synchronously within click gesture to avoid popup blockers
       const tab = window.open('about:blank', '_blank');
+      // Write a loading page immediately to prevent browsers from closing
+      // empty about:blank popups and to give the user visual feedback
+      if (tab) {
+        try {
+          tab.document.open();
+          tab.document.write('<!DOCTYPE html><html><head><title>File Browser</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#1a1a1a;color:#e0e0e0}.loader{text-align:center}.spinner{width:40px;height:40px;border:4px solid #333;border-top-color:#6db3f2;border-radius:50%;animation:spin 1s linear infinite;margin:0 auto 1rem}@keyframes spin{to{transform:rotate(360deg)}}p{color:#999;font-size:0.95rem}</style></head><body><div class="loader"><div class="spinner"></div><p>Starting file browser\u2026</p></div></body></html>');
+          tab.document.close();
+        } catch (e) {
+          // Ignore — cross-origin write restrictions in some browsers
+        }
+      }
       try {
         const res = await fetch('/api/browse/' + agentId, { method: 'POST' });
         const data = await res.json();
@@ -852,8 +863,19 @@ export function dashboardContent(data: DashboardData): string {
           window.location.href = data.url;
         }
       } catch (err) {
-        if (tab) tab.close();
-        alert('Failed to open file browser: ' + (err.message || 'Unknown error'));
+        const errMsg = err.message || 'Unknown error';
+        if (tab) {
+          try {
+            tab.document.open();
+            tab.document.write('<!DOCTYPE html><html><head><title>File Browser Error</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#1a1a1a;color:#e0e0e0}.error-box{text-align:center;max-width:500px;padding:2rem}h1{color:#f87171;font-size:1.2rem;margin-bottom:1rem}p{color:#999;margin-bottom:1.5rem}.btn{display:inline-block;padding:0.5rem 1.5rem;background:#333;color:#e0e0e0;border:1px solid #555;border-radius:4px;cursor:pointer;font-size:0.9rem;text-decoration:none}.btn:hover{background:#444}</style></head><body><div class="error-box"><h1>Failed to open file browser</h1><p>' + errMsg.replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</p><a class="btn" href="javascript:window.close()">Close</a></div></body></html>');
+            tab.document.close();
+          } catch (e) {
+            tab.close();
+            alert('Failed to open file browser: ' + errMsg);
+          }
+        } else {
+          alert('Failed to open file browser: ' + errMsg);
+        }
       } finally {
         btn.textContent = 'Browse';
         btn.disabled = false;

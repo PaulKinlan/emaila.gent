@@ -2112,48 +2112,56 @@ export async function exposeSandboxSsh(
   user: UserV2,
   agent: AgentV2,
 ): Promise<SshConnectionInfo> {
-  const client = new Client();
-  const volumeSlug = await ensureAgentVolume(client, user, agent);
-  const { sandbox, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
+  return withSandboxAcquisitionLock(agent.id, async () => {
+    const client = new Client();
+    const volumeSlug = await ensureAgentVolume(client, user, agent);
+    const { sandbox, isNew } = await getOrCreateSandbox(
+      user,
+      agent,
+      volumeSlug,
+    );
 
-  try {
-    // Check if workspace needs initialization (always check, not just when isNew)
-    let needsInit = false;
     try {
-      await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
-    } catch {
-      needsInit = true;
-    }
+      // Check if workspace needs initialization (always check, not just when isNew)
+      let needsInit = false;
+      try {
+        await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+      } catch {
+        needsInit = true;
+      }
 
-    // Always ensure critical directories exist (idempotent)
-    await ensureDirectories(sandbox);
+      // Always ensure critical directories exist (idempotent)
+      await ensureDirectories(sandbox);
 
-    if (needsInit) {
-      await initializeVolume(sandbox, user, agent);
-    } else {
-      await ensureAgentLoop(sandbox, agent.id, isNew);
-    }
+      if (needsInit) {
+        await initializeVolume(sandbox, user, agent);
+      } else {
+        await ensureAgentLoop(sandbox, agent.id, isNew);
+      }
 
-    const { hostname, username } = await sandbox.exposeSsh();
-    console.log(`🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`);
-
-    return {
-      hostname,
-      username,
-      command: `ssh ${username}@${hostname}`,
-    };
-  } finally {
-    // Disconnect without killing — sandbox stays alive for SSH session
-    try {
-      await sandbox.close();
-    } catch (closeErr) {
-      console.error(
-        `⚠️ Failed to close sandbox after SSH: ${
-          closeErr instanceof Error ? closeErr.message : String(closeErr)
-        }`,
+      const { hostname, username } = await sandbox.exposeSsh();
+      console.log(
+        `🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`,
       );
+
+      return {
+        hostname,
+        username,
+        command: `ssh ${username}@${hostname}`,
+      };
+    } finally {
+      // Disconnect without killing — sandbox stays alive for SSH session
+      try {
+        await sandbox.close();
+      } catch (closeErr) {
+        console.error(
+          `⚠️ Failed to close sandbox after SSH: ${
+            closeErr instanceof Error ? closeErr.message : String(closeErr)
+          }`,
+        );
+      }
     }
-  }
+  });
 }
 
 // ============ FILE BROWSER ============
@@ -2169,112 +2177,116 @@ export async function exposeSandboxFileBrowser(
   user: UserV2,
   agent: AgentV2,
 ): Promise<{ url: string }> {
-  const client = new Client();
-  const volumeSlug = await ensureAgentVolume(client, user, agent);
-  const { sandbox } = await getOrCreateSandbox(user, agent, volumeSlug);
+  return withSandboxAcquisitionLock(agent.id, async () => {
+    const client = new Client();
+    const volumeSlug = await ensureAgentVolume(client, user, agent);
+    const { sandbox } = await getOrCreateSandbox(user, agent, volumeSlug);
 
-  try {
-    // Ensure directories exist
-    await ensureDirectories(sandbox);
-
-    // Check if workspace needs initialization
-    let needsInit = false;
     try {
-      await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
-    } catch {
-      needsInit = true;
-    }
+      // Ensure directories exist
+      await ensureDirectories(sandbox);
 
-    if (needsInit) {
-      await initializeVolume(sandbox, user, agent);
-    }
+      // Check if workspace needs initialization
+      let needsInit = false;
+      try {
+        await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+      } catch {
+        needsInit = true;
+      }
 
-    // Write the file server script
-    await sandbox.sh`mkdir -p /opt/file-server`;
-    await sandbox.fs.writeTextFile(
-      "/opt/file-server/file-server.mjs",
-      FILE_SERVER_SOURCE,
-    );
+      if (needsInit) {
+        await initializeVolume(sandbox, user, agent);
+      }
 
-    // Kill any existing file server on port 8080
-    try {
+      // Write the file server script
+      await sandbox.sh`mkdir -p /opt/file-server`;
+      await sandbox.fs.writeTextFile(
+        "/opt/file-server/file-server.mjs",
+        FILE_SERVER_SOURCE,
+      );
+
+      // Kill any existing file server on port 8080
+      try {
+        await sandbox
+          .sh`if [ -f /tmp/file-server.pid ]; then kill $(cat /tmp/file-server.pid) 2>/dev/null; fi; pkill -f 'file-server.mjs' 2>/dev/null || true; rm -f /tmp/file-server.pid`;
+        // Brief pause to let port release
+        await sandbox.sh`sleep 1`;
+      } catch {
+        // Ignore — no existing server
+      }
+
+      // Generate auth token (32 random bytes, hex-encoded)
+      const tokenBytes = new Uint8Array(32);
+      crypto.getRandomValues(tokenBytes);
+      const token = Array.from(tokenBytes)
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      const tokenTtlSeconds = "3600"; // 1 hour
+
+      // Start file server in the background, recording its PID
       await sandbox
-        .sh`if [ -f /tmp/file-server.pid ]; then kill $(cat /tmp/file-server.pid) 2>/dev/null; fi; pkill -f 'file-server.mjs' 2>/dev/null || true; rm -f /tmp/file-server.pid`;
-      // Brief pause to let port release
-      await sandbox.sh`sleep 1`;
-    } catch {
-      // Ignore — no existing server
-    }
+        .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node /opt/file-server/file-server.mjs > /tmp/file-server.log 2>&1 & echo $! > /tmp/file-server.pid`;
 
-    // Generate auth token (32 random bytes, hex-encoded)
-    const tokenBytes = new Uint8Array(32);
-    crypto.getRandomValues(tokenBytes);
-    const token = Array.from(tokenBytes)
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    const tokenTtlSeconds = "3600"; // 1 hour
-
-    // Start file server in the background, recording its PID
-    await sandbox
-      .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node /opt/file-server/file-server.mjs > /tmp/file-server.log 2>&1 & echo $! > /tmp/file-server.pid`;
-
-    // Wait for server to be ready — verify the file server process owns port 8080
-    let ready = false;
-    for (let i = 0; i < 10; i++) {
-      try {
-        // Check the file server process is still alive
-        await sandbox.sh`kill -0 $(cat /tmp/file-server.pid) 2>/dev/null`;
-        // Check it responds with a valid HTTP status
-        const result = await sandbox
-          .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/`;
-        const statusCode = (result?.stdout ?? "").trim();
-        if (
-          statusCode === "200" || statusCode === "302" ||
-          statusCode === "401"
-        ) {
-          ready = true;
-          break;
+      // Wait for server to be ready — verify the file server process owns port 8080
+      let ready = false;
+      for (let i = 0; i < 10; i++) {
+        try {
+          // Check the file server process is still alive
+          await sandbox.sh`kill -0 $(cat /tmp/file-server.pid) 2>/dev/null`;
+          // Check it responds with a valid HTTP status
+          const statusCode = (
+            await sandbox
+              .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/`
+              .text()
+          ).trim();
+          if (
+            statusCode === "200" || statusCode === "302" ||
+            statusCode === "401"
+          ) {
+            ready = true;
+            break;
+          }
+          await sandbox.sh`sleep 0.5`;
+        } catch {
+          await sandbox.sh`sleep 0.5`;
         }
-        await sandbox.sh`sleep 0.5`;
-      } catch {
-        await sandbox.sh`sleep 0.5`;
       }
-    }
 
-    if (!ready) {
-      // Try to get the log output for debugging
-      let logOutput = "";
+      if (!ready) {
+        // Try to get the log output for debugging
+        let logOutput = "";
+        try {
+          logOutput = await sandbox.fs.readTextFile("/tmp/file-server.log");
+        } catch {
+          // ignore
+        }
+        throw new Error(
+          `File server failed to start${
+            logOutput ? ": " + logOutput.slice(0, 500) : ""
+          }`,
+        );
+      }
+
+      // Expose HTTP
+      const httpUrl = await sandbox.exposeHttp({ port: 8080 });
+      console.log(
+        `📁 File browser exposed for agent ${agent.id} (${agent.agent_name}): ${httpUrl}`,
+      );
+
+      return { url: `${httpUrl}?token=${token}` };
+    } finally {
+      // Disconnect without killing — sandbox stays alive for file browsing
       try {
-        logOutput = await sandbox.fs.readTextFile("/tmp/file-server.log");
-      } catch {
-        // ignore
+        await sandbox.close();
+      } catch (closeErr) {
+        console.error(
+          `⚠️ Failed to close sandbox after file browser: ${
+            closeErr instanceof Error ? closeErr.message : String(closeErr)
+          }`,
+        );
       }
-      throw new Error(
-        `File server failed to start${
-          logOutput ? ": " + logOutput.slice(0, 500) : ""
-        }`,
-      );
     }
-
-    // Expose HTTP
-    const httpUrl = await sandbox.exposeHttp({ port: 8080 });
-    console.log(
-      `📁 File browser exposed for agent ${agent.id} (${agent.agent_name}): ${httpUrl}`,
-    );
-
-    return { url: `${httpUrl}?token=${token}` };
-  } finally {
-    // Disconnect without killing — sandbox stays alive for file browsing
-    try {
-      await sandbox.close();
-    } catch (closeErr) {
-      console.error(
-        `⚠️ Failed to close sandbox after file browser: ${
-          closeErr instanceof Error ? closeErr.message : String(closeErr)
-        }`,
-      );
-    }
-  }
+  });
 }
 
 // ============ VOLUME DOWNLOAD ============
