@@ -157,6 +157,7 @@ emaila.gent/
     pages.ts                   — HTML page templates (home, login, dashboard, admin, execution detail)
     sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, worker dispatch, SSH, live log streaming
     sandbox-agent-loop.ts      — Source code for agent-loop.mjs + queue-worker.mjs (run in sandbox)
+    sandbox-file-server.ts     — Source code for file-server.mjs (file browser, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
 ```
@@ -656,6 +657,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
+- `POST /api/browse/:agentId` — Expose file browser for an agent's sandbox
 - `GET /voice` — Voice task interface (browser Speech API)
 - `POST /api/voice/task` — Submit voice task (conversational intake + dispatch)
 

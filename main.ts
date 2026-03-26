@@ -26,6 +26,9 @@
  *   POST   /api/execution/:id/retry — Retry a failed/timed-out execution
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
+ *   POST /api/ssh/:agentId    — Expose SSH for agent sandbox
+ *   POST /api/browse/:agentId — Expose file browser for agent sandbox
+ *   POST /api/download/:agentId — Download agent volume as tar.gz
  *   GET  /voice               — Voice task interface
  *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
  *   GET  /audio/:file          — Static audio assets (beep.wav, boop.wav)
@@ -93,6 +96,7 @@ import {
 import {
   dispatchSandboxTask,
   downloadAgentVolume,
+  exposeSandboxFileBrowser,
   exposeSandboxSsh,
   forceStopWorker,
   isExecutionRunning,
@@ -1698,6 +1702,37 @@ Rules:
         return jsonResponse({
           error: "Failed to expose SSH",
           code: "SSH_EXPOSE_FAILED",
+        }, 500);
+      }
+    }
+
+    // ============ FILE BROWSER API ============
+
+    const browsePathMatch = url.pathname.match(/^\/api\/browse\/(\d+)$/);
+    if (browsePathMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const agentId = parseInt(browsePathMatch[1], 10);
+
+      const agent = await getAgentById(agentId);
+      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+      if (agent.user_id !== user.id) {
+        return jsonResponse({ error: "Forbidden" }, 403);
+      }
+
+      try {
+        const result = await exposeSandboxFileBrowser(user, agent);
+        return jsonResponse(result);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(
+          `❌ File browser expose error for agent ${agentId}:`,
+          errMsg,
+        );
+        return jsonResponse({
+          error: "Failed to start file browser",
+          code: "BROWSE_FAILED",
         }, 500);
       }
     }
