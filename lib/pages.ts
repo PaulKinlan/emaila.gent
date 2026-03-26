@@ -1178,17 +1178,37 @@ export function adminDashboardContent(data: AdminDashboardData): string {
               status.textContent = data.total + ' sandbox(es): ' + data.apiSandboxes + ' from API, ' + data.dbTracked + ' DB-tracked';
               tbody.innerHTML = '';
               for (const sbx of data.sandboxes) {
-                const issues = [];
-                if (sbx.orphaned) issues.push('<span style="color:var(--red)">orphaned</span>');
-                if (sbx.staleReference) issues.push('<span style="color:var(--yellow)">stale ref</span>');
                 const row = document.createElement('tr');
-                row.innerHTML = '<td style="font-family:monospace;font-size:0.85em">' + (sbx.sandboxId || '').substring(0, 16) + '...</td>'
-                  + '<td>' + (sbx.status || '-') + '</td>'
-                  + '<td>' + (sbx.agentName || sbx.agentId || '-') + '</td>'
-                  + '<td>' + (sbx.userEmail || sbx.userId || '-') + '</td>'
-                  + '<td>' + (sbx.workerStatus || '-') + '</td>'
-                  + '<td>' + (sbx.dbTracked ? 'Yes' : 'No') + '</td>'
-                  + '<td>' + (issues.length > 0 ? issues.join(', ') : '-') + '</td>';
+                const cells = [
+                  { text: (sbx.sandboxId || '').substring(0, 16) + '...', style: 'font-family:monospace;font-size:0.85em' },
+                  { text: sbx.status || '-' },
+                  { text: sbx.agentName || sbx.agentId || '-' },
+                  { text: sbx.userEmail || sbx.userId || '-' },
+                  { text: sbx.workerStatus || '-' },
+                  { text: sbx.dbTracked ? 'Yes' : 'No' },
+                ];
+                for (const cell of cells) {
+                  const td = document.createElement('td');
+                  td.textContent = String(cell.text);
+                  if (cell.style) td.setAttribute('style', cell.style);
+                  row.appendChild(td);
+                }
+                const issuesTd = document.createElement('td');
+                const issueLabels = [];
+                if (sbx.orphaned) issueLabels.push('orphaned');
+                if (sbx.staleReference) issueLabels.push('stale ref');
+                if (issueLabels.length > 0) {
+                  issueLabels.forEach(function(label, i) {
+                    if (i > 0) issuesTd.appendChild(document.createTextNode(', '));
+                    const span = document.createElement('span');
+                    span.textContent = label;
+                    span.style.color = label === 'orphaned' ? 'var(--red)' : 'var(--yellow)';
+                    issuesTd.appendChild(span);
+                  });
+                } else {
+                  issuesTd.textContent = '-';
+                }
+                row.appendChild(issuesTd);
                 tbody.appendChild(row);
               }
               resultDiv.style.display = 'block';

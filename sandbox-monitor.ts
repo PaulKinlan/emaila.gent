@@ -159,7 +159,6 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
       // Only kill running orphans — stopped ones will be cleaned up by the API eventually
       if (metadata.status !== "running") continue;
 
-      orphanCount++;
       console.log(
         `🧹 Orphaned sandbox ${sandboxId} (labels: agent-id=${
           labels["agent-id"] || "?"
@@ -169,6 +168,7 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
         const sandbox = await Sandbox.connect({ id: sandboxId });
         try {
           await sandbox.kill();
+          orphanCount++;
         } finally {
           try {
             await sandbox.close();
