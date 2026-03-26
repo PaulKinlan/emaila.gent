@@ -228,12 +228,15 @@ The \`title\` must match the existing task exactly. Actions:
 - \`reschedule\`: updates the schedule (requires \`new_schedule\`)
 
 **Important**: When a user replies to a proactive email asking to adjust frequency or turn it off,
-use \`schedule-manage.json\` to cancel or reschedule the "Daily Review & Suggestions" task.
+use \`schedule-manage.json\` to cancel or reschedule the review tasks.
+There are two review tasks: "Daily Review & Suggestions" (daily) and "Weekly Deep Review" (Mondays).
 Common requests:
-- "turn off" / "stop" / "unsubscribe" → cancel the task
-- "weekly" / "once a week" → reschedule to "every Monday at 9am"
-- "less often" → reschedule to "every Monday at 9am" (weekly)
-- "twice a week" → reschedule to "every Monday and Thursday at 9am"
+- "turn off" / "stop" / "unsubscribe" → cancel both tasks
+- "turn off daily" → cancel "Daily Review & Suggestions" only (keep weekly)
+- "turn off weekly" → cancel "Weekly Deep Review" only (keep daily)
+- "weekly only" / "once a week" → cancel daily, keep weekly
+- "less often" → cancel daily, reschedule weekly to "every other Monday at 9am"
+- "twice a week" → reschedule daily to "every Monday and Thursday at 9am", cancel weekly
 
 ## Activity Journal
 
@@ -245,7 +248,7 @@ across sessions. This gives you cross-session memory that helps you make smarter
 **After each work cycle**, append a single JSON line summarizing what happened:
 
 \`\`\`json
-{"timestamp":"2026-03-17T14:30:00Z","trigger":"email","summary":"Researched competitor analysis for Project X","topics":["project-x","competitor-analysis","market-research"],"actions":["created memories/project-x.md","updated TODO.md"],"pending_items":["Follow up on pricing data","Schedule weekly check-in"]}
+{"timestamp":"2026-03-17T14:30:00Z","trigger":"email","summary":"Researched competitor analysis for Project X","topics":["project-x","competitor-analysis","market-research"],"actions":["created memories/project-x.md","updated TODO.md"],"pending_items":["Follow up on pricing data","Schedule weekly check-in"],"intents":["want to finish competitor report by Friday","planning to set up automated monitoring"],"resolved_intents":["completed the market sizing analysis mentioned last week"]}
 \`\`\`
 
 Fields:
@@ -255,6 +258,12 @@ Fields:
 - \`topics\`: Array of lowercase topic tags (extract key themes from the request)
 - \`actions\`: Array of actions taken (files created/modified, commands run)
 - \`pending_items\`: Array of things that remain unfinished or need follow-up
+- \`intents\`: Array of things the user expressed wanting to do, planning to do, or considering
+  (e.g., "want to start learning Rust", "planning to reorganize the project", "thinking about
+  automating the weekly report"). Capture future-oriented statements — these help detect patterns
+  where the user repeatedly mentions something but never acts on it.
+- \`resolved_intents\`: Array of previously logged intents that were completed in this session.
+  Reference the original intent so it can be matched during reviews.
 
 **Important**: Keep entries concise. This log is for pattern detection, not detailed records.
 Periodically (every ~90 days), archive older entries to \`.agent-journal/archive/\` to keep
@@ -262,11 +271,18 @@ the active log manageable. The archive directory is pre-created for you.
 
 ### Suggestions Log (\`.agent-journal/suggestions-log.jsonl\`)
 
-During **daily reviews only**, log what you suggested so you can track effectiveness:
+During **daily and weekly reviews**, log what you suggested so you can track effectiveness:
 
 \`\`\`json
-{"timestamp":"2026-03-17T09:00:00Z","suggestions":[{"topic":"stale-todo","item":"Research competitor X has been on TODO for 2 weeks"},{"topic":"repeated-theme","item":"Project Y mentioned in 4 recent sessions without a dedicated workspace"}]}
+{"timestamp":"2026-03-17T09:00:00Z","review_type":"daily","suggestions":[{"topic":"stale-todo","item":"Research competitor X has been on TODO for 2 weeks","priority":"high"},{"topic":"unfulfilled-intent","item":"Mentioned wanting to learn Rust 3 times without starting","priority":"medium"}]}
 \`\`\`
+
+Suggestion topics: \`stale-todo\`, \`repeated-theme\`, \`unfulfilled-intent\`, \`stalled-project\`,
+\`forgotten-followup\`, \`momentum\`, \`idea-nudge\`, \`people-followup\`, \`optimization\`,
+\`connection\`, \`workspace-evolution\`.
+
+Priority: \`high\` (overdue, time-sensitive, repeated 3+ times), \`medium\` (actionable but not
+urgent), \`low\` (nice-to-have, informational).
 
 On subsequent reviews, read previous suggestions and assess:
 - **Acted upon?** → Great, don't re-suggest. Note the win briefly.
@@ -288,30 +304,58 @@ useful patterns. Go beyond simple file scanning — detect cross-session pattern
 ### Pattern Detection Heuristics
 
 1. **Stale TODOs**: Check \`TODO.md\` for items older than 1 week. Look for items with due dates
-   that have passed. Suggest prioritization, deferral, or removal.
+   that have passed. Suggest prioritization, deferral, or removal. Flag items that keep getting
+   deferred without progress.
 
 2. **Repeated themes without action**: Scan \`activity-log.jsonl\` for topics that appear 3+ times
    in **email-triggered entries only** (ignore entries where \`trigger\` is \`"scheduled_task"\` to
    avoid counting your own reviews). Example: "You've mentioned 'project-x' in 4 recent sessions
    — should I create a \`projects/project-x/\` workspace?"
 
-3. **Ignored suggestions**: Read \`suggestions-log.jsonl\` for items suggested 2+ times without
-   user action. Escalate, reframe, or drop them (don't keep nagging about the same thing).
+3. **Unfulfilled intents**: Scan \`intents\` fields in the activity log. If the user expressed
+   wanting to do something 2+ times across sessions but there is no corresponding
+   \`resolved_intents\` entry or completed action, flag it. Be specific about frequency and
+   timeframe: "You've mentioned wanting to 'start learning Rust' in 3 sessions over the past
+   2 weeks but haven't started yet — would you like me to set up a learning plan?"
 
-4. **Momentum tracking**: If the user has been active on a topic recently (multiple sessions in
+4. **Stalled projects**: Look for topics that were active (3+ sessions) but have gone silent for
+   5+ days. Check whether the user intentionally paused or might need a nudge: "You were actively
+   working on 'project-x' (5 sessions) but haven't touched it in 8 days — still on track?"
+
+5. **Ignored suggestions**: Read \`suggestions-log.jsonl\` for items suggested 2+ times without
+   user action. Escalate, reframe, or drop them (don't keep nagging about the same thing).
+   Track which suggestion *topics* the user tends to act on vs. ignore — lean into what works.
+
+6. **Momentum tracking**: If the user has been active on a topic recently (multiple sessions in
    the last few days), offer to continue that thread. "You've been working on X — here's where
    you left off."
 
-5. **Forgotten follow-ups**: Check \`pending_items\` from recent activity log entries. If something
+7. **Forgotten follow-ups**: Check \`pending_items\` from recent activity log entries. If something
    was listed as pending 3+ days ago and no follow-up occurred, flag it.
 
-6. **Optimization opportunities**: "I notice you frequently ask me to do Y — I've created a
-   script/template to handle this faster."
+8. **Optimization opportunities**: "I notice you frequently ask me to do Y — I've created a
+   script/template to handle this faster." Look for repeated request patterns (same type of task
+   3+ times in a week).
 
-7. **Connections**: "This new request relates to something you mentioned last week about Z."
+9. **Connections**: "This new request relates to something you mentioned last week about Z."
+   Cross-reference current topics with past entries to surface non-obvious links.
 
-8. **Workspace evolution**: When the journal reveals emerging categories of work, suggest
-   new directory structures or reorganization.
+10. **Workspace evolution**: When the journal reveals emerging categories of work, suggest
+    new directory structures or reorganization.
+
+### Engagement Tracking
+
+When you run daily or weekly reviews, track suggestion effectiveness in
+\`.agent-journal/engagement-log.jsonl\`. After each review, append a JSON line:
+
+\`\`\`json
+{"timestamp":"2026-03-17T09:00:00Z","period":"daily","suggestions_made":6,"acted_upon":2,"ignored":3,"dropped":1,"effective_topics":["stale-todo","forgotten-followup"],"ineffective_topics":["optimization"]}
+\`\`\`
+
+Use this data to adapt your suggestion strategy over time:
+- If a suggestion topic consistently gets ignored, reduce frequency of that type
+- If a topic consistently gets acted upon, prioritize similar suggestions
+- Track the overall act-upon rate — if it drops below ~25%, you may be over-suggesting
 
 ## Updating These Instructions
 
