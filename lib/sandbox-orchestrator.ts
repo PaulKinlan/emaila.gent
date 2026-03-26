@@ -186,6 +186,32 @@ function withSandboxAcquisitionLock<T>(
 }
 
 /**
+ * Separate in-memory lock for interactive sandbox access (SSH, file browser).
+ * This is independent from sandboxAcquisitionLocks so that browse/SSH don't
+ * queue behind long-running task dispatches (which hold the main lock for
+ * the full init path). Interactive access only needs to serialize against
+ * other interactive access for the same agent.
+ */
+const interactiveSandboxLocks = new Map<number, Promise<unknown>>();
+
+function withInteractiveSandboxLock<T>(
+  agentId: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = interactiveSandboxLocks.get(agentId) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => fn());
+  interactiveSandboxLocks.set(agentId, next);
+  next.finally(() => {
+    if (interactiveSandboxLocks.get(agentId) === next) {
+      interactiveSandboxLocks.delete(agentId);
+    }
+  }).catch(() => {});
+  return next;
+}
+
+/**
  * DB-backed advisory lock — coordinates across Deno Deploy isolates.
  * Uses pg_try_advisory_lock (session-level, non-blocking) on a reserved
  * connection to prevent two isolates from racing on sandbox connect/create
@@ -2112,9 +2138,19 @@ export async function exposeSandboxSsh(
   user: UserV2,
   agent: AgentV2,
 ): Promise<SshConnectionInfo> {
-  const client = new Client();
-  const volumeSlug = await ensureAgentVolume(client, user, agent);
-  const { sandbox, isNew } = await getOrCreateSandbox(user, agent, volumeSlug);
+  // Use separate interactive lock so SSH/browse don't queue behind long-running
+  // task dispatches (which hold the main sandboxAcquisitionLock for the full
+  // init path). No DB advisory lock — SSH/browse are infrequent user-initiated
+  // ops, and getOrCreateSandbox handles cross-isolate races safely (connects
+  // to existing sandbox first, only creates if definitively gone).
+  const { sandbox, isNew } = await withInteractiveSandboxLock(
+    agent.id,
+    async () => {
+      const client = new Client();
+      const volumeSlug = await ensureAgentVolume(client, user, agent);
+      return await getOrCreateSandbox(user, agent, volumeSlug);
+    },
+  );
 
   try {
     // Check if workspace needs initialization (always check, not just when isNew)
@@ -2135,7 +2171,9 @@ export async function exposeSandboxSsh(
     }
 
     const { hostname, username } = await sandbox.exposeSsh();
-    console.log(`🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`);
+    console.log(
+      `🔑 SSH exposed for agent ${agent.id} (${agent.agent_name})`,
+    );
 
     return {
       hostname,
@@ -2169,9 +2207,15 @@ export async function exposeSandboxFileBrowser(
   user: UserV2,
   agent: AgentV2,
 ): Promise<{ url: string }> {
-  const client = new Client();
-  const volumeSlug = await ensureAgentVolume(client, user, agent);
-  const { sandbox } = await getOrCreateSandbox(user, agent, volumeSlug);
+  // Same interactive lock strategy as SSH — see comment in exposeSandboxSsh()
+  const { sandbox } = await withInteractiveSandboxLock(
+    agent.id,
+    async () => {
+      const client = new Client();
+      const volumeSlug = await ensureAgentVolume(client, user, agent);
+      return await getOrCreateSandbox(user, agent, volumeSlug);
+    },
+  );
 
   try {
     // Ensure directories exist
@@ -2225,9 +2269,11 @@ export async function exposeSandboxFileBrowser(
         // Check the file server process is still alive
         await sandbox.sh`kill -0 $(cat /tmp/file-server.pid) 2>/dev/null`;
         // Check it responds with a valid HTTP status
-        const result = await sandbox
-          .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/`;
-        const statusCode = (result?.stdout ?? "").trim();
+        const statusCode = (
+          await sandbox
+            .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/`
+            .text()
+        ).trim();
         if (
           statusCode === "200" || statusCode === "302" ||
           statusCode === "401"
@@ -2291,7 +2337,9 @@ export async function downloadAgentVolume(
   const MAX_ARCHIVE_SIZE = 100 * 1024 * 1024; // 100MB
   const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB chunks for base64 reading
 
-  // Acquire sandbox under per-agent lock (same pattern as executeSandboxTask)
+  // Volume download uses the main execution lock (not interactive lock) because
+  // it calls getOrCreateSandbox which can create sandboxes and update sandbox_id.
+  // Racing with dispatch could overwrite the active worker's sandbox reference.
   const { sandbox } = await withSandboxAcquisitionLock(
     agent.id,
     async () => {
