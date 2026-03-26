@@ -3,12 +3,12 @@
  *
  * Registered as a Deno.cron job in main.ts.
  * Runs every 5 minutes and:
- * 1. Queries the database for agents with recorded sandbox IDs
- * 2. Connects to each sandbox, runs a health check, cleans up stale references
- * 3. Times out stuck sandbox executions (>30 min)
+ * 1. Uses Client.sandboxes.list() to get ground-truth sandbox state from the API
+ * 2. Reconciles DB state against actual sandbox state (cleans stale refs, kills orphans)
+ * 3. Times out stuck sandbox executions (>45 min)
  */
 
-import { Sandbox } from "jsr:@deno/sandbox";
+import { Client, Sandbox } from "jsr:@deno/sandbox";
 import sql from "./db/client.ts";
 import {
   cleanupStaleEmailData,
@@ -21,47 +21,61 @@ import { sendEmail } from "./lib/email.ts";
 
 const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
 const DEFAULT_AGENT_EMAIL = `agent@${INBOUND_DOMAIN}`;
-import {
-  isSandboxDefinitelyGone,
-  recoverProcessingQueueFiles,
-} from "./lib/sandbox-orchestrator.ts";
+import { recoverProcessingQueueFiles } from "./lib/sandbox-orchestrator.ts";
 
-/** Run a health check command with a timeout, cleaning up the timer properly. */
-async function healthCheckWithTimeout(
-  sandbox: Sandbox,
-  timeoutMs = 10_000,
-): Promise<string> {
-  let timer: ReturnType<typeof setTimeout>;
-  const timeoutPromise = new Promise<string>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error("health check timed out")),
-      timeoutMs,
-    );
-  });
-  try {
-    return await Promise.race([
-      sandbox.sh`echo "health-ok"`.text(),
-      timeoutPromise,
-    ]);
-  } finally {
-    clearTimeout(timer!);
-  }
-}
+/** Minimum age (ms) before we clean up a sandbox reference — avoids races with just-created sandboxes. */
+const RECENTLY_CREATED_THRESHOLD_MS = 30_000;
 
 export interface MonitorResult {
   totalChecked: number;
   healthy: number;
   staleCleaned: number;
+  orphansCleaned: number;
   staleWorkers: number;
   timedOutExecutions: number;
+}
+
+/**
+ * List all sandboxes from the Deno Sandbox API.
+ * Returns a map of sandbox ID → metadata for fast lookup.
+ * Returns null if the API call fails (caller should fall back to legacy behavior).
+ */
+// deno-lint-ignore no-explicit-any
+export async function listAllSandboxes(): Promise<Map<string, any> | null> {
+  try {
+    const client = new Client();
+    const sandboxes = await client.sandboxes.list();
+    // deno-lint-ignore no-explicit-any
+    const map = new Map<string, any>();
+    if (Array.isArray(sandboxes)) {
+      // deno-lint-ignore no-explicit-any
+      for (const sbx of sandboxes as any[]) {
+        if (sbx.id) {
+          map.set(sbx.id, sbx);
+        }
+      }
+    }
+    return map;
+  } catch (err) {
+    console.error(
+      `⚠️ Failed to list sandboxes from API: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return null;
+  }
 }
 
 export async function monitorSandboxes(): Promise<MonitorResult> {
   console.log(`🔍 Sandbox monitor started at ${new Date().toISOString()}`);
 
-  // 1. Get all agents that have a sandbox_id recorded in the database
+  // 1. Get ground truth from the Deno Sandbox API
+  const liveSandboxes = await listAllSandboxes();
+
+  // 2. Get all agents that have a sandbox_id recorded in the database
   const agentsWithSandbox = await sql`
     SELECT a.id as agent_id, a.agent_name, a.agent_address, a.sandbox_id, a.user_id,
+           a.worker_started_at,
            u.email as user_email
     FROM agents a
     JOIN users u ON a.user_id = u.id
@@ -69,60 +83,152 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
   `;
 
   console.log(
-    `🔍 Found ${agentsWithSandbox.length} agent(s) with recorded sandbox IDs`,
+    `🔍 Found ${agentsWithSandbox.length} agent(s) with recorded sandbox IDs` +
+      (liveSandboxes
+        ? `, ${liveSandboxes.size} sandbox(es) from API`
+        : " (API list unavailable, using fallback)"),
   );
 
   let staleCount = 0;
   let healthyCount = 0;
+  let orphanCount = 0;
 
-  // 2. Health-check each sandbox, clean up stale references
-  for (const agent of agentsWithSandbox) {
-    const sandboxId = agent.sandbox_id as string;
-    const agentId = agent.agent_id as number;
-    const agentName = agent.agent_name as string;
+  // Track which sandbox IDs are accounted for (matched to a DB agent)
+  const accountedSandboxIds = new Set<string>();
 
-    let sandbox: Sandbox | undefined;
-    try {
-      sandbox = await Sandbox.connect({ id: sandboxId });
-      const result = await healthCheckWithTimeout(sandbox);
-      if (result.trim() === "health-ok") {
-        healthyCount++;
-        console.log(`✅ Sandbox ${sandboxId} (agent: ${agentName}) is healthy`);
-      } else {
-        console.warn(
-          `⚠️ Sandbox ${sandboxId} (agent: ${agentName}) responded unexpectedly: ${result.trim()}`,
-        );
-      }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (!sandbox && isSandboxDefinitelyGone(errMsg)) {
-        // Sandbox is definitively gone — clean up the stale reference
+  if (liveSandboxes) {
+    // ── Bulk reconciliation path (preferred) ──
+    // Compare DB state against API ground truth without individual connects.
+    for (const agent of agentsWithSandbox) {
+      const sandboxId = agent.sandbox_id as string;
+      const agentId = agent.agent_id as number;
+      const agentName = agent.agent_name as string;
+
+      accountedSandboxIds.add(sandboxId);
+      const metadata = liveSandboxes.get(sandboxId);
+
+      if (!metadata) {
+        // Sandbox not in API at all — check if it was just created (eventual consistency)
+        const workerStartedAt = agent.worker_started_at
+          ? Date.parse(agent.worker_started_at as string)
+          : 0;
+        if (
+          workerStartedAt &&
+          Date.now() - workerStartedAt < RECENTLY_CREATED_THRESHOLD_MS
+        ) {
+          console.log(
+            `⏳ Sandbox ${sandboxId} (agent: ${agentName}) not in API list but recently started, skipping cleanup`,
+          );
+          continue;
+        }
+
         staleCount++;
         console.log(
-          `🧹 Clearing stale sandbox reference ${sandboxId} for agent ${agentId} (${agentName}): ${errMsg}`,
+          `🧹 Sandbox ${sandboxId} (agent: ${agentName}) not found in API — clearing stale reference`,
         );
         await updateAgentSandboxId(agentId, null);
-      } else if (!sandbox) {
-        // Connect failed but could be transient — leave reference intact
-        console.warn(
-          `⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connect failed (transient?): ${errMsg}`,
+        await clearAgentWorkerState(agentId);
+      } else if (
+        metadata.status === "stopped" || metadata.status === "terminated"
+      ) {
+        staleCount++;
+        console.log(
+          `🧹 Sandbox ${sandboxId} (agent: ${agentName}) is ${metadata.status} — clearing stale reference`,
         );
+        await updateAgentSandboxId(agentId, null);
+        await clearAgentWorkerState(agentId);
       } else {
-        // Connected but health check failed — leave reference, may be busy
-        console.warn(
-          `⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connected but failed health check: ${errMsg}`,
+        // Sandbox is running in the API
+        healthyCount++;
+        console.log(
+          `✅ Sandbox ${sandboxId} (agent: ${agentName}) is ${
+            metadata.status || "running"
+          }`,
         );
       }
-    } finally {
-      if (sandbox) {
+    }
+
+    // ── Orphan detection: sandboxes in the API that no agent in DB references ──
+    for (const [sandboxId, metadata] of liveSandboxes) {
+      if (accountedSandboxIds.has(sandboxId)) continue;
+
+      // Only clean up sandboxes that have our labels (belong to this app)
+      const labels = metadata.labels || {};
+      if (!labels["agent-id"] && !labels["user-id"]) continue;
+
+      // Only kill running orphans — stopped ones will be cleaned up by the API eventually
+      if (metadata.status !== "running") continue;
+
+      console.log(
+        `🧹 Orphaned sandbox ${sandboxId} (labels: agent-id=${
+          labels["agent-id"] || "?"
+        }, user-id=${labels["user-id"] || "?"}) — killing`,
+      );
+      try {
+        const sandbox = await Sandbox.connect({ id: sandboxId });
         try {
-          await sandbox.close();
-        } catch (closeErr) {
-          console.error(
-            `⚠️ Failed to close sandbox ${sandboxId} (agent: ${agentName}) in monitor: ${
-              closeErr instanceof Error ? closeErr.message : String(closeErr)
-            }`,
+          await sandbox.kill();
+          orphanCount++;
+        } finally {
+          try {
+            await sandbox.close();
+          } catch { /* ignore close errors after kill */ }
+        }
+      } catch (killErr) {
+        console.error(
+          `⚠️ Failed to kill orphaned sandbox ${sandboxId}: ${
+            killErr instanceof Error ? killErr.message : String(killErr)
+          }`,
+        );
+      }
+    }
+
+    if (orphanCount > 0) {
+      console.log(`🧹 Cleaned ${orphanCount} orphaned sandbox(es)`);
+    }
+  } else {
+    // ── Fallback: API list unavailable, use legacy per-sandbox connect ──
+    // This is the same approach as before, kept as a safety net.
+    for (const agent of agentsWithSandbox) {
+      const sandboxId = agent.sandbox_id as string;
+      const agentId = agent.agent_id as number;
+      const agentName = agent.agent_name as string;
+
+      let sandbox: Sandbox | undefined;
+      try {
+        sandbox = await Sandbox.connect({ id: sandboxId });
+        healthyCount++;
+        console.log(
+          `✅ Sandbox ${sandboxId} (agent: ${agentName}) is reachable (fallback)`,
+        );
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const errLower = errMsg.toLowerCase();
+        const isGone = ["not found", "terminated", "does not exist", "404"]
+          .some((p) => errLower.includes(p));
+        if (isGone) {
+          staleCount++;
+          console.log(
+            `🧹 Clearing stale sandbox reference ${sandboxId} for agent ${agentId} (${agentName}): ${errMsg}`,
           );
+          await updateAgentSandboxId(agentId, null);
+          await clearAgentWorkerState(agentId);
+        } else {
+          console.warn(
+            `⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connect failed (transient?): ${errMsg}`,
+          );
+        }
+      } finally {
+        if (sandbox) {
+          try {
+            await sandbox.close();
+          } catch (closeErr) {
+            console.error(
+              `⚠️ Failed to close sandbox ${sandboxId} (agent: ${agentName}) in monitor: ${
+                closeErr instanceof Error ? closeErr.message : String(closeErr)
+              }`,
+            );
+          }
         }
       }
     }
@@ -315,13 +421,14 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
 
   console.log(
     `🔍 Sandbox monitor complete: ${healthyCount} healthy, ${staleCount} stale cleaned, ` +
-      `${timedOutExecutions.length} stuck executions resolved`,
+      `${orphanCount} orphans killed, ${timedOutExecutions.length} stuck executions resolved`,
   );
 
   return {
     totalChecked: agentsWithSandbox.length,
     healthy: healthyCount,
     staleCleaned: staleCount,
+    orphansCleaned: orphanCount,
     staleWorkers: staleWorkerCount,
     timedOutExecutions: timedOutExecutions.length,
   };

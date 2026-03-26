@@ -1133,7 +1133,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
             const data = await res.json();
             if (data.ok) {
               result.style.color = 'var(--green)';
-              result.textContent = 'Done — ' + data.totalChecked + ' checked, ' + data.healthy + ' healthy, ' + data.staleCleaned + ' stale cleaned, ' + data.staleWorkers + ' stale workers, ' + data.timedOutExecutions + ' timed out.';
+              result.textContent = 'Done — ' + data.totalChecked + ' checked, ' + data.healthy + ' healthy, ' + data.staleCleaned + ' stale cleaned, ' + (data.orphansCleaned || 0) + ' orphans killed, ' + data.staleWorkers + ' stale workers, ' + data.timedOutExecutions + ' timed out.';
             } else {
               result.style.color = 'var(--red)';
               result.textContent = 'Unexpected response.';
@@ -1144,6 +1144,81 @@ export function adminDashboardContent(data: AdminDashboardData): string {
           }
           btn.disabled = false;
           btn.textContent = 'Sync Sandbox State';
+        });
+      </script>
+    </div>
+    <div class="card">
+      <div class="card-header"><h2>Live Sandboxes</h2></div>
+      <div style="padding: 0 1.5rem 1.5rem;">
+        <p class="text-muted text-sm" style="margin-bottom: 12px;">Query the Deno Sandbox API for all running sandboxes, reconciled with DB state. Shows orphaned sandboxes and stale DB references.</p>
+        <button id="list-sandboxes-btn" style="padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em;">List Sandboxes</button>
+        <span id="list-sandboxes-status" style="margin-left: 12px; font-size: 0.9em;"></span>
+        <div id="list-sandboxes-result" style="margin-top: 12px; display: none;">
+          <div style="overflow-x: auto;"><table id="sandboxes-table"><thead><tr><th>Sandbox ID</th><th>Status</th><th>Agent</th><th>User</th><th>Worker</th><th>DB Tracked</th><th>Issues</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
+      <script>
+        document.getElementById('list-sandboxes-btn').addEventListener('click', async function() {
+          const btn = this;
+          const status = document.getElementById('list-sandboxes-status');
+          const resultDiv = document.getElementById('list-sandboxes-result');
+          const tbody = document.querySelector('#sandboxes-table tbody');
+          btn.disabled = true;
+          btn.textContent = 'Loading...';
+          status.textContent = '';
+          try {
+            const res = await fetch('/admin/sandboxes');
+            const data = await res.json();
+            if (data.error) {
+              status.style.color = 'var(--red)';
+              status.textContent = data.error;
+              resultDiv.style.display = 'none';
+            } else {
+              status.style.color = 'var(--green)';
+              status.textContent = data.total + ' sandbox(es): ' + data.apiSandboxes + ' from API, ' + data.dbTracked + ' DB-tracked';
+              tbody.innerHTML = '';
+              for (const sbx of data.sandboxes) {
+                const row = document.createElement('tr');
+                const cells = [
+                  { text: (sbx.sandboxId || '').substring(0, 16) + '...', style: 'font-family:monospace;font-size:0.85em' },
+                  { text: sbx.status || '-' },
+                  { text: sbx.agentName || sbx.agentId || '-' },
+                  { text: sbx.userEmail || sbx.userId || '-' },
+                  { text: sbx.workerStatus || '-' },
+                  { text: sbx.dbTracked ? 'Yes' : 'No' },
+                ];
+                for (const cell of cells) {
+                  const td = document.createElement('td');
+                  td.textContent = String(cell.text);
+                  if (cell.style) td.setAttribute('style', cell.style);
+                  row.appendChild(td);
+                }
+                const issuesTd = document.createElement('td');
+                const issueLabels = [];
+                if (sbx.orphaned) issueLabels.push('orphaned');
+                if (sbx.staleReference) issueLabels.push('stale ref');
+                if (issueLabels.length > 0) {
+                  issueLabels.forEach(function(label, i) {
+                    if (i > 0) issuesTd.appendChild(document.createTextNode(', '));
+                    const span = document.createElement('span');
+                    span.textContent = label;
+                    span.style.color = label === 'orphaned' ? 'var(--red)' : 'var(--yellow)';
+                    issuesTd.appendChild(span);
+                  });
+                } else {
+                  issuesTd.textContent = '-';
+                }
+                row.appendChild(issuesTd);
+                tbody.appendChild(row);
+              }
+              resultDiv.style.display = 'block';
+            }
+          } catch (err) {
+            status.style.color = 'var(--red)';
+            status.textContent = 'Error: ' + err.message;
+          }
+          btn.disabled = false;
+          btn.textContent = 'List Sandboxes';
         });
       </script>
     </div>

@@ -352,6 +352,47 @@ async function ensureAgentVolume(
   return volumeSlug;
 }
 
+// ============ SANDBOX DISCOVERY VIA API ============
+
+/**
+ * Check if a running sandbox already exists for this agent via the Deno Sandbox API.
+ * This is a source-of-truth check that catches cases where the DB state is stale
+ * (e.g., sandbox_id was cleared but the sandbox is still running).
+ * Returns the sandbox ID if found, null otherwise.
+ */
+export async function findRunningSandboxForAgent(
+  client: Client,
+  agentId: number,
+): Promise<string | null> {
+  try {
+    // SandboxesListOptions only supports { labels }, not status filtering.
+    // Filter for running sandboxes client-side.
+    const sandboxes = await client.sandboxes.list({
+      labels: { "agent-id": String(agentId) },
+    });
+    if (Array.isArray(sandboxes)) {
+      // deno-lint-ignore no-explicit-any
+      const running = sandboxes.find((s: any) =>
+        s.status === "running" && s.id
+      );
+      if (running) {
+        console.log(
+          `🔍 Found existing running sandbox ${running.id} for agent ${agentId} via API list`,
+        );
+        return running.id;
+      }
+    }
+  } catch (err) {
+    // API list is best-effort — if it fails, fall through to create
+    console.warn(
+      `⚠️ Could not list sandboxes for agent ${agentId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+  return null;
+}
+
 // ============ SANDBOX LIFECYCLE ============
 
 async function healthCheckSandbox(sandbox: Sandbox): Promise<boolean> {
@@ -380,6 +421,7 @@ function computeSandboxLifetime(_effectiveTimeoutMs: number): string {
 }
 
 async function getOrCreateSandbox(
+  client: Client,
   user: UserV2,
   agent: AgentV2,
   volumeSlug: string,
@@ -431,6 +473,31 @@ async function getOrCreateSandbox(
         `⚠️ Could not reconnect to sandbox ${agent.sandbox_id} (agent ${agent.id}): ${errMsg}`,
       );
       await updateAgentSandboxId(agent.id, null);
+    }
+  }
+
+  // Strategy 1.5: Check if a running sandbox exists via API (source of truth)
+  // This catches cases where DB state is stale but the sandbox is still running.
+  const existingId = await findRunningSandboxForAgent(client, agent.id);
+  if (existingId) {
+    try {
+      const sandbox = await Sandbox.connect({ id: existingId });
+      console.log(
+        `♻️ Reconnected to sandbox ${existingId} found via API list for agent ${agent.id}`,
+      );
+      await updateAgentSandboxId(agent.id, existingId);
+      try {
+        await sandbox.extendTimeout(sandboxLifetime);
+      } catch {
+        console.log(`⏱️ Could not extend sandbox timeout`);
+      }
+      return { sandbox, isNew: false };
+    } catch (err) {
+      console.warn(
+        `⚠️ Found sandbox ${existingId} via API but connect failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
     }
   }
 
@@ -628,6 +695,7 @@ export async function executeSandboxTask(
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
       const { sandbox: sb, isNew } = await getOrCreateSandbox(
+        client,
         user,
         freshAgent,
         volumeSlug,
@@ -1277,6 +1345,7 @@ function buildQueueItem(
 }
 
 async function connectOrCreateWorkerSandbox(
+  client: Client,
   user: UserV2,
   agent: AgentV2,
   volumeSlug: string,
@@ -1322,6 +1391,26 @@ async function connectOrCreateWorkerSandbox(
       // Transient failure — don't create a competing sandbox with the same volume
       throw new Error(
         `Cannot connect to sandbox ${agent.sandbox_id} after 3 retries (transient): ${lastError}`,
+      );
+    }
+  }
+
+  // Pre-creation check: see if a running sandbox already exists via API
+  // This prevents creating duplicates when DB state is stale.
+  const existingId = await findRunningSandboxForAgent(client, agent.id);
+  if (existingId) {
+    try {
+      const sandbox = await Sandbox.connect({ id: existingId });
+      console.log(
+        `♻️ Reconnected to sandbox ${existingId} found via API list for agent ${agent.id}`,
+      );
+      await updateAgentSandboxId(agent.id, existingId);
+      return { sandbox, reused: true };
+    } catch (err) {
+      console.warn(
+        `⚠️ Found sandbox ${existingId} via API but connect failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
       );
     }
   }
@@ -1859,7 +1948,12 @@ async function _dispatchSandboxTaskInner(
         }
 
         const { sandbox: workerSandbox, reused } =
-          await connectOrCreateWorkerSandbox(user, lockedAgent, volumeSlug);
+          await connectOrCreateWorkerSandbox(
+            client,
+            user,
+            lockedAgent,
+            volumeSlug,
+          );
 
         // If we couldn't kill the stale worker earlier (temp connect failed), try
         // on the sandbox we just connected to. This prevents two workers running.
@@ -2148,7 +2242,7 @@ export async function exposeSandboxSsh(
     async () => {
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, agent);
-      return await getOrCreateSandbox(user, agent, volumeSlug);
+      return await getOrCreateSandbox(client, user, agent, volumeSlug);
     },
   );
 
@@ -2213,7 +2307,7 @@ export async function exposeSandboxFileBrowser(
     async () => {
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, agent);
-      return await getOrCreateSandbox(user, agent, volumeSlug);
+      return await getOrCreateSandbox(client, user, agent, volumeSlug);
     },
   );
 
@@ -2346,7 +2440,7 @@ export async function downloadAgentVolume(
       const freshAgent = await getAgentById(agent.id) ?? agent;
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
-      return getOrCreateSandbox(user, freshAgent, volumeSlug);
+      return getOrCreateSandbox(client, user, freshAgent, volumeSlug);
     },
   );
 
