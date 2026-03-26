@@ -113,12 +113,14 @@ function checkAuth(req) {
 // ============ IDLE TIMEOUT ============
 
 let lastRequestTime = Date.now();
+let activeRequests = 0;
 
 function resetIdleTimer() {
   lastRequestTime = Date.now();
 }
 
 setInterval(() => {
+  if (activeRequests > 0) return; // don't exit while serving requests
   if (Date.now() - lastRequestTime > IDLE_TIMEOUT_MS) {
     console.log("[file-server] Idle timeout reached, shutting down");
     process.exit(0);
@@ -144,6 +146,11 @@ function formatSize(bytes) {
 
 function formatDate(mtime) {
   return new Date(mtime).toISOString().replace("T", " ").slice(0, 19);
+}
+
+function encodePathSegments(p) {
+  if (p === "/") return "/";
+  return "/" + p.split("/").filter(Boolean).map(s => encodeURIComponent(s)).join("/");
 }
 
 function isTextFile(filename) {
@@ -253,12 +260,6 @@ function buildBreadcrumbs(relativePath) {
 
 async function handleDirectory(reqPath, fullPath) {
   const entries = await fs.readdir(fullPath, { withFileTypes: true });
-
-  // Encode path segments for use in href attributes
-  function encodePathSegments(p) {
-    if (p === "/") return "/";
-    return "/" + p.split("/").filter(Boolean).map(s => encodeURIComponent(s)).join("/");
-  }
   const encodedReqPath = encodePathSegments(reqPath);
 
   const items = [];
@@ -317,6 +318,8 @@ async function handleFile(reqPath, fullPath, mode) {
   const stat = await fs.stat(fullPath);
   const filename = path.basename(fullPath);
   const parentDir = path.dirname(reqPath) || "/";
+  const encodedPath = encodePathSegments(reqPath);
+  const encodedParent = encodePathSegments(parentDir);
 
   if (mode === "raw") {
     return { raw: true, fullPath, mime: mimeType(filename), size: stat.size };
@@ -328,13 +331,13 @@ async function handleFile(reqPath, fullPath, mode) {
     const content = await fs.readFile(fullPath, "utf-8");
     const body = \`<h1>Editing: \${escapeHtml(filename)}</h1>
 <div class="actions">
-  <a href="\${reqPath}" class="btn btn-secondary">Cancel</a>
+  <a href="\${encodedPath}" class="btn btn-secondary">Cancel</a>
 </div>
 <form method="POST" action="/_save?path=\${encodeURIComponent(reqPath)}">
   <textarea name="content" rows="30">\${escapeHtml(content)}</textarea>
   <div class="actions">
     <button type="submit" class="btn">Save</button>
-    <a href="\${reqPath}" class="btn btn-secondary">Cancel</a>
+    <a href="\${encodedPath}" class="btn btn-secondary">Cancel</a>
   </div>
 </form>\`;
     return { html: pageLayout("Edit " + filename, buildBreadcrumbs(reqPath), body) };
@@ -348,13 +351,13 @@ async function handleFile(reqPath, fullPath, mode) {
     ).join("\\n");
 
     const editBtn = stat.size <= MAX_EDIT_SIZE
-      ? \`<a href="\${reqPath}?mode=edit" class="btn">Edit</a>\`
+      ? \`<a href="\${encodedPath}?mode=edit" class="btn">Edit</a>\`
       : "";
 
     const body = \`<h1>\${escapeHtml(filename)}</h1>
 <div class="actions">
-  <a href="\${parentDir}" class="btn btn-secondary">Back</a>
-  <a href="\${reqPath}?mode=raw" class="btn btn-secondary">Raw</a>
+  <a href="\${encodedParent}" class="btn btn-secondary">Back</a>
+  <a href="\${encodedPath}?mode=raw" class="btn btn-secondary">Raw</a>
   \${editBtn}
 </div>
 <pre>\${numbered}</pre>\`;
@@ -364,8 +367,8 @@ async function handleFile(reqPath, fullPath, mode) {
   // Binary or large file — offer download
   const body = \`<h1>\${escapeHtml(filename)}</h1>
 <div class="actions">
-  <a href="\${parentDir}" class="btn btn-secondary">Back</a>
-  <a href="\${reqPath}?mode=raw" class="btn">Download (\${formatSize(stat.size)})</a>
+  <a href="\${encodedParent}" class="btn btn-secondary">Back</a>
+  <a href="\${encodedPath}?mode=raw" class="btn">Download (\${formatSize(stat.size)})</a>
 </div>
 <p style="color:var(--muted);margin-top:1rem;">Binary or large file — download to view.</p>\`;
   return { html: pageLayout(filename, buildBreadcrumbs(reqPath), body) };
@@ -422,16 +425,19 @@ async function handleSave(reqPath, body) {
     await fs.writeFile(resolved, body, "utf-8");
     const filename = path.basename(reqPath);
     const parentDir = path.dirname(reqPath) || "/";
+    const encodedPath = encodePathSegments(reqPath);
+    const encodedParent = encodePathSegments(parentDir);
     const successBody = \`<h1>Saved: \${escapeHtml(filename)}</h1>
 <div class="status status-success">File saved successfully.</div>
 <div class="actions">
-  <a href="\${reqPath}" class="btn">View File</a>
-  <a href="\${parentDir}" class="btn btn-secondary">Back to Directory</a>
+  <a href="\${encodedPath}" class="btn">View File</a>
+  <a href="\${encodedParent}" class="btn btn-secondary">Back to Directory</a>
 </div>\`;
     return { status: 200, html: pageLayout("Saved " + filename, buildBreadcrumbs(reqPath), successBody) };
   } catch (err) {
+    const encodedPath = encodePathSegments(reqPath);
     const errBody = \`<div class="status status-error">Failed to save: \${escapeHtml(String(err.message || err))}</div>
-<div class="actions"><a href="\${reqPath}?mode=edit" class="btn btn-secondary">Try Again</a></div>\`;
+<div class="actions"><a href="\${encodedPath}?mode=edit" class="btn btn-secondary">Try Again</a></div>\`;
     return { status: 500, html: pageLayout("Error", buildBreadcrumbs(reqPath), errBody) };
   }
 }
@@ -440,6 +446,8 @@ async function handleSave(reqPath, body) {
 
 const server = http.createServer(async (req, res) => {
   resetIdleTimer();
+  activeRequests++;
+  res.on("close", () => { activeRequests--; resetIdleTimer(); });
 
   try {
     const url = new URL(req.url, "http://localhost");
