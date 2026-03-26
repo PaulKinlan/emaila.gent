@@ -339,18 +339,21 @@ export async function findRunningSandboxForAgent(
   agentId: number,
 ): Promise<string | null> {
   try {
+    // SandboxesListOptions only supports { labels }, not status filtering.
+    // Filter for running sandboxes client-side.
     const sandboxes = await client.sandboxes.list({
       labels: { "agent-id": String(agentId) },
-      status: "running",
     });
-    if (Array.isArray(sandboxes) && sandboxes.length > 0) {
+    if (Array.isArray(sandboxes)) {
       // deno-lint-ignore no-explicit-any
-      const first = sandboxes[0] as any;
-      if (first.id) {
+      const running = sandboxes.find((s: any) =>
+        s.status === "running" && s.id
+      );
+      if (running) {
         console.log(
-          `🔍 Found existing running sandbox ${first.id} for agent ${agentId} via API list`,
+          `🔍 Found existing running sandbox ${running.id} for agent ${agentId} via API list`,
         );
-        return first.id;
+        return running.id;
       }
     }
   } catch (err) {
