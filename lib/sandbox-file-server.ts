@@ -254,6 +254,13 @@ function buildBreadcrumbs(relativePath) {
 async function handleDirectory(reqPath, fullPath) {
   const entries = await fs.readdir(fullPath, { withFileTypes: true });
 
+  // Encode path segments for use in href attributes
+  function encodePathSegments(p) {
+    if (p === "/") return "/";
+    return "/" + p.split("/").filter(Boolean).map(s => encodeURIComponent(s)).join("/");
+  }
+  const encodedReqPath = encodePathSegments(reqPath);
+
   const items = [];
   for (const entry of entries) {
     const entryRelative = path.join(reqPath, entry.name);
@@ -265,7 +272,7 @@ async function handleDirectory(reqPath, fullPath) {
         isDir: entry.isDirectory(),
         size: stat.size,
         mtime: stat.mtime,
-        link: (reqPath === "/" ? "/" : reqPath + "/") + encodeURIComponent(entry.name),
+        link: (encodedReqPath === "/" ? "/" : encodedReqPath + "/") + encodeURIComponent(entry.name),
       });
     } catch {
       // Skip entries we can't stat
@@ -282,7 +289,8 @@ async function handleDirectory(reqPath, fullPath) {
   // Parent directory link
   if (reqPath !== "/") {
     const parent = path.dirname(reqPath) || "/";
-    tableRows += \`<tr><td><span class="icon">\\u{1F519}</span><a href="\${parent}">..</a></td><td class="size"></td><td class="date"></td></tr>\`;
+    const encodedParent = encodePathSegments(parent);
+    tableRows += \`<tr><td><span class="icon">\\u{1F519}</span><a href="\${encodedParent}">..</a></td><td class="size"></td><td class="date"></td></tr>\`;
   }
 
   for (const item of items) {
@@ -388,6 +396,11 @@ async function handleSave(reqPath, body) {
       const realParent = await fs.realpath(parentResolved);
       if (realParent !== HOME && !realParent.startsWith(HOME_PREFIX)) {
         return { status: 403, html: "Forbidden" };
+      }
+      // Also check if the real parent is a blocked path
+      const realParentRelative = realParent.slice(HOME.length);
+      if (isBlocked(realParentRelative)) {
+        return { status: 404, html: "Not found" };
       }
     } catch {
       return { status: 404, html: "Not found" };
