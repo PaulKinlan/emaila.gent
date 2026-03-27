@@ -2856,7 +2856,7 @@ export function snapshotManagementContent(
     : snapshots
       .map(
         (s) =>
-          `<tr>
+          `<tr data-snapshot-id="${s.id}">
         <td><strong>${escapeHtml(s.name)}</strong>${defaultBadge(s)}</td>
         <td class="mono text-sm">${escapeHtml(s.snapshot_slug)}</td>
         <td>${statusBadge(s)}</td>
@@ -2986,7 +2986,7 @@ export function snapshotManagementContent(
       if (nameCell) {
         nameCell.style.cursor = 'pointer';
         nameCell.addEventListener('click', function() {
-          var snapshotId = row.querySelector('.snapshot-action-btn')?.dataset.id;
+          var snapshotId = row.dataset.snapshotId;
           if (!snapshotId) return;
           var detailRow = document.querySelector('.snapshot-details-row[data-snapshot-id="' + snapshotId + '"]');
           if (detailRow) {

@@ -1734,7 +1734,7 @@ Rules:
         snapshotManagementPage({
           currentUser: user,
           snapshots,
-          installScriptTemplate: installScriptTemplate ||
+          installScriptTemplate: installScriptTemplate ??
             "#!/bin/bash\nset -euo pipefail\n\n# Install packages and tools here\n# This script runs inside the staging sandbox\n\napt-get update\napt-get install -y \\\n  build-essential \\\n  curl \\\n  git\n",
         }),
       );

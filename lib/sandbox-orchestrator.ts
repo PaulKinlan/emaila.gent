@@ -3827,44 +3827,62 @@ export async function createStagingSnapshot(opts: {
   });
   console.log(`📸 Created staging volume: ${volume.slug}`);
 
-  // Boot sandbox with volume as root filesystem (writable)
-  const sandbox = await Sandbox.create({
-    region: VOLUME_REGION,
-    timeout: "60m",
-    root: volume.id,
-  });
-  console.log(`📸 Created staging sandbox: ${sandbox.id}`);
-
-  // Record in DB
-  const snapshot = await createSnapshotRecord({
-    snapshotSlug,
-    name: opts.name,
-    description: opts.description,
-    installScript: opts.installScript,
-    createdByEmail: opts.adminEmail,
-    stagingVolumeSlug: volumeSlug,
-    stagingSandboxId: sandbox.id,
-  });
-
-  // Expose SSH
-  const { hostname, username } = await sandbox.exposeSsh();
-  console.log(`📸 SSH exposed for staging snapshot ${snapshot.id}`);
-
-  // Disconnect (sandbox stays alive)
+  // Boot sandbox — wrap in try/catch to clean up on failure
+  let sandbox: Sandbox | null = null;
   try {
-    await sandbox.close();
-  } catch {
-    // Ignore close errors
-  }
+    sandbox = await Sandbox.create({
+      region: VOLUME_REGION,
+      timeout: "60m",
+      root: volume.id,
+    });
+    console.log(`📸 Created staging sandbox: ${sandbox.id}`);
 
-  return {
-    snapshot,
-    sshInfo: {
-      hostname,
-      username,
-      command: `ssh ${username}@${hostname}`,
-    },
-  };
+    // Record in DB
+    const snapshot = await createSnapshotRecord({
+      snapshotSlug,
+      name: opts.name,
+      description: opts.description,
+      installScript: opts.installScript,
+      createdByEmail: opts.adminEmail,
+      stagingVolumeSlug: volumeSlug,
+      stagingSandboxId: sandbox.id,
+    });
+
+    // Expose SSH
+    const { hostname, username } = await sandbox.exposeSsh();
+    console.log(`📸 SSH exposed for staging snapshot ${snapshot.id}`);
+
+    // Disconnect (sandbox stays alive)
+    try {
+      await sandbox.close();
+    } catch {
+      // Ignore close errors
+    }
+
+    return {
+      snapshot,
+      sshInfo: {
+        hostname,
+        username,
+        command: `ssh ${username}@${hostname}`,
+      },
+    };
+  } catch (err) {
+    // Best-effort cleanup on failure to avoid leaking staging resources
+    if (sandbox) {
+      try {
+        await sandbox.close({ kill: true });
+      } catch {
+        // Ignore kill errors
+      }
+    }
+    try {
+      await client.volumes.delete(volume.slug);
+    } catch {
+      // Ignore volume delete errors
+    }
+    throw err;
+  }
 }
 
 /**
@@ -3896,11 +3914,17 @@ export async function runSnapshotInstallScript(
     const scriptPath = "/tmp/snapshot-install.sh";
     await sandbox.fs.writeTextFile(scriptPath, snapshot.install_script);
     await sandbox.sh`chmod +x ${scriptPath}`;
-    const output = await sandbox.sh`bash ${scriptPath} 2>&1 || true`.text();
+    const outputWithCode = await sandbox
+      .sh`bash ${scriptPath} 2>&1; printf '\nEXIT_CODE:%d\n' $?`.text();
+    // Extract exit code from the marker line and strip it from the output
+    const exitCodeMatch = outputWithCode.match(/^EXIT_CODE:(\d+)\s*$/m);
+    const exitCode = exitCodeMatch ? Number(exitCodeMatch[1]) : 1;
+    const output = outputWithCode.replace(/^EXIT_CODE:\d+\s*$/m, "")
+      .trimEnd();
     console.log(
-      `📸 Install script completed for snapshot ${snapshotId}`,
+      `📸 Install script completed for snapshot ${snapshotId} (exit: ${exitCode})`,
     );
-    return { output, exitCode: 0 };
+    return { output, exitCode };
   } finally {
     try {
       await sandbox.close();
@@ -4064,8 +4088,11 @@ export async function deleteSnapshotFull(
     }
   }
 
-  // Kill staging sandbox if still around
-  if (snapshot.staging_sandbox_id && snapshot.status === "creating") {
+  // Kill staging sandbox if still around (both creating and failed states)
+  if (
+    snapshot.staging_sandbox_id &&
+    (snapshot.status === "creating" || snapshot.status === "failed")
+  ) {
     try {
       const sandbox = await Sandbox.connect({
         id: snapshot.staging_sandbox_id,
@@ -4076,8 +4103,11 @@ export async function deleteSnapshotFull(
     }
   }
 
-  // Clean up staging volume if still around
-  if (snapshot.staging_volume_slug && snapshot.status === "creating") {
+  // Clean up staging volume if still around (both creating and failed states)
+  if (
+    snapshot.staging_volume_slug &&
+    (snapshot.status === "creating" || snapshot.status === "failed")
+  ) {
     try {
       await client.volumes.delete(snapshot.staging_volume_slug);
     } catch {

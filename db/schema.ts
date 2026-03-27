@@ -1959,8 +1959,20 @@ export async function getDefaultSnapshotSlug(): Promise<string | null> {
 
 export async function setSnapshotDefault(id: number): Promise<void> {
   await sql.begin(async (tx) => {
+    // Verify snapshot exists and is ready before changing defaults
+    const rows = await tx`
+      SELECT id FROM sandbox_snapshots
+      WHERE id = ${id} AND status = 'ready'
+      LIMIT 1
+    `;
+    if (rows.length === 0) {
+      throw new Error(
+        "Cannot set default snapshot: snapshot not found or not ready",
+      );
+    }
+
     await tx`UPDATE sandbox_snapshots SET is_default = FALSE WHERE is_default = TRUE`;
-    await tx`UPDATE sandbox_snapshots SET is_default = TRUE WHERE id = ${id} AND status = 'ready'`;
+    await tx`UPDATE sandbox_snapshots SET is_default = TRUE WHERE id = ${id}`;
   });
 }
 
