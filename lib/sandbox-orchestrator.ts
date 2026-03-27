@@ -129,7 +129,7 @@ async function shouldKillSandbox(
       return false;
     }
   } catch (err) {
-    // If DB check fails, err on the side of NOT killing (sandbox has a 30m lifetime anyway)
+    // If DB check fails, err on the side of NOT killing (sandbox has a 10m lifetime anyway)
     console.error(
       `⚠️ DB check for active executions failed for agent ${agentId}, execution ${executionId}; not killing sandbox: ${
         err instanceof Error ? err.message : String(err)
@@ -569,13 +569,15 @@ async function healthCheckSandbox(sandbox: Sandbox): Promise<boolean> {
 
 /**
  * Compute sandbox timeout string from execution timeout.
- * The Deno Sandbox API enforces a maximum of 30 minutes for stop_at_ms,
- * so we cap the timeout at 30m. The worker's heartbeat callback extends
- * the sandbox timeout periodically to keep it alive for longer executions.
- * Returns a duration string (e.g. "30m") for the Sandbox.create({ timeout }) option.
+ * We use a short initial timeout (10m) to avoid paying for idle sandboxes.
+ * The worker's heartbeat callback extends the sandbox timeout periodically
+ * to keep it alive during active executions. When a new task is dispatched,
+ * the fast path also extends the timeout, so sandboxes stay warm as long
+ * as they're being used.
+ * Returns a duration string (e.g. "10m") for the Sandbox.create({ timeout }) option.
  */
 function computeSandboxLifetime(_effectiveTimeoutMs: number): string {
-  return "30m";
+  return "10m";
 }
 
 async function getOrCreateSandbox(
@@ -1890,8 +1892,10 @@ async function connectOrCreateWorkerSandbox(
 }
 
 /**
- * Extend a sandbox's timeout to 30 minutes from now.
- * Used by the callback handler to keep sandboxes alive during long executions.
+ * Extend a sandbox's timeout to 10 minutes from now.
+ * Used by the callback handler to keep sandboxes alive during active executions.
+ * The timeout is kept short to avoid paying for idle sandboxes; it gets
+ * re-extended on each heartbeat and each new task dispatch.
  * Best-effort: failures are logged but do not propagate.
  */
 export async function extendSandboxTimeoutById(
@@ -1900,7 +1904,7 @@ export async function extendSandboxTimeoutById(
   let sandbox: Sandbox | null = null;
   try {
     sandbox = await Sandbox.connect({ id: sandboxId });
-    await sandbox.extendTimeout("30m");
+    await sandbox.extendTimeout("10m");
   } catch (err) {
     console.error(
       `⏱️ Could not extend sandbox ${sandboxId} timeout: ${
@@ -2381,7 +2385,7 @@ async function _dispatchSandboxTaskInner(
 
         // Extend sandbox timeout on each new task dispatch to keep it alive
         try {
-          await sandbox.extendTimeout("30m");
+          await sandbox.extendTimeout("10m");
         } catch (extErr) {
           sandboxDiag("warn", "fast-path-extend", {
             agentId: agent.id,
@@ -2458,7 +2462,7 @@ async function _dispatchSandboxTaskInner(
                 sandbox = await Sandbox.connect({ id: runningSandboxId });
                 sandboxWasReused = true;
                 try {
-                  await sandbox.extendTimeout("30m");
+                  await sandbox.extendTimeout("10m");
                 } catch { /* best-effort */ }
                 const queueItem = buildQueueItem(
                   executionId,

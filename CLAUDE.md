@@ -249,8 +249,9 @@ Communication between Deno Deploy and the sandbox is via files:
 ### 6. Sandbox Warm-Keep Strategy & Dispatch Design
 
 Sandboxes are **not killed** after execution — they are disconnected but kept
-alive with a dynamic lifetime (execution timeout + 15 min buffer, minimum 60
-min). Subsequent requests reconnect to the existing sandbox via
+alive with a short timeout (10 min) that gets extended on each worker heartbeat
+and new task dispatch, so sandboxes stay warm only while actively being used.
+Subsequent requests reconnect to the existing sandbox via
 `Sandbox.connect({ id })`, reducing boot latency. The sandbox monitor cleans up
 stale references.
 
@@ -775,7 +776,7 @@ missing — org-level queries may fail.
 
 - Agent volumes are named based on the agent (user + agent address)
 - Volume region: `ord`
-- Sandbox lifetime: dynamic (execution timeout + 15 min buffer, minimum 60 min)
+- Sandbox lifetime: 10 min initial, extended on each heartbeat and task dispatch
 - Agent execution timeout: default 20 min (configurable per-user, 60s–1800s)
 - Agent max turns: default 100 (configurable per-user, 5–500)
 - Agent model: `claude-sonnet-4-6`
