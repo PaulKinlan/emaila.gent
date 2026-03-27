@@ -69,17 +69,15 @@ export function isSandboxDefinitelyGone(errMsg: string): boolean {
  * sandbox currently holds the volume mount. The stale sandbox_id should be
  * cleared and the actual running sandbox discovered via the list API.
  */
-const LOCKED_BY_ANOTHER_PATTERNS = [
-  "423",
-  "locked",
-  "resource_locked",
-  "handshake_error",
-  "sandbox_websocket_handshake",
+const LOCKED_BY_ANOTHER_PATTERNS: RegExp[] = [
+  /\b423\b/,
+  /resource_locked/i,
+  /handshake_error/i,
+  /sandbox_websocket_handshake/i,
 ];
 
 export function isSandboxLockedByAnother(errMsg: string): boolean {
-  const lower = errMsg.toLowerCase();
-  return LOCKED_BY_ANOTHER_PATTERNS.some((p) => lower.includes(p));
+  return LOCKED_BY_ANOTHER_PATTERNS.some((pattern) => pattern.test(errMsg));
 }
 
 // ============ RUNNING SANDBOX REGISTRY ============
@@ -1409,12 +1407,13 @@ async function connectOrCreateWorkerSandbox(
       await updateAgentSandboxId(agent.id, null);
     } else if (isSandboxLockedByAnother(lastError)) {
       // Volume is locked by a different sandbox (423/500 handshake errors).
-      // Clear the stale sandbox_id and fall through to findRunningSandboxForAgent()
-      // which will discover the actual running sandbox via the list API.
+      // Only clear the stale sandbox_id — do NOT clear worker state, because the
+      // worker may still be running in the real sandbox. Clearing worker_status
+      // would cause hasFreshWorkerLease() to return false, triggering a duplicate
+      // worker spawn after we reconnect via the list API.
       console.log(
         `🔌 Sandbox ${agent.sandbox_id} appears locked by another sandbox (${lastError}), checking API for actual running sandbox`,
       );
-      await clearAgentWorkerState(agent.id);
       await updateAgentSandboxId(agent.id, null);
     } else {
       // Transient failure — don't create a competing sandbox with the same volume
@@ -1731,6 +1730,7 @@ async function _crossIsolateEnqueue(
   const CROSS_ISOLATE_RETRIES = 5;
   const CROSS_ISOLATE_BACKOFF_MS = 2000;
   let lastErr = "";
+  const listClient = new Client(); // Reuse across retries for list API lookups
 
   for (let attempt = 0; attempt < CROSS_ISOLATE_RETRIES; attempt++) {
     const freshAgent = (await getAgentById(agent.id)) ?? agent;
@@ -1770,9 +1770,8 @@ async function _crossIsolateEnqueue(
         // If the DB's sandbox_id is stale (locked/handshake error), try the
         // list API to find the actual running sandbox.
         if (isSandboxLockedByAnother(lastErr)) {
-          const lockClient = new Client();
           const realId = await findRunningSandboxForAgent(
-            lockClient,
+            listClient,
             agent.id,
           );
           if (realId && realId !== freshAgent.sandbox_id) {
@@ -1836,7 +1835,6 @@ async function _crossIsolateEnqueue(
           attempt + 1
         }/${CROSS_ISOLATE_RETRIES}: sandbox_id not in DB, checking API list`,
       );
-      const listClient = new Client();
       const runningSandboxId = await findRunningSandboxForAgent(
         listClient,
         agent.id,
