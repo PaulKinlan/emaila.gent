@@ -1030,9 +1030,6 @@ export function adminDashboardContent(data: AdminDashboardData): string {
   const userRows = allUsers.map((u) => {
     const status = u.status as string;
     const admin = u.is_admin === true;
-    const volume = u.volume_slug
-      ? `<span class="badge badge-success">Active</span>`
-      : `<span class="badge badge-pending">None</span>`;
     const statusBadgeHtml = status === "verified"
       ? `<span class="badge badge-success">verified</span>`
       : `<span class="badge badge-pending">pending</span>`;
@@ -1050,7 +1047,6 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     }</a></span></td>
       <td>${escapeHtml((u.name as string) || "—")}</td>
       <td>${statusBadgeHtml}${adminBadge}</td>
-      <td>${volume}</td>
       <td class="text-muted text-sm" title="${escapeHtml(createdAt)}">${
       timeAgo(createdAt)
     }</td>
@@ -1224,7 +1220,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     </div>
     <div class="card"><div class="card-header"><h2>Cost Per User</h2></div>${costPerUserHtml}</div>
     <div class="card"><div class="card-header"><h2>All Users</h2></div>
-      <div style="overflow-x: auto;"><table><thead><tr><th>Email</th><th>Name</th><th>Status</th><th>Volume</th><th>Joined</th></tr></thead><tbody>${userRows}</tbody></table></div>
+      <div style="overflow-x: auto;"><table><thead><tr><th>Email</th><th>Name</th><th>Status</th><th>Joined</th></tr></thead><tbody>${userRows}</tbody></table></div>
     </div>
     <div class="card"><div class="card-header"><h2>Recent Executions (all users)</h2></div>${executionsHtml}</div>
   `;

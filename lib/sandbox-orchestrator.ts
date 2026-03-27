@@ -481,7 +481,8 @@ async function getOrCreateSandbox(
             }`,
           );
         }
-        await updateAgentSandboxId(agent.id, null);
+        // sandbox_id is NOT cleared — it will be overwritten when a new
+        // sandbox is created (Strategy 1.5 or 2 below).
         // Fall through to Strategy 2
       } else {
         return { sandbox, isNew: false };
@@ -494,7 +495,8 @@ async function getOrCreateSandbox(
       if (isSandboxLockedByAnother(errMsg)) {
         volumeIsLocked = true;
       }
-      await updateAgentSandboxId(agent.id, null);
+      // sandbox_id is NOT cleared — it will be overwritten when a new
+      // sandbox is created (Strategy 1.5 or 2 below).
     }
   }
 
@@ -1086,7 +1088,8 @@ export async function executeSandboxTask(
         });
 
         if (await shouldKillSandbox(agent.id, executionId)) {
-          await updateAgentSandboxId(agent.id, null);
+          // sandbox_id is NOT cleared — kill just stops the sandbox,
+          // the ID remains valid. Next dispatch will create a new one and overwrite.
           try {
             await sandbox.kill();
           } catch (killErr) {
@@ -1432,22 +1435,20 @@ async function connectOrCreateWorkerSandbox(
     }
 
     if (isSandboxDefinitelyGone(lastError)) {
-      // Safe to clear state and create new sandbox
+      // Sandbox is gone — clear worker state but keep sandbox_id.
+      // It will be overwritten when a new sandbox is created below.
       console.log(
         `🔌 Sandbox ${agent.sandbox_id} is definitively gone, creating new one`,
       );
       await clearAgentWorkerState(agent.id);
-      await updateAgentSandboxId(agent.id, null);
     } else if (isSandboxLockedByAnother(lastError)) {
       // Volume is locked by a different sandbox (423/500 handshake errors).
-      // Only clear the stale sandbox_id — do NOT clear worker state, because the
-      // worker may still be running in the real sandbox. Clearing worker_status
-      // would cause hasFreshWorkerLease() to return false, triggering a duplicate
-      // worker spawn after we reconnect via the list API.
+      // Do NOT clear sandbox_id or worker state — the worker may still be
+      // running in the real sandbox. The API list check below will find it
+      // and overwrite sandbox_id with the correct value.
       console.log(
         `🔌 Sandbox ${agent.sandbox_id} appears locked by another sandbox (${lastError}), checking API for actual running sandbox`,
       );
-      await updateAgentSandboxId(agent.id, null);
     } else {
       // Transient failure — don't create a competing sandbox with the same volume
       throw new Error(
@@ -2484,7 +2485,8 @@ export async function forceStopWorker(
     await closeAgentWorkerSandbox(agentId, sandboxId, { kill: true });
   }
   await clearAgentWorkerState(agentId);
-  await updateAgentSandboxId(agentId, null);
+  // sandbox_id is NOT cleared — kill just stops the sandbox, the ID stays
+  // as a reference. Next dispatch will try to connect, fail, and create new.
 
   if (executionId) {
     const { forceStopExecution } = await import("../db/schema.ts");

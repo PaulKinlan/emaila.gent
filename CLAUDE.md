@@ -10,8 +10,8 @@ Sandboxes with full Linux tooling.
 > **Deep-dive docs**: See `docs/architecture/` for detailed design documents on
 > individual components. Start with
 > [deno-deploy-isolate-model.md](docs/architecture/deno-deploy-isolate-model.md)
-> to understand the isolate execution model and why in-memory state is unreliable
-> across requests. Then read
+> to understand the isolate execution model and why in-memory state is
+> unreliable across requests. Then read
 > [task-lifecycle.md](docs/architecture/task-lifecycle.md) for the full dispatch
 > → execution → callback → reply flow, and
 > [agent-loop.md](docs/architecture/agent-loop.md) for what happens inside the
@@ -21,9 +21,9 @@ Sandboxes with full Linux tooling.
 > isolates. Each request may hit a different isolate. **In-memory state
 > (module-level Maps, locks, flags, caches) is not shared between isolates and
 > can vanish at any time.** Any state that must be consistent across requests —
-> locks, dedup, rate limits, execution tracking — must live in PostgreSQL. We use
-> in-memory state only as a performance optimization with database fallbacks for
-> correctness. See the
+> locks, dedup, rate limits, execution tracking — must live in PostgreSQL. We
+> use in-memory state only as a performance optimization with database fallbacks
+> for correctness. See the
 > [isolate model doc](docs/architecture/deno-deploy-isolate-model.md) for the
 > full decision framework.
 
@@ -149,7 +149,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 8)
+    schema.ts                  — Tables, migrations, query helpers (schema version 10)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -305,7 +305,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v9).
+Schema migrations are tracked in the `schema_version` table (current: v10).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -321,11 +321,6 @@ users (
   name TEXT,
   status TEXT DEFAULT 'pending_verification',
   is_admin BOOLEAN DEFAULT FALSE,
-  volume_slug TEXT UNIQUE,        -- legacy (now on agents table)
-  volume_id TEXT,                 -- legacy (now on agents table)
-  volume_region TEXT DEFAULT 'ord',
-  sandbox_snapshot TEXT DEFAULT 'agent-toolchain-v1',
-  sandbox_id TEXT,                -- legacy (now on agents table)
   max_agents INTEGER,             -- per-user agent limit override (NULL = system default of 5)
   rate_limit_per_hour INTEGER,    -- per-user rate limit override (NULL = default 50/hr)
   daily_spend_limit_usd REAL DEFAULT 5.0, -- per-user daily spend limit (NULL = no limit)
@@ -335,6 +330,8 @@ users (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 )
 -- status: 'pending_verification' | 'verified'
+-- Note: volume_slug, volume_id, volume_region, sandbox_snapshot, sandbox_id
+-- were dropped in v10 (migrated to agents table).
 ```
 
 #### agents
@@ -500,7 +497,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 9. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 10. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)
@@ -719,7 +716,8 @@ access to GitHub. Use these approaches:
 - **`git` CLI** (for push/pull/fetch): The remote uses a local proxy that
   handles auth. Standard `git push`, `git pull`, `git fetch` work directly.
 - **`gh api`** (for raw GitHub API calls): Use instead of `curl` with manual
-  auth headers. Example: `gh api repos/PaulKinlan/emaila.gent/pulls/123/comments`
+  auth headers. Example:
+  `gh api repos/PaulKinlan/emaila.gent/pulls/123/comments`
 
 **Do NOT**:
 

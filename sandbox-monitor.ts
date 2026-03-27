@@ -124,18 +124,20 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
 
         staleCount++;
         console.log(
-          `🧹 Sandbox ${sandboxId} (agent: ${agentName}) not found in API — clearing stale reference`,
+          `🧹 Sandbox ${sandboxId} (agent: ${agentName}) not found in API — sandbox gone, clearing worker state`,
         );
-        await updateAgentSandboxId(agentId, null);
+        // sandbox_id is NOT cleared — it stays as a reference. Next dispatch
+        // will fail to connect and create a new sandbox (overwriting the ID).
         await clearAgentWorkerState(agentId);
       } else if (
         metadata.status === "stopped" || metadata.status === "terminated"
       ) {
         staleCount++;
         console.log(
-          `🧹 Sandbox ${sandboxId} (agent: ${agentName}) is ${metadata.status} — clearing stale reference`,
+          `🧹 Sandbox ${sandboxId} (agent: ${agentName}) is ${metadata.status} — clearing worker state`,
         );
-        await updateAgentSandboxId(agentId, null);
+        // sandbox_id is NOT cleared — kill/stop just stops the sandbox.
+        // Next dispatch will fail to connect and create a new one.
         await clearAgentWorkerState(agentId);
       } else {
         // Sandbox is running in the API
@@ -149,18 +151,49 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     }
 
     // ── Orphan detection: sandboxes in the API that no agent in DB references ──
+    // Instead of killing orphans, try to restore the agent's sandbox_id reference.
+    // A sandbox may appear "orphaned" if sandbox_id was stale or the DB reference
+    // pointed to a different (now-dead) sandbox. Restoring avoids destroying
+    // valid running sandboxes.
     for (const [sandboxId, metadata] of liveSandboxes) {
       if (accountedSandboxIds.has(sandboxId)) continue;
 
-      // Only clean up sandboxes that have our labels (belong to this app)
+      // Only handle sandboxes that have our labels (belong to this app)
       const labels = metadata.labels || {};
       if (!labels["agent-id"] && !labels["user-id"]) continue;
 
-      // Only kill running orphans — stopped ones will be cleaned up by the API eventually
+      // Only care about running orphans — stopped ones will be cleaned up by the API
       if (metadata.status !== "running") continue;
 
+      // Try to restore the sandbox_id reference on the agent instead of killing
+      const labelAgentId = labels["agent-id"]
+        ? Number(labels["agent-id"])
+        : null;
+      if (labelAgentId) {
+        try {
+          const agent = await getAgentById(labelAgentId);
+          if (agent) {
+            console.log(
+              `♻️ Restoring sandbox reference: agent ${labelAgentId} (${agent.agent_name}) → sandbox ${sandboxId}`,
+            );
+            await updateAgentSandboxId(labelAgentId, sandboxId);
+            orphanCount++;
+            continue;
+          }
+        } catch (restoreErr) {
+          console.error(
+            `⚠️ Failed to restore sandbox reference for agent ${labelAgentId}: ${
+              restoreErr instanceof Error
+                ? restoreErr.message
+                : String(restoreErr)
+            }`,
+          );
+        }
+      }
+
+      // Truly orphaned (agent deleted or no label) — kill it
       console.log(
-        `🧹 Orphaned sandbox ${sandboxId} (labels: agent-id=${
+        `🧹 Truly orphaned sandbox ${sandboxId} (labels: agent-id=${
           labels["agent-id"] || "?"
         }, user-id=${labels["user-id"] || "?"}) — killing`,
       );
@@ -168,7 +201,6 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
         const sandbox = await Sandbox.connect({ id: sandboxId });
         try {
           await sandbox.kill();
-          orphanCount++;
         } finally {
           try {
             await sandbox.close();
@@ -184,7 +216,9 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     }
 
     if (orphanCount > 0) {
-      console.log(`🧹 Cleaned ${orphanCount} orphaned sandbox(es)`);
+      console.log(
+        `🧹 Handled ${orphanCount} orphaned sandbox(es) (restored references)`,
+      );
     }
   } else {
     // ── Fallback: API list unavailable, use legacy per-sandbox connect ──
@@ -209,9 +243,10 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
         if (isGone) {
           staleCount++;
           console.log(
-            `🧹 Clearing stale sandbox reference ${sandboxId} for agent ${agentId} (${agentName}): ${errMsg}`,
+            `🧹 Sandbox ${sandboxId} (agent: ${agentName}) is gone — clearing worker state: ${errMsg}`,
           );
-          await updateAgentSandboxId(agentId, null);
+          // sandbox_id is NOT cleared — next dispatch will fail to connect
+          // and create a new sandbox (overwriting the ID).
           await clearAgentWorkerState(agentId);
         } else {
           console.warn(
