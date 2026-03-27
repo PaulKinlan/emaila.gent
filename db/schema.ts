@@ -254,6 +254,36 @@ async function migrateSchema(tx: typeof sql) {
   // Backfill worker_status for existing agents
   await tx`UPDATE agents SET worker_status = 'idle' WHERE worker_status IS NULL`;
 
+  // V11: Sandbox snapshot management
+  await tx`
+    CREATE TABLE IF NOT EXISTS sandbox_snapshots (
+      id SERIAL PRIMARY KEY,
+      snapshot_slug TEXT UNIQUE NOT NULL,
+      snapshot_id TEXT,
+      name TEXT NOT NULL,
+      description TEXT,
+      status TEXT DEFAULT 'creating',
+      is_default BOOLEAN DEFAULT FALSE,
+      install_script TEXT,
+      region TEXT DEFAULT 'ord',
+      created_by_email TEXT,
+      staging_volume_slug TEXT,
+      staging_sandbox_id TEXT,
+      error_message TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      finalized_at TIMESTAMPTZ
+    )
+  `;
+
+  // V11: System-wide configuration key-value store
+  await tx`
+    CREATE TABLE IF NOT EXISTS system_config (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+
   // V7: Update all verified accounts with new default timeout (1200s/20min) and max turns (100)
   // Only update rows that actually need bumping to avoid unnecessary writes
   await tx`
@@ -295,6 +325,8 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_agents_worker_status ON agents(worker_status) WHERE worker_status IN ('starting', 'running', 'stopping')`,
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_active ON sandbox_executions(status) WHERE status IN ('queued', 'started', 'running')`,
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_completed ON sandbox_executions(completed_at) WHERE completed_at IS NOT NULL`,
+    // V11: Ensure only one default snapshot (partial unique index)
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_sandbox_snapshots_default ON sandbox_snapshots (is_default) WHERE is_default = TRUE`,
   ];
 
   for (const idx of indexes) {
@@ -1775,4 +1807,165 @@ export async function getScheduledTaskById(
     created_at: String(rows[0].created_at),
     updated_at: String(rows[0].updated_at),
   };
+}
+
+// ============ SYSTEM CONFIG ============
+
+export async function getSystemConfig(
+  key: string,
+): Promise<string | null> {
+  const rows = await sql`SELECT value FROM system_config WHERE key = ${key}`;
+  if (rows.length === 0) return null;
+  return rows[0].value as string;
+}
+
+export async function setSystemConfig(
+  key: string,
+  value: string,
+): Promise<void> {
+  await sql`
+    INSERT INTO system_config (key, value, updated_at)
+    VALUES (${key}, ${value}, NOW())
+    ON CONFLICT (key) DO UPDATE SET value = ${value}, updated_at = NOW()
+  `;
+}
+
+// ============ SANDBOX SNAPSHOTS ============
+
+export interface SandboxSnapshot {
+  id: number;
+  snapshot_slug: string;
+  snapshot_id: string | null;
+  name: string;
+  description: string | null;
+  status: "creating" | "ready" | "failed" | "deleted";
+  is_default: boolean;
+  install_script: string | null;
+  region: string;
+  created_by_email: string | null;
+  staging_volume_slug: string | null;
+  staging_sandbox_id: string | null;
+  error_message: string | null;
+  created_at: string;
+  finalized_at: string | null;
+}
+
+function rowToSnapshot(row: Record<string, unknown>): SandboxSnapshot {
+  return {
+    id: row.id as number,
+    snapshot_slug: row.snapshot_slug as string,
+    snapshot_id: (row.snapshot_id as string) || null,
+    name: row.name as string,
+    description: (row.description as string) || null,
+    status: (row.status as SandboxSnapshot["status"]) || "creating",
+    is_default: row.is_default === true,
+    install_script: (row.install_script as string) || null,
+    region: (row.region as string) || "ord",
+    created_by_email: (row.created_by_email as string) || null,
+    staging_volume_slug: (row.staging_volume_slug as string) || null,
+    staging_sandbox_id: (row.staging_sandbox_id as string) || null,
+    error_message: (row.error_message as string) || null,
+    created_at: String(row.created_at),
+    finalized_at: row.finalized_at ? String(row.finalized_at) : null,
+  };
+}
+
+export async function createSnapshotRecord(opts: {
+  snapshotSlug: string;
+  name: string;
+  description?: string;
+  installScript?: string;
+  createdByEmail?: string;
+  stagingVolumeSlug?: string;
+  stagingSandboxId?: string;
+}): Promise<SandboxSnapshot> {
+  const rows = await sql`
+    INSERT INTO sandbox_snapshots (snapshot_slug, name, description, install_script, created_by_email, staging_volume_slug, staging_sandbox_id)
+    VALUES (${opts.snapshotSlug}, ${opts.name}, ${opts.description || null}, ${
+    opts.installScript || null
+  },
+            ${opts.createdByEmail || null}, ${
+    opts.stagingVolumeSlug || null
+  }, ${opts.stagingSandboxId || null})
+    RETURNING *
+  `;
+  return rowToSnapshot(rows[0]);
+}
+
+export async function updateSnapshotRecord(
+  id: number,
+  update: Partial<{
+    snapshotId: string;
+    status: SandboxSnapshot["status"];
+    stagingVolumeSlug: string;
+    stagingSandboxId: string;
+    errorMessage: string;
+    finalizedAt: string;
+  }>,
+): Promise<void> {
+  // Build partial update — only set fields that are provided
+  await sql`
+    UPDATE sandbox_snapshots SET
+      snapshot_id = COALESCE(${update.snapshotId ?? null}, snapshot_id),
+      status = COALESCE(${update.status ?? null}, status),
+      staging_volume_slug = COALESCE(${
+    update.stagingVolumeSlug ?? null
+  }, staging_volume_slug),
+      staging_sandbox_id = COALESCE(${
+    update.stagingSandboxId ?? null
+  }, staging_sandbox_id),
+      error_message = COALESCE(${update.errorMessage ?? null}, error_message),
+      finalized_at = COALESCE(${
+    update.finalizedAt ?? null
+  }::timestamptz, finalized_at)
+    WHERE id = ${id}
+  `;
+}
+
+export async function listSnapshots(): Promise<SandboxSnapshot[]> {
+  const rows = await sql`
+    SELECT * FROM sandbox_snapshots
+    WHERE status != 'deleted'
+    ORDER BY created_at DESC
+  `;
+  return rows.map((row) => rowToSnapshot(row));
+}
+
+export async function getSnapshotById(
+  id: number,
+): Promise<SandboxSnapshot | null> {
+  const rows = await sql`SELECT * FROM sandbox_snapshots WHERE id = ${id}`;
+  if (rows.length === 0) return null;
+  return rowToSnapshot(rows[0]);
+}
+
+export async function getDefaultSnapshot(): Promise<SandboxSnapshot | null> {
+  const rows = await sql`
+    SELECT * FROM sandbox_snapshots
+    WHERE is_default = TRUE AND status = 'ready'
+  `;
+  if (rows.length === 0) return null;
+  return rowToSnapshot(rows[0]);
+}
+
+export async function getDefaultSnapshotSlug(): Promise<string | null> {
+  const rows = await sql`
+    SELECT snapshot_slug FROM sandbox_snapshots
+    WHERE is_default = TRUE AND status = 'ready'
+  `;
+  if (rows.length === 0) return null;
+  return rows[0].snapshot_slug as string;
+}
+
+export async function setSnapshotDefault(id: number): Promise<void> {
+  await sql.begin(async (tx) => {
+    await tx`UPDATE sandbox_snapshots SET is_default = FALSE WHERE is_default = TRUE`;
+    await tx`UPDATE sandbox_snapshots SET is_default = TRUE WHERE id = ${id} AND status = 'ready'`;
+  });
+}
+
+export async function markSnapshotDeleted(id: number): Promise<void> {
+  await sql`
+    UPDATE sandbox_snapshots SET status = 'deleted', is_default = FALSE WHERE id = ${id}
+  `;
 }

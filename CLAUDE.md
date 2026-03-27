@@ -205,6 +205,8 @@ PostgreSQL only stores what the orchestrator needs to operate:
   agent association
 - **auth tables**: magic_tokens, email_verification_tokens, sessions
 - **email_dedup**: short-lived deduplication with processing status
+- **sandbox_snapshots**: snapshot history, staging state, default selection
+- **system_config**: key-value store for system-wide settings
 - **schema_version**: migration version tracking
 
 ### 3. Multi-Agent Architecture
@@ -518,6 +520,43 @@ schema_version (
 -- Current version: 11. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
+#### sandbox_snapshots
+
+```sql
+sandbox_snapshots (
+  id SERIAL PRIMARY KEY,
+  snapshot_slug TEXT UNIQUE NOT NULL,
+  snapshot_id TEXT,
+  name TEXT NOT NULL,
+  description TEXT,
+  status TEXT DEFAULT 'creating',
+  is_default BOOLEAN DEFAULT FALSE,
+  install_script TEXT,
+  region TEXT DEFAULT 'ord',
+  created_by_email TEXT,
+  staging_volume_slug TEXT,
+  staging_sandbox_id TEXT,
+  error_message TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  finalized_at TIMESTAMPTZ
+)
+-- status: 'creating' | 'ready' | 'failed' | 'deleted'
+-- Only one snapshot can have is_default = TRUE (enforced by partial unique index).
+-- Tracks the full lifecycle: staging volume/sandbox → finalized snapshot.
+```
+
+#### system_config
+
+```sql
+system_config (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- Key-value store for system-wide settings.
+-- Current keys: 'snapshot_install_script' (default install script template).
+```
+
 ## Email Flow (Detailed)
 
 ### Inbound Email Processing
@@ -693,8 +732,17 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
   timeout
 - `POST /admin/user/:email/max-turns` — Update a user's max turns per execution
 - `POST /admin/user/:email/api-key` — Set a custom Anthropic API key for a user
-- `DELETE /admin/user/:email/api-key` — Clear a user's custom API key (revert to system default)
+- `DELETE /admin/user/:email/api-key` — Clear a user's custom API key (revert to
+  system default)
 - `GET /admin/execution/:id` — Admin execution detail page
+- `GET /admin/snapshots` — Snapshot management page
+- `POST /admin/snapshots/create-staging` — Create staging sandbox for snapshot
+- `POST /admin/snapshots/save-install-script` — Update install script template
+- `POST /admin/snapshots/:id/ssh` — Get SSH for staging snapshot sandbox
+- `POST /admin/snapshots/:id/run-script` — Run install script in staging
+- `POST /admin/snapshots/:id/finalize` — Finalize snapshot from staging volume
+- `POST /admin/snapshots/:id/set-default` — Set snapshot as system default
+- `POST /admin/snapshots/:id/delete` — Delete a snapshot
 
 ### API & Infrastructure
 
