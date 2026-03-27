@@ -117,28 +117,32 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
           Date.now() - workerStartedAt < RECENTLY_CREATED_THRESHOLD_MS
         ) {
           console.log(
-            `⏳ Sandbox ${sandboxId} (agent: ${agentName}) not in API list but recently started, skipping cleanup`,
+            `⏳ [monitor] Sandbox ${sandboxId} (agent: ${agentName}, id=${agentId}) not in API list but recently started (${
+              Math.round((Date.now() - workerStartedAt) / 1000)
+            }s ago), skipping cleanup`,
           );
           continue;
         }
 
         staleCount++;
         console.log(
-          `🧹 Sandbox ${sandboxId} (agent: ${agentName}) not found in API — sandbox gone, clearing worker state`,
+          `🧹 [monitor] Sandbox ${sandboxId} (agent: ${agentName}, id=${agentId}) not found in API — sandbox gone. Clearing worker state AND sandbox_id so next dispatch creates fresh.`,
         );
-        // sandbox_id is NOT cleared — it stays as a reference. Next dispatch
-        // will fail to connect and create a new sandbox (overwriting the ID).
+        // Clear both worker state and sandbox_id — the sandbox is definitively
+        // gone from the API, so keeping a stale reference just causes repeated
+        // connect failures on future dispatches.
         await clearAgentWorkerState(agentId);
+        await updateAgentSandboxId(agentId, null);
       } else if (
         metadata.status === "stopped" || metadata.status === "terminated"
       ) {
         staleCount++;
         console.log(
-          `🧹 Sandbox ${sandboxId} (agent: ${agentName}) is ${metadata.status} — clearing worker state`,
+          `🧹 [monitor] Sandbox ${sandboxId} (agent: ${agentName}, id=${agentId}) is ${metadata.status} — clearing worker state AND sandbox_id`,
         );
-        // sandbox_id is NOT cleared — kill/stop just stops the sandbox.
-        // Next dispatch will fail to connect and create a new one.
+        // Clear both — stopped/terminated sandboxes cannot be reconnected to.
         await clearAgentWorkerState(agentId);
+        await updateAgentSandboxId(agentId, null);
       } else {
         // Sandbox is running in the API
         healthyCount++;
@@ -251,14 +255,14 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
         if (isGone) {
           staleCount++;
           console.log(
-            `🧹 Sandbox ${sandboxId} (agent: ${agentName}) is gone — clearing worker state: ${errMsg}`,
+            `🧹 [monitor-fallback] Sandbox ${sandboxId} (agent: ${agentName}, id=${agentId}) is gone — clearing worker state + sandbox_id: ${errMsg}`,
           );
-          // sandbox_id is NOT cleared — next dispatch will fail to connect
-          // and create a new sandbox (overwriting the ID).
+          // Clear both so next dispatch creates a fresh sandbox immediately
           await clearAgentWorkerState(agentId);
+          await updateAgentSandboxId(agentId, null);
         } else {
           console.warn(
-            `⚠️ Sandbox ${sandboxId} (agent: ${agentName}) connect failed (transient?): ${errMsg}`,
+            `⚠️ [monitor-fallback] Sandbox ${sandboxId} (agent: ${agentName}, id=${agentId}) connect failed (transient?), not clearing state: ${errMsg}`,
           );
         }
       } finally {
@@ -302,8 +306,19 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
         continue;
       }
 
+      const heartbeatAge = agent.worker_last_heartbeat_at
+        ? `${
+          Math.round(
+            (Date.now() - Date.parse(agent.worker_last_heartbeat_at)) / 1000,
+          )
+        }s ago`
+        : "never";
       console.log(
-        `🧹 Stale worker for agent ${agent.id} (${agent.agent_name}), killing process + clearing state`,
+        `🧹 [monitor] Stale worker for agent ${agent.id} (${agent.agent_name}): ` +
+          `sandbox=${agent.sandbox_id ?? "none"} pid=${
+            agent.worker_pid ?? "none"
+          } ` +
+          `status=${agent.worker_status} heartbeat=${heartbeatAge} — killing process + clearing state`,
       );
       // Kill only the specific stale worker PID — NOT a blanket pkill.
       // A blanket `pkill -f "queue-worker.mjs"` would race with dispatch:
@@ -316,14 +331,14 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
             await sbx
               .sh`kill ${String(agent.worker_pid)} 2>/dev/null || true`;
             console.log(
-              `🧹 Killed stale worker pid=${agent.worker_pid} in sandbox ${agent.sandbox_id}`,
+              `🧹 [monitor] Killed stale worker pid=${agent.worker_pid} in sandbox ${agent.sandbox_id} (agent ${agent.id})`,
             );
           } finally {
             try {
               await sbx.close();
             } catch (closeErr) {
               console.error(
-                `⚠️ Failed to close sandbox ${agent.sandbox_id} (agent ${agent.id}) after stale worker kill: ${
+                `⚠️ [monitor] Failed to close sandbox ${agent.sandbox_id} (agent ${agent.id}) after stale worker kill: ${
                   closeErr instanceof Error
                     ? closeErr.message
                     : String(closeErr)
@@ -332,10 +347,11 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
             }
           }
         } catch (killErr) {
+          const killErrMsg = killErr instanceof Error
+            ? killErr.message
+            : String(killErr);
           console.warn(
-            `⚠️ Could not kill stale worker for agent ${agent.id}: ${
-              killErr instanceof Error ? killErr.message : String(killErr)
-            }`,
+            `⚠️ [monitor] Could not connect to sandbox ${agent.sandbox_id} to kill stale worker for agent ${agent.id}: ${killErrMsg}`,
           );
         }
       }

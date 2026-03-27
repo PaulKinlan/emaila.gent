@@ -152,6 +152,102 @@ const DEFAULT_EXECUTION_TIMEOUT_MS = 20 * 60 * 1000;
 /** Default max agent turns per execution. Configurable per-user. */
 const DEFAULT_MAX_TURNS = 100;
 
+// ============ DIAGNOSTIC LOGGING ============
+
+/**
+ * Structured diagnostic log for sandbox operations.
+ * Captures full context (agent, sandbox, volume, operation, timing) to make
+ * it possible to trace failures end-to-end in production logs.
+ */
+function sandboxDiag(
+  level: "info" | "warn" | "error",
+  op: string,
+  context: {
+    agentId?: number;
+    sandboxId?: string | null;
+    volumeSlug?: string | null;
+    executionId?: number;
+    tid?: string;
+    attempt?: number;
+    maxAttempts?: number;
+    durationMs?: number;
+    error?: string;
+    errorType?: string;
+    extra?: Record<string, unknown>;
+  },
+  message: string,
+): void {
+  const parts: string[] = [`[sandbox-diag] op=${op}`];
+  if (context.tid) parts.push(`tid=${context.tid}`);
+  if (context.agentId != null) parts.push(`agent=${context.agentId}`);
+  if (context.sandboxId) parts.push(`sandbox=${context.sandboxId}`);
+  if (context.volumeSlug) parts.push(`volume=${context.volumeSlug}`);
+  if (context.executionId != null) parts.push(`exec=${context.executionId}`);
+  if (context.attempt != null) {
+    parts.push(
+      `attempt=${context.attempt}${
+        context.maxAttempts ? "/" + context.maxAttempts : ""
+      }`,
+    );
+  }
+  if (context.durationMs != null) parts.push(`took=${context.durationMs}ms`);
+  if (context.error) {
+    parts.push(`err=${context.error.slice(0, 500)}`);
+  }
+  if (context.errorType) parts.push(`errType=${context.errorType}`);
+  if (context.extra) {
+    for (const [k, v] of Object.entries(context.extra)) {
+      parts.push(`${k}=${String(v)}`);
+    }
+  }
+  parts.push(`— ${message}`);
+
+  const line = parts.join(" ");
+  if (level === "error") console.error(line);
+  else if (level === "warn") console.warn(line);
+  else console.log(line);
+}
+
+/**
+ * Classify an error into a type for diagnostic logging.
+ */
+function classifyError(errMsg: string): string {
+  if (isSandboxDefinitelyGone(errMsg)) return "sandbox_gone";
+  if (isSandboxLockedByAnother(errMsg)) return "volume_locked";
+  if (/timeout|timed out/i.test(errMsg)) return "timeout";
+  if (/network|connect|ECONNREFUSED|ECONNRESET/i.test(errMsg)) {
+    return "network";
+  }
+  if (/websocket/i.test(errMsg)) return "websocket";
+  if (/volume/i.test(errMsg)) return "volume";
+  return "unknown";
+}
+
+/**
+ * Dump agent sandbox state for debugging — call this when operations fail
+ * to capture a snapshot of what the system thinks the agent's state is.
+ */
+function logAgentState(op: string, agent: AgentV2, extra?: string): void {
+  const age = agent.worker_last_heartbeat_at
+    ? `${
+      Math.round(
+        (Date.now() - Date.parse(agent.worker_last_heartbeat_at)) / 1000,
+      )
+    }s ago`
+    : "never";
+  sandboxDiag("info", op, {
+    agentId: agent.id,
+    sandboxId: agent.sandbox_id,
+    volumeSlug: agent.volume_slug,
+    extra: {
+      workerStatus: agent.worker_status,
+      workerPid: agent.worker_pid ?? "none",
+      heartbeat: age,
+      hasFreshLease: hasFreshWorkerLease(agent),
+    },
+  }, extra ?? "Agent state snapshot");
+}
+
 const VOLUME_DIRS = [
   ".mail/inbox",
   ".mail/outbox",
@@ -340,30 +436,74 @@ async function ensureAgentVolume(
 
   if (agent.volume_slug) {
     try {
+      const t0 = Date.now();
       await client.volumes.get(agent.volume_slug);
-      console.log(`📦 Reusing existing volume: ${agent.volume_slug}`);
+      sandboxDiag("info", "volume-get", {
+        agentId: agent.id,
+        volumeSlug: agent.volume_slug,
+        durationMs: Date.now() - t0,
+      }, "Reusing existing volume");
       return agent.volume_slug;
-    } catch {
-      console.log(`⚠️ Volume ${agent.volume_slug} not found, will recreate`);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      sandboxDiag("warn", "volume-get", {
+        agentId: agent.id,
+        volumeSlug: agent.volume_slug,
+        error: errMsg,
+        errorType: classifyError(errMsg),
+      }, "Volume lookup failed, will recreate");
     }
   }
 
-  try {
-    const volume = await client.volumes.create({
-      slug: volumeSlug,
-      region: VOLUME_REGION,
-      capacity: VOLUME_CAPACITY,
-    });
-    console.log(
-      `📦 Created new volume: ${volume.slug} (${volume.capacity} bytes)`,
-    );
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    if (errMsg.includes("already exists") || errMsg.includes("conflict")) {
-      console.log(`📦 Volume ${volumeSlug} already exists, reusing`);
-    } else {
-      throw err;
+  // Retry volume creation up to 3 times — transient API errors shouldn't
+  // block the entire dispatch.
+  let lastCreateErr = "";
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const t0 = Date.now();
+      const volume = await client.volumes.create({
+        slug: volumeSlug,
+        region: VOLUME_REGION,
+        capacity: VOLUME_CAPACITY,
+      });
+      sandboxDiag("info", "volume-create", {
+        agentId: agent.id,
+        volumeSlug: volume.slug,
+        attempt,
+        maxAttempts: 3,
+        durationMs: Date.now() - t0,
+      }, `Created new volume (${volume.capacity} bytes)`);
+      lastCreateErr = "";
+      break;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes("already exists") || errMsg.includes("conflict")) {
+        sandboxDiag("info", "volume-create", {
+          agentId: agent.id,
+          volumeSlug: volumeSlug,
+          attempt,
+        }, "Volume already exists, reusing");
+        lastCreateErr = "";
+        break;
+      }
+      lastCreateErr = errMsg;
+      sandboxDiag("error", "volume-create", {
+        agentId: agent.id,
+        volumeSlug: volumeSlug,
+        attempt,
+        maxAttempts: 3,
+        error: errMsg,
+        errorType: classifyError(errMsg),
+      }, `Volume creation failed (attempt ${attempt}/3)`);
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 1000 * attempt));
+      }
     }
+  }
+  if (lastCreateErr) {
+    throw new Error(
+      `Failed to create volume ${volumeSlug} after 3 attempts: ${lastCreateErr}`,
+    );
   }
 
   await updateAgentVolume(agent.id, volumeSlug, volumeSlug, VOLUME_REGION);
@@ -451,83 +591,130 @@ async function getOrCreateSandbox(
     effectiveTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS,
   );
 
+  logAgentState(
+    "get-or-create-start",
+    agent,
+    "Beginning sandbox acquisition (blocking path)",
+  );
+
   // Strategy 1: Try direct reconnect via stored sandbox_id
   let volumeIsLocked = false;
   if (agent.sandbox_id) {
     try {
-      console.log(
-        `🔌 Attempting to reconnect to sandbox ${agent.sandbox_id} for agent ${agent.id} (${agent.agent_name})...`,
-      );
+      const t0 = Date.now();
+      sandboxDiag("info", "sandbox-reconnect", {
+        agentId: agent.id,
+        sandboxId: agent.sandbox_id,
+        volumeSlug,
+      }, "Attempting reconnect to stored sandbox_id");
       const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
-      console.log(
-        `♻️ Reconnected to existing sandbox ${sandbox.id} for agent ${agent.id}`,
-      );
+      sandboxDiag("info", "sandbox-reconnect", {
+        agentId: agent.id,
+        sandboxId: sandbox.id,
+        durationMs: Date.now() - t0,
+      }, "Reconnected, running health check");
       try {
         await sandbox.extendTimeout(sandboxLifetime);
-      } catch {
-        console.log(`⏱️ Could not extend sandbox timeout`);
+      } catch (extErr) {
+        sandboxDiag("warn", "sandbox-extend-timeout", {
+          agentId: agent.id,
+          sandboxId: sandbox.id,
+          error: extErr instanceof Error ? extErr.message : String(extErr),
+        }, "Could not extend sandbox timeout");
       }
       const healthy = await healthCheckSandbox(sandbox);
       if (!healthy) {
-        console.log(
-          `⚠️ Sandbox ${sandbox.id} reconnected but failed health check, killing`,
-        );
+        sandboxDiag("warn", "sandbox-health-check", {
+          agentId: agent.id,
+          sandboxId: sandbox.id,
+          volumeSlug,
+        }, "Reconnected but health check failed, killing sandbox");
         try {
           await sandbox.kill();
         } catch (killErr) {
-          console.error(
-            `⚠️ Failed to kill unhealthy sandbox ${sandbox.id}: ${
-              killErr instanceof Error ? killErr.message : String(killErr)
-            }`,
-          );
+          sandboxDiag("error", "sandbox-kill", {
+            agentId: agent.id,
+            sandboxId: sandbox.id,
+            error: killErr instanceof Error ? killErr.message : String(killErr),
+          }, "Failed to kill unhealthy sandbox");
         }
-        // sandbox_id is NOT cleared — it will be overwritten when a new
-        // sandbox is created (Strategy 1.5 or 2 below).
-        // Fall through to Strategy 2
+        // Clear stale sandbox_id so we don't keep connecting to a dead sandbox
+        await updateAgentSandboxId(agent.id, null);
+        // Fall through to Strategy 1.5 / 2
       } else {
         return { sandbox, isNew: false };
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `⚠️ Could not reconnect to sandbox ${agent.sandbox_id} (agent ${agent.id}): ${errMsg}`,
-      );
+      sandboxDiag("warn", "sandbox-reconnect", {
+        agentId: agent.id,
+        sandboxId: agent.sandbox_id,
+        volumeSlug,
+        error: errMsg,
+        errorType: classifyError(errMsg),
+      }, "Could not reconnect to stored sandbox");
       if (isSandboxLockedByAnother(errMsg)) {
         volumeIsLocked = true;
+      } else if (isSandboxDefinitelyGone(errMsg)) {
+        // Clear stale sandbox_id immediately
+        await updateAgentSandboxId(agent.id, null);
+        await clearAgentWorkerState(agent.id);
       }
-      // sandbox_id is NOT cleared — it will be overwritten when a new
-      // sandbox is created (Strategy 1.5 or 2 below).
     }
   }
 
   // Strategy 1.5: Check if a running sandbox exists via API (source of truth)
   // This catches cases where DB state is stale but the sandbox is still running.
+  const t0Api = Date.now();
   const existingId = await findRunningSandboxForAgent(client, agent.id);
+  sandboxDiag(
+    "info",
+    "api-list-check",
+    {
+      agentId: agent.id,
+      durationMs: Date.now() - t0Api,
+      extra: { foundSandboxId: existingId ?? "none", volumeIsLocked },
+    },
+    existingId
+      ? "Found running sandbox via API"
+      : "No running sandbox found via API",
+  );
+
   if (existingId) {
     // Retry with backoff — 423 can be transient if another connection is releasing
     let connectErr = "";
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
+        const t0 = Date.now();
         const sandbox = await Sandbox.connect({ id: existingId });
-        console.log(
-          `♻️ Reconnected to sandbox ${existingId} found via API list for agent ${agent.id} (attempt ${
-            attempt + 1
-          })`,
-        );
+        sandboxDiag("info", "sandbox-reconnect-api", {
+          agentId: agent.id,
+          sandboxId: existingId,
+          attempt: attempt + 1,
+          maxAttempts: 5,
+          durationMs: Date.now() - t0,
+        }, "Reconnected to API-discovered sandbox");
         await updateAgentSandboxId(agent.id, existingId);
         try {
           await sandbox.extendTimeout(sandboxLifetime);
-        } catch {
-          console.log(`⏱️ Could not extend sandbox timeout`);
+        } catch (extErr) {
+          sandboxDiag("warn", "sandbox-extend-timeout", {
+            agentId: agent.id,
+            sandboxId: existingId,
+            error: extErr instanceof Error ? extErr.message : String(extErr),
+          }, "Could not extend sandbox timeout");
         }
         return { sandbox, isNew: false };
       } catch (err) {
         connectErr = err instanceof Error ? err.message : String(err);
-        console.warn(
-          `⚠️ Found sandbox ${existingId} via API but connect attempt ${
-            attempt + 1
-          }/5 failed: ${connectErr}`,
-        );
+        sandboxDiag("warn", "sandbox-reconnect-api", {
+          agentId: agent.id,
+          sandboxId: existingId,
+          attempt: attempt + 1,
+          maxAttempts: 5,
+          error: connectErr,
+          errorType: classifyError(connectErr),
+        }, "Connect to API-found sandbox failed");
         if (isSandboxDefinitelyGone(connectErr)) break;
         if (attempt < 4) {
           await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
@@ -537,57 +724,102 @@ async function getOrCreateSandbox(
     // If the API-found sandbox is definitively gone (e.g. 404 during retries),
     // the volume lock is no longer held — safe to fall through to create.
     if (isSandboxDefinitelyGone(connectErr)) {
-      console.log(
-        `🔌 API-found sandbox ${existingId} is definitively gone, volume lock released — falling through to create`,
-      );
+      sandboxDiag("info", "sandbox-gone-api", {
+        agentId: agent.id,
+        sandboxId: existingId,
+        volumeSlug,
+      }, "API-found sandbox gone, volume released — falling through to create");
       volumeIsLocked = false;
     } else if (volumeIsLocked || isSandboxLockedByAnother(connectErr)) {
-      // Volume is still locked and we can't connect — creating will also fail.
+      sandboxDiag("error", "volume-locked-stuck", {
+        agentId: agent.id,
+        sandboxId: existingId,
+        volumeSlug,
+        error: connectErr,
+      }, "Volume locked, cannot connect, cannot create — user must retry");
       throw new Error(
         `Volume is locked by sandbox ${existingId} but cannot connect to it (${connectErr}). The sandbox may be shutting down — please retry in a few minutes.`,
       );
     }
   } else if (volumeIsLocked) {
-    // Volume is locked but we can't find the locking sandbox via API
+    sandboxDiag(
+      "error",
+      "volume-locked-orphan",
+      {
+        agentId: agent.id,
+        volumeSlug,
+      },
+      "Volume locked by unknown sandbox (not found via API) — user must retry",
+    );
     throw new Error(
       `Volume is locked by another sandbox but it could not be found via API. The sandbox may be shutting down — please retry in a few minutes.`,
     );
   }
 
-  // Strategy 2: Create a new sandbox
-  console.log(
-    `🆕 Creating new sandbox for agent ${agent.id} (${agent.agent_name}, user ${user.id})...`,
-  );
-  const sandbox = await Sandbox.create({
-    region: VOLUME_REGION,
-    timeout: sandboxLifetime,
-    labels,
-    env: {
-      HOME: USER_HOME,
-      AGENT_MODEL: "claude-sonnet-4-6",
-      AGENT_MAX_TURNS: String(maxTurns ?? DEFAULT_MAX_TURNS),
-      AGENT_EXECUTION_TIMEOUT_S: String(
-        Math.floor(
-          (effectiveTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS) / 1000,
-        ),
-      ),
-    },
-    secrets: {
-      ANTHROPIC_API_KEY: {
-        hosts: ["api.anthropic.com"],
-        value: Deno.env.get("ANTHROPIC_API_KEY") || "",
-      },
-    },
-    volumes: {
-      [USER_HOME]: volumeSlug,
-    },
-  });
+  // Strategy 2: Create a new sandbox — retry up to 3 times for transient errors
+  let createErr = "";
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const t0 = Date.now();
+      const sandbox = await Sandbox.create({
+        region: VOLUME_REGION,
+        timeout: sandboxLifetime,
+        labels,
+        env: {
+          HOME: USER_HOME,
+          AGENT_MODEL: "claude-sonnet-4-6",
+          AGENT_MAX_TURNS: String(maxTurns ?? DEFAULT_MAX_TURNS),
+          AGENT_EXECUTION_TIMEOUT_S: String(
+            Math.floor(
+              (effectiveTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS) / 1000,
+            ),
+          ),
+        },
+        secrets: {
+          ANTHROPIC_API_KEY: {
+            hosts: ["api.anthropic.com"],
+            value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+          },
+        },
+        volumes: {
+          [USER_HOME]: volumeSlug,
+        },
+      });
 
-  console.log(
-    `✨ Created new sandbox ${sandbox.id} for agent ${agent.id} (timeout: ${sandboxLifetime})`,
+      sandboxDiag("info", "sandbox-create", {
+        agentId: agent.id,
+        sandboxId: sandbox.id,
+        volumeSlug,
+        attempt,
+        maxAttempts: 3,
+        durationMs: Date.now() - t0,
+      }, `Created new sandbox (timeout: ${sandboxLifetime})`);
+      await updateAgentSandboxId(agent.id, sandbox.id);
+      return { sandbox, isNew: true };
+    } catch (err) {
+      createErr = err instanceof Error ? err.message : String(err);
+      sandboxDiag("error", "sandbox-create", {
+        agentId: agent.id,
+        volumeSlug,
+        attempt,
+        maxAttempts: 3,
+        error: createErr,
+        errorType: classifyError(createErr),
+      }, "Sandbox creation failed");
+      // If the volume is locked, no point retrying
+      if (isSandboxLockedByAnother(createErr)) {
+        throw new Error(
+          `Cannot create sandbox for agent ${agent.id}: volume ${volumeSlug} is locked (${createErr}). Please retry in a few minutes.`,
+        );
+      }
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 2000 * attempt));
+      }
+    }
+  }
+  throw new Error(
+    `Failed to create sandbox for agent ${agent.id} (volume: ${volumeSlug}) after 3 attempts: ${createErr}`,
   );
-  await updateAgentSandboxId(agent.id, sandbox.id);
-  return { sandbox, isNew: true };
 }
 
 // ============ VOLUME INITIALIZATION ============
@@ -1404,27 +1636,38 @@ async function connectOrCreateWorkerSandbox(
   agent: AgentV2,
   volumeSlug: string,
 ): Promise<{ sandbox: Sandbox; reused: boolean }> {
+  logAgentState(
+    "connect-or-create-start",
+    agent,
+    "Beginning sandbox acquisition",
+  );
+
   // Try to reconnect to existing sandbox with retries for transient failures
   let lastError = "";
   if (agent.sandbox_id) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
+        const t0 = Date.now();
         const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
-        if (attempt > 0) {
-          console.log(
-            `🔌 Reconnected to sandbox ${agent.sandbox_id} on attempt ${
-              attempt + 1
-            }`,
-          );
-        }
+        sandboxDiag("info", "sandbox-reconnect", {
+          agentId: agent.id,
+          sandboxId: agent.sandbox_id,
+          attempt: attempt + 1,
+          maxAttempts: 3,
+          durationMs: Date.now() - t0,
+        }, "Successfully reconnected to existing sandbox");
         return { sandbox, reused: true };
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
-        console.error(
-          `🔌 Connect attempt ${
-            attempt + 1
-          }/3 failed for sandbox ${agent.sandbox_id}: ${lastError}`,
-        );
+        sandboxDiag("error", "sandbox-reconnect", {
+          agentId: agent.id,
+          sandboxId: agent.sandbox_id,
+          volumeSlug,
+          attempt: attempt + 1,
+          maxAttempts: 3,
+          error: lastError,
+          errorType: classifyError(lastError),
+        }, `Connect failed for stored sandbox_id`);
         // Don't retry if sandbox is definitively gone
         if (isSandboxDefinitelyGone(lastError)) break;
         // Backoff before retry (1s, 2s)
@@ -1435,22 +1678,46 @@ async function connectOrCreateWorkerSandbox(
     }
 
     if (isSandboxDefinitelyGone(lastError)) {
-      // Sandbox is gone — clear worker state but keep sandbox_id.
-      // It will be overwritten when a new sandbox is created below.
-      console.log(
-        `🔌 Sandbox ${agent.sandbox_id} is definitively gone, creating new one`,
-      );
+      // Sandbox is gone — clear worker state AND sandbox_id so we don't
+      // keep trying to connect to a dead sandbox on future requests.
+      sandboxDiag("info", "sandbox-gone", {
+        agentId: agent.id,
+        sandboxId: agent.sandbox_id,
+        volumeSlug,
+        error: lastError,
+      }, "Sandbox definitively gone, clearing state and creating new one");
       await clearAgentWorkerState(agent.id);
+      await updateAgentSandboxId(agent.id, null);
     } else if (isSandboxLockedByAnother(lastError)) {
       // Volume is locked by a different sandbox (423/500 handshake errors).
       // Do NOT clear sandbox_id or worker state — the worker may still be
       // running in the real sandbox. The API list check below will find it
       // and overwrite sandbox_id with the correct value.
-      console.log(
-        `🔌 Sandbox ${agent.sandbox_id} appears locked by another sandbox (${lastError}), checking API for actual running sandbox`,
+      sandboxDiag(
+        "warn",
+        "sandbox-locked",
+        {
+          agentId: agent.id,
+          sandboxId: agent.sandbox_id,
+          volumeSlug,
+          error: lastError,
+        },
+        "Volume locked by another sandbox, checking API for actual running sandbox",
       );
     } else {
       // Transient failure — don't create a competing sandbox with the same volume
+      sandboxDiag(
+        "error",
+        "sandbox-transient",
+        {
+          agentId: agent.id,
+          sandboxId: agent.sandbox_id,
+          volumeSlug,
+          error: lastError,
+          errorType: classifyError(lastError),
+        },
+        "All 3 connect retries exhausted with transient errors, not safe to create new",
+      );
       throw new Error(
         `Cannot connect to sandbox ${agent.sandbox_id} after 3 retries (transient): ${lastError}`,
       );
@@ -1466,28 +1733,48 @@ async function connectOrCreateWorkerSandbox(
     volumeIsLocked = true;
   }
 
+  const t0Api = Date.now();
   const existingId = await findRunningSandboxForAgent(client, agent.id);
+  sandboxDiag(
+    "info",
+    "api-list-check",
+    {
+      agentId: agent.id,
+      durationMs: Date.now() - t0Api,
+      extra: { foundSandboxId: existingId ?? "none", volumeIsLocked },
+    },
+    existingId
+      ? "Found running sandbox via API"
+      : "No running sandbox found via API",
+  );
+
   if (existingId) {
     // Retry with short backoff — this runs inside a DB advisory lock, so keep
     // delays minimal to avoid holding the reserved connection too long.
     let connectErr = "";
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
+        const t0 = Date.now();
         const sandbox = await Sandbox.connect({ id: existingId });
-        console.log(
-          `♻️ Reconnected to sandbox ${existingId} found via API list for agent ${agent.id} (attempt ${
-            attempt + 1
-          })`,
-        );
+        sandboxDiag("info", "sandbox-reconnect-api", {
+          agentId: agent.id,
+          sandboxId: existingId,
+          attempt: attempt + 1,
+          maxAttempts: 5,
+          durationMs: Date.now() - t0,
+        }, "Reconnected to API-discovered sandbox");
         await updateAgentSandboxId(agent.id, existingId);
         return { sandbox, reused: true };
       } catch (err) {
         connectErr = err instanceof Error ? err.message : String(err);
-        console.warn(
-          `⚠️ Found sandbox ${existingId} via API but connect attempt ${
-            attempt + 1
-          }/5 failed: ${connectErr}`,
-        );
+        sandboxDiag("warn", "sandbox-reconnect-api", {
+          agentId: agent.id,
+          sandboxId: existingId,
+          attempt: attempt + 1,
+          maxAttempts: 5,
+          error: connectErr,
+          errorType: classifyError(connectErr),
+        }, "Connect to API-found sandbox failed");
         // If the sandbox is definitively gone, stop retrying
         if (isSandboxDefinitelyGone(connectErr)) break;
         // Short backoff to avoid holding DB locks/connections for long periods
@@ -1499,12 +1786,20 @@ async function connectOrCreateWorkerSandbox(
     // If the API-found sandbox is definitively gone, the volume lock is
     // released — safe to fall through to create a new sandbox.
     if (isSandboxDefinitelyGone(connectErr)) {
-      console.log(
-        `🔌 API-found sandbox ${existingId} is definitively gone, volume lock released — falling through to create`,
-      );
+      sandboxDiag("info", "sandbox-gone-api", {
+        agentId: agent.id,
+        sandboxId: existingId,
+        volumeSlug,
+      }, "API-found sandbox gone, volume released — falling through to create");
       volumeIsLocked = false;
     } else if (volumeIsLocked || isSandboxLockedByAnother(connectErr)) {
       // Volume is still locked and we can't connect — creating will also fail.
+      sandboxDiag("error", "volume-locked-stuck", {
+        agentId: agent.id,
+        sandboxId: existingId,
+        volumeSlug,
+        error: connectErr,
+      }, "Volume locked, cannot connect, cannot create — user must retry");
       throw new Error(
         `Volume is locked by sandbox ${existingId} but cannot connect to it (${connectErr}). The sandbox may be shutting down — please retry in a few minutes.`,
       );
@@ -1512,43 +1807,86 @@ async function connectOrCreateWorkerSandbox(
   } else if (volumeIsLocked) {
     // We know the volume is locked (423) but can't find the locking sandbox
     // via API. Creating a new sandbox will fail. Throw a retryable error.
+    sandboxDiag(
+      "error",
+      "volume-locked-orphan",
+      {
+        agentId: agent.id,
+        volumeSlug,
+        error: lastError,
+      },
+      "Volume locked by unknown sandbox (not found via API) — user must retry",
+    );
     throw new Error(
       `Volume is locked by another sandbox but it could not be found via API (${lastError}). The sandbox may be shutting down — please retry in a few minutes.`,
     );
   }
 
-  // Create new sandbox (only reached if no sandbox_id or sandbox definitively gone)
+  // Create new sandbox — retry up to 3 times for transient API/volume errors
   const effectiveTimeoutMs = user.execution_timeout_seconds
     ? user.execution_timeout_seconds * 1000
     : DEFAULT_EXECUTION_TIMEOUT_MS;
   const sandboxLifetime = computeSandboxLifetime(effectiveTimeoutMs);
 
-  const sandbox = await Sandbox.create({
-    region: VOLUME_REGION,
-    timeout: sandboxLifetime,
-    labels: {
-      "user-id": String(user.id),
-      "agent-id": String(agent.id),
-    },
-    env: {
-      HOME: USER_HOME,
-    },
-    secrets: {
-      ANTHROPIC_API_KEY: {
-        hosts: ["api.anthropic.com"],
-        value: Deno.env.get("ANTHROPIC_API_KEY") || "",
-      },
-    },
-    volumes: {
-      [USER_HOME]: volumeSlug,
-    },
-  });
+  let createErr = "";
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const t0 = Date.now();
+      const sandbox = await Sandbox.create({
+        region: VOLUME_REGION,
+        timeout: sandboxLifetime,
+        labels: {
+          "user-id": String(user.id),
+          "agent-id": String(agent.id),
+        },
+        env: {
+          HOME: USER_HOME,
+        },
+        secrets: {
+          ANTHROPIC_API_KEY: {
+            hosts: ["api.anthropic.com"],
+            value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+          },
+        },
+        volumes: {
+          [USER_HOME]: volumeSlug,
+        },
+      });
 
-  console.log(
-    `✨ Created worker sandbox ${sandbox.id} for agent ${agent.id} (${agent.agent_name})`,
+      sandboxDiag("info", "sandbox-create", {
+        agentId: agent.id,
+        sandboxId: sandbox.id,
+        volumeSlug,
+        attempt,
+        maxAttempts: 3,
+        durationMs: Date.now() - t0,
+      }, `Created new worker sandbox (timeout: ${sandboxLifetime})`);
+      await updateAgentSandboxId(agent.id, sandbox.id);
+      return { sandbox, reused: false };
+    } catch (err) {
+      createErr = err instanceof Error ? err.message : String(err);
+      sandboxDiag("error", "sandbox-create", {
+        agentId: agent.id,
+        volumeSlug,
+        attempt,
+        maxAttempts: 3,
+        error: createErr,
+        errorType: classifyError(createErr),
+      }, `Sandbox creation failed`);
+      // If the volume is locked, no point retrying
+      if (isSandboxLockedByAnother(createErr)) {
+        throw new Error(
+          `Cannot create sandbox for agent ${agent.id}: volume ${volumeSlug} is locked by another sandbox (${createErr}). Please retry in a few minutes.`,
+        );
+      }
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 2000 * attempt));
+      }
+    }
+  }
+  throw new Error(
+    `Failed to create sandbox for agent ${agent.id} (volume: ${volumeSlug}) after 3 attempts: ${createErr}`,
   );
-  await updateAgentSandboxId(agent.id, sandbox.id);
-  return { sandbox, reused: false };
 }
 
 /**
@@ -2009,6 +2347,7 @@ async function _dispatchSandboxTaskInner(
   executionId: number,
   tid: string,
 ): Promise<SandboxDispatchResult> {
+  const dispatchStartMs = Date.now();
   let sandbox: Sandbox | null = null;
   // Track whether the sandbox was reused (connected) vs newly created.
   // Used in error handling: only kill newly-created sandboxes on failure;
@@ -2017,24 +2356,40 @@ async function _dispatchSandboxTaskInner(
 
   try {
     const freshAgent = (await getAgentById(agent.id)) ?? agent;
+    logAgentState(
+      "dispatch-start",
+      freshAgent,
+      `Dispatch beginning for exec=${executionId} trigger=${trigger.type}`,
+    );
 
     // Fast path: if worker is healthy, just connect and enqueue — skip all init work.
     // The worker is already running, directories exist, scripts are written.
     // No DB lock needed: we're just connecting to a known-good sandbox.
     if (freshAgent.sandbox_id && hasFreshWorkerLease(freshAgent)) {
       try {
+        const t0 = Date.now();
         sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
         sandboxWasReused = true;
+
+        sandboxDiag("info", "fast-path-connect", {
+          agentId: agent.id,
+          sandboxId: freshAgent.sandbox_id,
+          executionId,
+          tid,
+          durationMs: Date.now() - t0,
+        }, "Fast path: connected to active worker sandbox");
 
         // Extend sandbox timeout on each new task dispatch to keep it alive
         try {
           await sandbox.extendTimeout("30m");
         } catch (extErr) {
-          console.error(
-            `⚠️ Failed to extend sandbox timeout (fast path): ${
-              extErr instanceof Error ? extErr.message : String(extErr)
-            }`,
-          );
+          sandboxDiag("warn", "fast-path-extend", {
+            agentId: agent.id,
+            sandboxId: freshAgent.sandbox_id,
+            executionId,
+            tid,
+            error: extErr instanceof Error ? extErr.message : String(extErr),
+          }, "Failed to extend sandbox timeout (fast path)");
         }
 
         const queueItem = buildQueueItem(
@@ -2075,9 +2430,14 @@ async function _dispatchSandboxTaskInner(
         const errMsg = fastErr instanceof Error
           ? fastErr.message
           : String(fastErr);
-        console.warn(
-          `[${tid}] Fast path failed: ${errMsg}`,
-        );
+        sandboxDiag("warn", "fast-path-failed", {
+          agentId: agent.id,
+          sandboxId: freshAgent.sandbox_id,
+          executionId,
+          tid,
+          error: errMsg,
+          errorType: classifyError(errMsg),
+        }, "Fast path failed, falling through to full init");
         sandbox = null;
         sandboxWasReused = false;
 
@@ -2157,6 +2517,13 @@ async function _dispatchSandboxTaskInner(
     // Full init path: acquire DB advisory lock to prevent cross-isolate races
     // during sandbox connect/create. Lock is held ONLY for the acquisition window,
     // then released before slow work (dir init, npm install, worker spawn).
+    sandboxDiag("info", "full-init-start", {
+      agentId: agent.id,
+      executionId,
+      tid,
+      durationMs: Date.now() - dispatchStartMs,
+    }, "Entering full init path (fast path unavailable or failed)");
+
     const client = new Client();
     const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
 
@@ -2174,14 +2541,32 @@ async function _dispatchSandboxTaskInner(
           ? rowToAgent(lockedRows[0])
           : freshAgent;
 
+        logAgentState(
+          "under-db-lock",
+          lockedAgent,
+          `State under DB lock for exec=${executionId}`,
+        );
+
         // Check for stale worker lease — kill old worker process, then clear state.
         // Must kill the old worker BEFORE spawning a replacement, otherwise two
         // workers will poll queue/pending/ concurrently and duplicate processing.
         let stale = false;
         let stalePidToKill: number | null = null;
         if (lockedAgent.sandbox_id && !hasFreshWorkerLease(lockedAgent)) {
-          console.log(
-            `[${tid}] Stale worker for agent ${agent.id}, killing old worker process + clearing state`,
+          sandboxDiag(
+            "warn",
+            "stale-worker",
+            {
+              agentId: agent.id,
+              sandboxId: lockedAgent.sandbox_id,
+              executionId,
+              tid,
+              extra: {
+                workerPid: lockedAgent.worker_pid ?? "none",
+                workerStatus: lockedAgent.worker_status,
+              },
+            },
+            "Stale worker detected, killing old worker process + clearing state",
           );
           // Kill only the specific stale worker PID — avoid blanket pkill which
           // could race with a replacement worker (even though we hold locks here,
@@ -2435,28 +2820,45 @@ async function _dispatchSandboxTaskInner(
     return { executionId, sandboxId };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
+    const totalMs = Date.now() - dispatchStartMs;
+    sandboxDiag("error", "dispatch-failed", {
+      agentId: agent.id,
+      executionId,
+      tid,
+      durationMs: totalMs,
+      error: errMsg,
+      errorType: classifyError(errMsg),
+      extra: {
+        sandboxWasReused,
+        hasSandbox: !!sandbox,
+        trigger: trigger.type,
+      },
+    }, "Dispatch failed — cleaning up and recording failure");
+
     // Only kill sandbox if we created a new one. Reused sandboxes may still
     // be serving other tasks — killing them would cause volume mount conflicts.
     if (sandbox && !sandboxWasReused) {
       try {
         await sandbox.kill();
       } catch (killErr) {
-        console.error(
-          `⚠️ Failed to kill sandbox on dispatch error: ${
-            killErr instanceof Error ? killErr.message : String(killErr)
-          }`,
-        );
+        sandboxDiag("error", "dispatch-cleanup-kill", {
+          agentId: agent.id,
+          executionId,
+          error: killErr instanceof Error ? killErr.message : String(killErr),
+        }, "Failed to kill newly-created sandbox during cleanup");
       }
     } else if (sandbox) {
       // Disconnect without killing — sandbox stays alive for other work
       try {
         await sandbox.close();
       } catch (closeErr) {
-        console.error(
-          `⚠️ Failed to close sandbox on dispatch error: ${
-            closeErr instanceof Error ? closeErr.message : String(closeErr)
-          }`,
-        );
+        sandboxDiag("error", "dispatch-cleanup-close", {
+          agentId: agent.id,
+          executionId,
+          error: closeErr instanceof Error
+            ? closeErr.message
+            : String(closeErr),
+        }, "Failed to close reused sandbox during cleanup");
       }
     }
     await updateExecutionSandboxId(executionId, null);
