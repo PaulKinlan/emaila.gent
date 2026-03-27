@@ -887,6 +887,24 @@ export async function updateScheduledTaskByTitle(
   return result.length > 0;
 }
 
+/**
+ * Get all active scheduled tasks for a specific agent.
+ * Returns pending and running tasks, ordered by next_run_at.
+ */
+export async function getAgentScheduledTasks(
+  agentId: number,
+): Promise<ScheduledTask[]> {
+  const result = await sql`
+    SELECT id, user_id, title, description, next_run_at, schedule_description,
+           is_recurring, status, created_at, updated_at
+    FROM scheduled_tasks
+    WHERE agent_id = ${agentId}
+      AND status IN ('pending', 'running')
+    ORDER BY next_run_at ASC
+  `;
+  return result as unknown as ScheduledTask[];
+}
+
 // ============ SANDBOX EXECUTION LOG ============
 
 export async function logSandboxExecution(opts: {

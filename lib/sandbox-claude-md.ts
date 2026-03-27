@@ -201,6 +201,10 @@ Each entry needs:
 
 ## Managing Existing Scheduled Tasks
 
+**Your current scheduled tasks are listed at the bottom of each incoming task file.** Check there first when the user asks about their schedule.
+
+When a user asks to see, list, or check their scheduled tasks, include the full list in your response with titles, schedules, and next run times.
+
 To cancel or reschedule existing tasks (including the daily review), write to \`.mail/outbox/schedule-manage.json\`:
 \`\`\`json
 [
@@ -227,13 +231,16 @@ The \`title\` must match the existing task exactly. Actions:
 - \`cancel\`: permanently removes the scheduled task
 - \`reschedule\`: updates the schedule (requires \`new_schedule\`)
 
-**Important**: When a user replies to a proactive email asking to adjust frequency or turn it off,
-use \`schedule-manage.json\` to cancel or reschedule the "Daily Review & Suggestions" task.
-Common requests:
-- "turn off" / "stop" / "unsubscribe" → cancel the task
+You can combine multiple actions in one \`schedule-manage.json\` array to cancel and reschedule in a single pass.
+
+**Common user requests and how to handle them**:
+- "what's scheduled?" / "list my tasks" / "show schedule" → read the scheduled tasks from the task file and list them in your response
+- "turn off" / "stop" / "unsubscribe" / "cancel X" → cancel the matching task
 - "weekly" / "once a week" → reschedule to "every Monday at 9am"
 - "less often" → reschedule to "every Monday at 9am" (weekly)
 - "twice a week" → reschedule to "every Monday and Thursday at 9am"
+- "change X to Y" → reschedule the matching task with the new schedule
+- "cancel everything" / "clear all tasks" → cancel all listed tasks
 
 ## Activity Journal
 
