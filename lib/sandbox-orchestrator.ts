@@ -63,6 +63,25 @@ export function isSandboxDefinitelyGone(errMsg: string): boolean {
   return DEFINITIVE_GONE_PATTERNS.some((p) => lower.includes(p));
 }
 
+/**
+ * Error messages indicating the sandbox/volume is locked by another sandbox.
+ * A 423 (RESOURCE_LOCKED) or WebSocket handshake error typically means another
+ * sandbox currently holds the volume mount. The stale sandbox_id should be
+ * cleared and the actual running sandbox discovered via the list API.
+ */
+const LOCKED_BY_ANOTHER_PATTERNS = [
+  "423",
+  "locked",
+  "resource_locked",
+  "handshake_error",
+  "sandbox_websocket_handshake",
+];
+
+export function isSandboxLockedByAnother(errMsg: string): boolean {
+  const lower = errMsg.toLowerCase();
+  return LOCKED_BY_ANOTHER_PATTERNS.some((p) => lower.includes(p));
+}
+
 // ============ RUNNING SANDBOX REGISTRY ============
 
 // Track sandboxes that are currently executing, keyed by execution ID.
@@ -1388,6 +1407,15 @@ async function connectOrCreateWorkerSandbox(
       );
       await clearAgentWorkerState(agent.id);
       await updateAgentSandboxId(agent.id, null);
+    } else if (isSandboxLockedByAnother(lastError)) {
+      // Volume is locked by a different sandbox (423/500 handshake errors).
+      // Clear the stale sandbox_id and fall through to findRunningSandboxForAgent()
+      // which will discover the actual running sandbox via the list API.
+      console.log(
+        `🔌 Sandbox ${agent.sandbox_id} appears locked by another sandbox (${lastError}), checking API for actual running sandbox`,
+      );
+      await clearAgentWorkerState(agent.id);
+      await updateAgentSandboxId(agent.id, null);
     } else {
       // Transient failure — don't create a competing sandbox with the same volume
       throw new Error(
@@ -1752,12 +1780,72 @@ async function _crossIsolateEnqueue(
         }
       }
     } else {
-      lastErr = "sandbox_id not yet set (other isolate still starting)";
+      // sandbox_id not in DB yet — the other isolate may have created the
+      // sandbox but not yet written the ID. Check the API directly.
       console.log(
         `[${tid}] Cross-isolate attempt ${
           attempt + 1
-        }/${CROSS_ISOLATE_RETRIES}: ${lastErr}`,
+        }/${CROSS_ISOLATE_RETRIES}: sandbox_id not in DB, checking API list`,
       );
+      const listClient = new Client();
+      const runningSandboxId = await findRunningSandboxForAgent(
+        listClient,
+        agent.id,
+      );
+      if (runningSandboxId) {
+        let apiSandbox: Sandbox | null = null;
+        try {
+          apiSandbox = await Sandbox.connect({ id: runningSandboxId });
+          const queueItem = buildQueueItem(
+            executionId,
+            freshAgent,
+            user,
+            task,
+            trigger,
+          );
+          await enqueueTaskFile(apiSandbox, queueItem);
+          await updateAgentSandboxId(agent.id, runningSandboxId);
+          await updateExecutionLiveState(executionId, {
+            status: "queued",
+            logOutput: `[${
+              new Date().toISOString()
+            }] Queued in sandbox ${runningSandboxId} (cross-isolate, API list discovery)\n`,
+          });
+          await updateExecutionSandboxId(executionId, runningSandboxId);
+          console.log(
+            `[${tid}] Enqueued task on sandbox ${runningSandboxId} discovered via API list (cross-isolate, attempt ${
+              attempt + 1
+            })`,
+          );
+          return { executionId, sandboxId: runningSandboxId };
+        } catch (apiErr) {
+          lastErr = apiErr instanceof Error ? apiErr.message : String(apiErr);
+          console.error(
+            `[${tid}] Cross-isolate API list fallback failed: ${lastErr}`,
+          );
+        } finally {
+          if (apiSandbox) {
+            try {
+              await apiSandbox.close();
+            } catch (closeErr) {
+              console.error(
+                `⚠️ Failed to close sandbox in cross-isolate API fallback: ${
+                  closeErr instanceof Error
+                    ? closeErr.message
+                    : String(closeErr)
+                }`,
+              );
+            }
+          }
+        }
+      } else {
+        lastErr = "sandbox_id not yet set (other isolate still starting)";
+        console.log(
+          `[${tid}] Cross-isolate attempt ${
+            attempt + 1
+          }/${CROSS_ISOLATE_RETRIES}: ${lastErr}`,
+        );
+      }
     }
 
     // Backoff before retry
@@ -1867,10 +1955,65 @@ async function _dispatchSandboxTaskInner(
           ? fastErr.message
           : String(fastErr);
         console.warn(
-          `[${tid}] Fast path failed (falling through to full init): ${errMsg}`,
+          `[${tid}] Fast path failed: ${errMsg}`,
         );
         sandbox = null;
         sandboxWasReused = false;
+
+        // If the fast path failed due to a locked/handshake error, the DB's
+        // sandbox_id is stale. Try the list API to find the actual running
+        // sandbox before falling through to the expensive full init path.
+        if (isSandboxLockedByAnother(errMsg)) {
+          const listClient = new Client();
+          const runningSandboxId = await findRunningSandboxForAgent(
+            listClient,
+            freshAgent.id,
+          );
+          if (runningSandboxId && runningSandboxId !== freshAgent.sandbox_id) {
+            try {
+              sandbox = await Sandbox.connect({ id: runningSandboxId });
+              sandboxWasReused = true;
+              try {
+                await sandbox.extendTimeout("30m");
+              } catch { /* best-effort */ }
+              const queueItem = buildQueueItem(
+                executionId,
+                freshAgent,
+                user,
+                task,
+                trigger,
+              );
+              await enqueueTaskFile(sandbox, queueItem);
+              await updateAgentSandboxId(freshAgent.id, runningSandboxId);
+              await updateExecutionLiveState(executionId, {
+                status: "queued",
+                logOutput: `[${
+                  new Date().toISOString()
+                }] Queued in sandbox ${runningSandboxId} (fast path recovery via API list)\n`,
+              });
+              await updateExecutionSandboxId(executionId, runningSandboxId);
+              console.log(
+                `[${tid}] Fast path recovery: enqueued on sandbox ${runningSandboxId} found via API list`,
+              );
+              const recoveredId = sandbox.id;
+              try {
+                await sandbox.close();
+              } catch { /* best-effort */ }
+              sandbox = null;
+              return { executionId, sandboxId: recoveredId };
+            } catch (recoveryErr) {
+              console.warn(
+                `[${tid}] Fast path API list recovery failed: ${
+                  recoveryErr instanceof Error
+                    ? recoveryErr.message
+                    : String(recoveryErr)
+                }`,
+              );
+              sandbox = null;
+              sandboxWasReused = false;
+            }
+          }
+        }
         // Fall through to full initialization path
       }
     }
@@ -2372,9 +2515,10 @@ export async function exposeSandboxFileBrowser(
       await sandbox
         .sh`FILE_SERVER_TOKEN=${token} FILE_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${FILE_SERVER_DIR}/file-server.mjs > /tmp/file-server.log 2>&1 & echo $! > /tmp/file-server.pid`;
     } catch (err) {
-      const message = `File browser setup failed starting file server process: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
+      const message =
+        `File browser setup failed starting file server process: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
       throw new Error(message, { cause: err });
     }
 
