@@ -45,15 +45,9 @@ export async function sendMagicLink(
         status: (row.status as "pending_verification" | "verified") ||
           "verified",
         is_admin: row.is_admin === true,
-        volume_slug: (row.volume_slug as string) || null,
-        volume_id: (row.volume_id as string) || null,
-        volume_region: (row.volume_region as string) || "ord",
-        sandbox_snapshot: (row.sandbox_snapshot as string) ||
-          "agent-toolchain-v1",
-        sandbox_id: (row.sandbox_id as string) || null,
         created_at: String(row.created_at),
         updated_at: String(row.updated_at),
-      };
+      } as UserV2;
     }
   }
 
@@ -106,8 +100,7 @@ export async function verifyMagicToken(
   const result = await sql`
     SELECT mt.user_id, mt.token, mt.expires_at, mt.used_at,
            u.id, u.email, u.name, u.status, u.is_admin,
-           u.volume_slug, u.volume_id, u.volume_region,
-           u.sandbox_snapshot, u.sandbox_id, u.created_at, u.updated_at
+           u.created_at, u.updated_at
     FROM magic_tokens mt
     JOIN users u ON mt.user_id = u.id
     WHERE mt.token = ${token} AND mt.used_at IS NULL AND mt.expires_at > NOW()
@@ -130,14 +123,9 @@ export async function verifyMagicToken(
     name: (row.name as string) || null,
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
-    volume_slug: (row.volume_slug as string) || null,
-    volume_id: (row.volume_id as string) || null,
-    volume_region: (row.volume_region as string) || "ord",
-    sandbox_snapshot: (row.sandbox_snapshot as string) || "agent-toolchain-v1",
-    sandbox_id: (row.sandbox_id as string) || null,
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
-  };
+  } as UserV2;
 
   return { sessionToken, user };
 }
@@ -217,14 +205,9 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
     name: (row.name as string) || null,
     status: (row.status as "pending_verification" | "verified") || "verified",
     is_admin: row.is_admin === true,
-    volume_slug: (row.volume_slug as string) || null,
-    volume_id: (row.volume_id as string) || null,
-    volume_region: (row.volume_region as string) || "ord",
-    sandbox_snapshot: (row.sandbox_snapshot as string) || "agent-toolchain-v1",
-    sandbox_id: (row.sandbox_id as string) || null,
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
-  };
+  } as UserV2;
 
   // Enforce cache size limit before inserting
   if (sessionCache.size >= MAX_CACHE_SIZE) {

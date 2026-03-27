@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -263,12 +263,19 @@ async function migrateSchema(tx: typeof sql) {
            OR COALESCE(max_turns_per_execution, 0) < 100)
   `;
 
-  // Migrate existing user volume/sandbox data into agents table (only when needed)
-  const [{ agent_count }] =
-    await tx`SELECT COUNT(*)::int AS agent_count FROM agents`;
-  if (agent_count === 0) {
-    await migrateUsersToAgents(tx);
-  }
+  // V10: Migrate ALL remaining user volume/sandbox data into agents table
+  // before dropping the columns. Run unconditionally — migrateUsersToAgents()
+  // is idempotent (INSERT ... ON CONFLICT DO NOTHING) and guards against
+  // already-dropped columns via information_schema check.
+  await migrateUsersToAgents(tx);
+
+  // V10: Drop legacy volume/sandbox columns from users table.
+  // These have been migrated to the agents table and are no longer used.
+  await tx`ALTER TABLE users DROP COLUMN IF EXISTS volume_slug`;
+  await tx`ALTER TABLE users DROP COLUMN IF EXISTS volume_id`;
+  await tx`ALTER TABLE users DROP COLUMN IF EXISTS volume_region`;
+  await tx`ALTER TABLE users DROP COLUMN IF EXISTS sandbox_snapshot`;
+  await tx`ALTER TABLE users DROP COLUMN IF EXISTS sandbox_id`;
 
   // Create indexes
   const indexes = [
@@ -298,6 +305,20 @@ async function migrateSchema(tx: typeof sql) {
  * Idempotent — only creates agent rows that don't already exist.
  */
 async function migrateUsersToAgents(tx: typeof sql) {
+  // Guard: skip if legacy columns have already been dropped (v10+)
+  const [{ col_exists }] = await tx`
+    SELECT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_name = 'users' AND column_name = 'volume_slug'
+    ) AS col_exists
+  `;
+  if (!col_exists) {
+    console.log(
+      `🔄 migrateUsersToAgents: legacy columns already dropped, skipping`,
+    );
+    return;
+  }
+
   const usersWithVolumes = await tx`
     SELECT id, volume_slug, volume_id, volume_region, sandbox_snapshot, sandbox_id
     FROM users
@@ -368,11 +389,6 @@ export interface UserV2 {
   daily_spend_limit_usd: number | null;
   execution_timeout_seconds: number | null;
   max_turns_per_execution: number | null;
-  volume_slug: string | null;
-  volume_id: string | null;
-  volume_region: string;
-  sandbox_snapshot: string;
-  sandbox_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -397,11 +413,6 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     max_turns_per_execution: row.max_turns_per_execution != null
       ? Number(row.max_turns_per_execution)
       : null,
-    volume_slug: (row.volume_slug as string) || null,
-    volume_id: (row.volume_id as string) || null,
-    volume_region: (row.volume_region as string) || "ord",
-    sandbox_snapshot: (row.sandbox_snapshot as string) || "agent-toolchain-v1",
-    sandbox_id: (row.sandbox_id as string) || null,
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
@@ -465,29 +476,6 @@ export async function updateUserRateLimit(
   await sql`
     UPDATE users SET rate_limit_per_hour = ${rateLimitPerHour}, updated_at = NOW()
     WHERE id = ${userId}
-  `;
-}
-
-export async function updateUserVolume(
-  userId: number,
-  volumeSlug: string,
-  volumeId: string,
-  region: string,
-) {
-  await sql`
-    UPDATE users
-    SET volume_slug = ${volumeSlug}, volume_id = ${volumeId},
-        volume_region = ${region}, updated_at = NOW()
-    WHERE id = ${userId}
-  `;
-}
-
-export async function updateUserSandboxId(
-  userId: number,
-  sandboxId: string | null,
-) {
-  await sql`
-    UPDATE users SET sandbox_id = ${sandboxId}, updated_at = NOW() WHERE id = ${userId}
   `;
 }
 
@@ -703,7 +691,6 @@ export async function getScheduledTasksDue(): Promise<
   (ScheduledTask & {
     user_email: string;
     user_name: string | null;
-    volume_slug: string | null;
     agent_id: number | null;
     agent_address: string | null;
     agent_name: string | null;
@@ -724,7 +711,6 @@ export async function getScheduledTasksDue(): Promise<
     RETURNING *,
       (SELECT email FROM users WHERE id = scheduled_tasks.user_id) as user_email,
       (SELECT name FROM users WHERE id = scheduled_tasks.user_id) as user_name,
-      (SELECT volume_slug FROM users WHERE id = scheduled_tasks.user_id) as volume_slug,
       (SELECT agent_address FROM agents WHERE id = scheduled_tasks.agent_id) as agent_address,
       (SELECT agent_name FROM agents WHERE id = scheduled_tasks.agent_id) as agent_name
   `;
@@ -741,7 +727,6 @@ export async function getScheduledTasksDue(): Promise<
     updated_at: String(row.updated_at),
     user_email: row.user_email as string,
     user_name: (row.user_name as string) || null,
-    volume_slug: (row.volume_slug as string) || null,
     agent_id: (row.agent_id as number) || null,
     agent_address: (row.agent_address as string) || null,
     agent_name: (row.agent_name as string) || null,
