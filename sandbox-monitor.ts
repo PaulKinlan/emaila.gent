@@ -165,20 +165,28 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
       // Only care about running orphans — stopped ones will be cleaned up by the API
       if (metadata.status !== "running") continue;
 
-      // Try to restore the sandbox_id reference on the agent instead of killing
+      // Try to restore the sandbox_id reference on the agent instead of killing.
+      // Only restore if the agent's current sandbox_id is missing or not in the
+      // healthy set — avoid overwriting a healthy reference with a stale orphan.
       const labelAgentId = labels["agent-id"]
         ? Number(labels["agent-id"])
         : null;
       if (labelAgentId) {
         try {
           const agent = await getAgentById(labelAgentId);
-          if (agent) {
+          if (agent && !accountedSandboxIds.has(agent.sandbox_id ?? "")) {
             console.log(
               `♻️ Restoring sandbox reference: agent ${labelAgentId} (${agent.agent_name}) → sandbox ${sandboxId}`,
             );
             await updateAgentSandboxId(labelAgentId, sandboxId);
             orphanCount++;
             continue;
+          } else if (agent) {
+            // Agent already has a healthy sandbox — this is a true duplicate.
+            // Kill the orphan to free the volume for the healthy sandbox.
+            console.log(
+              `🧹 Agent ${labelAgentId} (${agent.agent_name}) already has healthy sandbox ${agent.sandbox_id}, killing duplicate ${sandboxId}`,
+            );
           }
         } catch (restoreErr) {
           console.error(

@@ -263,12 +263,11 @@ async function migrateSchema(tx: typeof sql) {
            OR COALESCE(max_turns_per_execution, 0) < 100)
   `;
 
-  // Migrate existing user volume/sandbox data into agents table (only when needed)
-  const [{ agent_count }] =
-    await tx`SELECT COUNT(*)::int AS agent_count FROM agents`;
-  if (agent_count === 0) {
-    await migrateUsersToAgents(tx);
-  }
+  // V10: Migrate ALL remaining user volume/sandbox data into agents table
+  // before dropping the columns. Run unconditionally — migrateUsersToAgents()
+  // is idempotent (INSERT ... ON CONFLICT DO NOTHING) and guards against
+  // already-dropped columns via information_schema check.
+  await migrateUsersToAgents(tx);
 
   // V10: Drop legacy volume/sandbox columns from users table.
   // These have been migrated to the agents table and are no longer used.
