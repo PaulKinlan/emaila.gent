@@ -923,6 +923,86 @@ async function processScheduleManageRequest(
   }
 }
 
+// ============ COST ALERT THRESHOLDS ============
+
+const COST_ALERT_THRESHOLDS = [
+  { percent: 0.95, label: "95%" },
+  { percent: 0.80, label: "80%" },
+];
+
+/**
+ * Check if this execution's cost pushed the user past a spend alert threshold.
+ * Only sends an alert if the spend crossed the threshold with THIS execution
+ * (previousSpend < threshold <= currentSpend), so each threshold fires once.
+ */
+async function checkAndSendCostAlert(
+  userId: number,
+  executionCostUsd: number,
+  userEmail: string,
+  agentName: string,
+  agentAddress: string,
+): Promise<void> {
+  try {
+    const user = await getUserV2(userId);
+    if (!user) return;
+
+    const { spent, limit } = await checkDailySpendLimit(
+      userId,
+      user.daily_spend_limit_usd,
+    );
+
+    // No limit set means no alerting needed
+    if (limit === 0) return;
+
+    const previousSpend = spent - executionCostUsd;
+
+    for (const threshold of COST_ALERT_THRESHOLDS) {
+      const thresholdAmount = limit * threshold.percent;
+      // Did we just cross this threshold?
+      if (previousSpend < thresholdAmount && spent >= thresholdAmount) {
+        const spentStr = spent.toFixed(2);
+        const limitStr = limit.toFixed(2);
+        const remainingStr = Math.max(0, limit - spent).toFixed(2);
+
+        const subject =
+          `Spend alert: ${threshold.label} of daily limit reached`;
+        const text =
+          `You've used ${threshold.label} of your daily spend limit.\n\n` +
+          `Spent: $${spentStr} / $${limitStr}\n` +
+          `Remaining: $${remainingStr}\n\n` +
+          `When the limit is reached, new tasks will be held until the 24-hour window resets. ` +
+          `Recurring scheduled tasks will be deferred to their next run.`;
+        const html =
+          `<p>You've used <strong>${threshold.label}</strong> of your daily spend limit.</p>` +
+          `<table style="border-collapse:collapse;margin:12px 0;">` +
+          `<tr><td style="padding:4px 12px 4px 0;color:#666;">Spent</td><td style="padding:4px 0;"><strong>$${spentStr}</strong> / $${limitStr}</td></tr>` +
+          `<tr><td style="padding:4px 12px 4px 0;color:#666;">Remaining</td><td style="padding:4px 0;"><strong>$${remainingStr}</strong></td></tr>` +
+          `</table>` +
+          `<p style="color:#666;font-size:0.9em;">When the limit is reached, new tasks will be held until the 24-hour window resets. ` +
+          `Recurring scheduled tasks will be deferred to their next run.</p>`;
+
+        await sendEmail({
+          from: `${agentName} <${agentAddress}>`,
+          to: userEmail,
+          subject,
+          text,
+          html,
+        });
+        console.log(
+          `💰 Cost alert sent to ${userEmail}: ${threshold.label} of $${limitStr} limit (spent $${spentStr})`,
+        );
+        // Only send the highest threshold crossed (they're ordered high to low)
+        break;
+      }
+    }
+  } catch (err) {
+    console.error(
+      `💰 Failed to check/send cost alert for user ${userId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
 // ============ SANDBOX CALLBACK HANDLER ============
 
 /**
@@ -1087,6 +1167,21 @@ export async function handleSandboxCallback(
       payload.costUsd?.toFixed(4) ?? "unknown"
     } elapsed=${payload.elapsedMs}ms`,
   );
+
+  // --- Send cost alert if approaching daily spend limit ---
+
+  if (payload.costUsd != null && payload.costUsd > 0) {
+    const userEmail = execution.user_email as string;
+    const agentAddress = (execution.agent_address as string) || AGENT_EMAIL;
+    const agentName = (execution.agent_name as string) || "Agent";
+    await checkAndSendCostAlert(
+      execution.user_id as number,
+      payload.costUsd,
+      userEmail,
+      agentName,
+      agentAddress,
+    );
+  }
 
   // --- Handle scheduled task finalization ---
 
