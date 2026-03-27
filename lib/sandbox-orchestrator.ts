@@ -452,6 +452,7 @@ async function getOrCreateSandbox(
   );
 
   // Strategy 1: Try direct reconnect via stored sandbox_id
+  let volumeIsLocked = false;
   if (agent.sandbox_id) {
     try {
       console.log(
@@ -490,6 +491,9 @@ async function getOrCreateSandbox(
       console.warn(
         `⚠️ Could not reconnect to sandbox ${agent.sandbox_id} (agent ${agent.id}): ${errMsg}`,
       );
+      if (isSandboxLockedByAnother(errMsg)) {
+        volumeIsLocked = true;
+      }
       await updateAgentSandboxId(agent.id, null);
     }
   }
@@ -498,25 +502,48 @@ async function getOrCreateSandbox(
   // This catches cases where DB state is stale but the sandbox is still running.
   const existingId = await findRunningSandboxForAgent(client, agent.id);
   if (existingId) {
-    try {
-      const sandbox = await Sandbox.connect({ id: existingId });
-      console.log(
-        `♻️ Reconnected to sandbox ${existingId} found via API list for agent ${agent.id}`,
-      );
-      await updateAgentSandboxId(agent.id, existingId);
+    // Retry with backoff — 423 can be transient if another connection is releasing
+    let connectErr = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
-        await sandbox.extendTimeout(sandboxLifetime);
-      } catch {
-        console.log(`⏱️ Could not extend sandbox timeout`);
+        const sandbox = await Sandbox.connect({ id: existingId });
+        console.log(
+          `♻️ Reconnected to sandbox ${existingId} found via API list for agent ${agent.id} (attempt ${
+            attempt + 1
+          })`,
+        );
+        await updateAgentSandboxId(agent.id, existingId);
+        try {
+          await sandbox.extendTimeout(sandboxLifetime);
+        } catch {
+          console.log(`⏱️ Could not extend sandbox timeout`);
+        }
+        return { sandbox, isNew: false };
+      } catch (err) {
+        connectErr = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `⚠️ Found sandbox ${existingId} via API but connect attempt ${
+            attempt + 1
+          }/5 failed: ${connectErr}`,
+        );
+        if (isSandboxDefinitelyGone(connectErr)) break;
+        if (attempt < 4) {
+          await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+        }
       }
-      return { sandbox, isNew: false };
-    } catch (err) {
-      console.warn(
-        `⚠️ Found sandbox ${existingId} via API but connect failed: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+    }
+    // If the volume is locked and we can't connect, don't try to create a new
+    // sandbox — it will fail with the same 423 error.
+    if (volumeIsLocked || isSandboxLockedByAnother(connectErr)) {
+      throw new Error(
+        `Volume is locked by sandbox ${existingId} but cannot connect to it (${connectErr}). The sandbox may be shutting down — please retry in a few minutes.`,
       );
     }
+  } else if (volumeIsLocked) {
+    // Volume is locked but we can't find the locking sandbox via API
+    throw new Error(
+      `Volume is locked by another sandbox but it could not be found via API. The sandbox may be shutting down — please retry in a few minutes.`,
+    );
   }
 
   // Strategy 2: Create a new sandbox
@@ -1369,8 +1396,8 @@ async function connectOrCreateWorkerSandbox(
   volumeSlug: string,
 ): Promise<{ sandbox: Sandbox; reused: boolean }> {
   // Try to reconnect to existing sandbox with retries for transient failures
+  let lastError = "";
   if (agent.sandbox_id) {
-    let lastError = "";
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const sandbox = await Sandbox.connect({ id: agent.sandbox_id });
@@ -1425,22 +1452,55 @@ async function connectOrCreateWorkerSandbox(
 
   // Pre-creation check: see if a running sandbox already exists via API
   // This prevents creating duplicates when DB state is stale.
+  // Track whether we detected a 423 (volume locked) — if so, creating a new
+  // sandbox with the same volume will also fail, so we must not fall through.
+  let volumeIsLocked = false;
+  if (agent.sandbox_id && isSandboxLockedByAnother(lastError)) {
+    volumeIsLocked = true;
+  }
+
   const existingId = await findRunningSandboxForAgent(client, agent.id);
   if (existingId) {
-    try {
-      const sandbox = await Sandbox.connect({ id: existingId });
-      console.log(
-        `♻️ Reconnected to sandbox ${existingId} found via API list for agent ${agent.id}`,
-      );
-      await updateAgentSandboxId(agent.id, existingId);
-      return { sandbox, reused: true };
-    } catch (err) {
-      console.warn(
-        `⚠️ Found sandbox ${existingId} via API but connect failed: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+    // Retry with backoff — 423 can be transient if another connection is releasing
+    let connectErr = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const sandbox = await Sandbox.connect({ id: existingId });
+        console.log(
+          `♻️ Reconnected to sandbox ${existingId} found via API list for agent ${agent.id} (attempt ${
+            attempt + 1
+          })`,
+        );
+        await updateAgentSandboxId(agent.id, existingId);
+        return { sandbox, reused: true };
+      } catch (err) {
+        connectErr = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `⚠️ Found sandbox ${existingId} via API but connect attempt ${
+            attempt + 1
+          }/5 failed: ${connectErr}`,
+        );
+        // If the sandbox is definitively gone, stop retrying
+        if (isSandboxDefinitelyGone(connectErr)) break;
+        // Backoff: 2s, 4s, 6s, 8s
+        if (attempt < 4) {
+          await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+        }
+      }
+    }
+    // If the volume is locked and we can't connect to the running sandbox,
+    // creating a new sandbox will also fail. Throw a retryable error.
+    if (volumeIsLocked || isSandboxLockedByAnother(connectErr)) {
+      throw new Error(
+        `Volume is locked by sandbox ${existingId} but cannot connect to it (${connectErr}). The sandbox may be shutting down — please retry in a few minutes.`,
       );
     }
+  } else if (volumeIsLocked) {
+    // We know the volume is locked (423) but can't find the locking sandbox
+    // via API. Creating a new sandbox will fail. Throw a retryable error.
+    throw new Error(
+      `Volume is locked by another sandbox but it could not be found via API (${lastError}). The sandbox may be shutting down — please retry in a few minutes.`,
+    );
   }
 
   // Create new sandbox (only reached if no sandbox_id or sandbox definitively gone)
@@ -2017,47 +2077,62 @@ async function _dispatchSandboxTaskInner(
             freshAgent.id,
           );
           if (runningSandboxId && runningSandboxId !== freshAgent.sandbox_id) {
-            try {
-              sandbox = await Sandbox.connect({ id: runningSandboxId });
-              sandboxWasReused = true;
+            // Retry connecting to the found sandbox with backoff — 423 can be
+            // transient if the previous connection is being released.
+            for (let recAttempt = 0; recAttempt < 3; recAttempt++) {
               try {
-                await sandbox.extendTimeout("30m");
-              } catch { /* best-effort */ }
-              const queueItem = buildQueueItem(
-                executionId,
-                freshAgent,
-                user,
-                task,
-                trigger,
-              );
-              await enqueueTaskFile(sandbox, queueItem);
-              await updateAgentSandboxId(freshAgent.id, runningSandboxId);
-              await updateExecutionLiveState(executionId, {
-                status: "queued",
-                logOutput: `[${
-                  new Date().toISOString()
-                }] Queued in sandbox ${runningSandboxId} (fast path recovery via API list)\n`,
-              });
-              await updateExecutionSandboxId(executionId, runningSandboxId);
-              console.log(
-                `[${tid}] Fast path recovery: enqueued on sandbox ${runningSandboxId} found via API list`,
-              );
-              const recoveredId = sandbox.id;
-              try {
-                await sandbox.close();
-              } catch { /* best-effort */ }
-              sandbox = null;
-              return { executionId, sandboxId: recoveredId };
-            } catch (recoveryErr) {
-              console.warn(
-                `[${tid}] Fast path API list recovery failed: ${
-                  recoveryErr instanceof Error
-                    ? recoveryErr.message
-                    : String(recoveryErr)
-                }`,
-              );
-              sandbox = null;
-              sandboxWasReused = false;
+                sandbox = await Sandbox.connect({ id: runningSandboxId });
+                sandboxWasReused = true;
+                try {
+                  await sandbox.extendTimeout("30m");
+                } catch { /* best-effort */ }
+                const queueItem = buildQueueItem(
+                  executionId,
+                  freshAgent,
+                  user,
+                  task,
+                  trigger,
+                );
+                await enqueueTaskFile(sandbox, queueItem);
+                await updateAgentSandboxId(freshAgent.id, runningSandboxId);
+                await updateExecutionLiveState(executionId, {
+                  status: "queued",
+                  logOutput: `[${
+                    new Date().toISOString()
+                  }] Queued in sandbox ${runningSandboxId} (fast path recovery via API list)\n`,
+                });
+                await updateExecutionSandboxId(executionId, runningSandboxId);
+                console.log(
+                  `[${tid}] Fast path recovery: enqueued on sandbox ${runningSandboxId} found via API list (attempt ${
+                    recAttempt + 1
+                  })`,
+                );
+                const recoveredId = sandbox.id;
+                try {
+                  await sandbox.close();
+                } catch { /* best-effort */ }
+                sandbox = null;
+                return { executionId, sandboxId: recoveredId };
+              } catch (recoveryErr) {
+                const recErrMsg = recoveryErr instanceof Error
+                  ? recoveryErr.message
+                  : String(recoveryErr);
+                console.warn(
+                  `[${tid}] Fast path API list recovery attempt ${
+                    recAttempt + 1
+                  }/3 failed: ${recErrMsg}`,
+                );
+                sandbox = null;
+                sandboxWasReused = false;
+                // Don't retry if sandbox is definitively gone
+                if (isSandboxDefinitelyGone(recErrMsg)) break;
+                // Backoff before retry: 2s, 4s
+                if (recAttempt < 2) {
+                  await new Promise((r) =>
+                    setTimeout(r, 2000 * (recAttempt + 1))
+                  );
+                }
+              }
             }
           }
         }
