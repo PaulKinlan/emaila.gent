@@ -959,6 +959,8 @@ export async function handleSandboxCallback(
       workerSessionId: payload.workerSessionId ?? null,
       workerLastHeartbeatAt: nowIso,
     });
+    // Extend sandbox timeout on each heartbeat to keep it alive while worker is active
+    await extendSandboxTimeoutById(payload.sandboxId);
     return;
   }
 
@@ -1013,7 +1015,7 @@ export async function handleSandboxCallback(
       logOutput: payload.logChunk ?? "",
     });
     await updateExecutionSandboxId(executionId, payload.sandboxId);
-    // Extend sandbox timeout to 30m from now so long executions don't get killed
+    // Extend sandbox timeout to 10m from now; re-extended on each heartbeat
     await extendSandboxTimeoutById(payload.sandboxId);
     return;
   }
