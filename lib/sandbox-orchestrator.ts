@@ -1766,6 +1766,55 @@ async function _crossIsolateEnqueue(
             attempt + 1
           }/${CROSS_ISOLATE_RETRIES} failed: ${lastErr}`,
         );
+
+        // If the DB's sandbox_id is stale (locked/handshake error), try the
+        // list API to find the actual running sandbox.
+        if (isSandboxLockedByAnother(lastErr)) {
+          const lockClient = new Client();
+          const realId = await findRunningSandboxForAgent(
+            lockClient,
+            agent.id,
+          );
+          if (realId && realId !== freshAgent.sandbox_id) {
+            let realSandbox: Sandbox | null = null;
+            try {
+              realSandbox = await Sandbox.connect({ id: realId });
+              const queueItem = buildQueueItem(
+                executionId,
+                freshAgent,
+                user,
+                task,
+                trigger,
+              );
+              await enqueueTaskFile(realSandbox, queueItem);
+              await updateAgentSandboxId(agent.id, realId);
+              await updateExecutionLiveState(executionId, {
+                status: "queued",
+                logOutput: `[${
+                  new Date().toISOString()
+                }] Queued in sandbox ${realId} (cross-isolate, fixed stale ID via API list)\n`,
+              });
+              await updateExecutionSandboxId(executionId, realId);
+              console.log(
+                `[${tid}] Cross-isolate: fixed stale sandbox_id ${freshAgent.sandbox_id} → ${realId}`,
+              );
+              return { executionId, sandboxId: realId };
+            } catch (realErr) {
+              lastErr = realErr instanceof Error
+                ? realErr.message
+                : String(realErr);
+              console.error(
+                `[${tid}] Cross-isolate list API found ${realId} but connect/enqueue failed: ${lastErr}`,
+              );
+            } finally {
+              if (realSandbox) {
+                try {
+                  await realSandbox.close();
+                } catch { /* best-effort */ }
+              }
+            }
+          }
+        }
       } finally {
         if (sandbox) {
           try {
