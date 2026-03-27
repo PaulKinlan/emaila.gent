@@ -532,9 +532,15 @@ async function getOrCreateSandbox(
         }
       }
     }
-    // If the volume is locked and we can't connect, don't try to create a new
-    // sandbox — it will fail with the same 423 error.
-    if (volumeIsLocked || isSandboxLockedByAnother(connectErr)) {
+    // If the API-found sandbox is definitively gone (e.g. 404 during retries),
+    // the volume lock is no longer held — safe to fall through to create.
+    if (isSandboxDefinitelyGone(connectErr)) {
+      console.log(
+        `🔌 API-found sandbox ${existingId} is definitively gone, volume lock released — falling through to create`,
+      );
+      volumeIsLocked = false;
+    } else if (volumeIsLocked || isSandboxLockedByAnother(connectErr)) {
+      // Volume is still locked and we can't connect — creating will also fail.
       throw new Error(
         `Volume is locked by sandbox ${existingId} but cannot connect to it (${connectErr}). The sandbox may be shutting down — please retry in a few minutes.`,
       );
@@ -1461,7 +1467,8 @@ async function connectOrCreateWorkerSandbox(
 
   const existingId = await findRunningSandboxForAgent(client, agent.id);
   if (existingId) {
-    // Retry with backoff — 423 can be transient if another connection is releasing
+    // Retry with short backoff — this runs inside a DB advisory lock, so keep
+    // delays minimal to avoid holding the reserved connection too long.
     let connectErr = "";
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
@@ -1482,15 +1489,21 @@ async function connectOrCreateWorkerSandbox(
         );
         // If the sandbox is definitively gone, stop retrying
         if (isSandboxDefinitelyGone(connectErr)) break;
-        // Backoff: 2s, 4s, 6s, 8s
+        // Short backoff to avoid holding DB locks/connections for long periods
         if (attempt < 4) {
-          await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+          await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
         }
       }
     }
-    // If the volume is locked and we can't connect to the running sandbox,
-    // creating a new sandbox will also fail. Throw a retryable error.
-    if (volumeIsLocked || isSandboxLockedByAnother(connectErr)) {
+    // If the API-found sandbox is definitively gone, the volume lock is
+    // released — safe to fall through to create a new sandbox.
+    if (isSandboxDefinitelyGone(connectErr)) {
+      console.log(
+        `🔌 API-found sandbox ${existingId} is definitively gone, volume lock released — falling through to create`,
+      );
+      volumeIsLocked = false;
+    } else if (volumeIsLocked || isSandboxLockedByAnother(connectErr)) {
+      // Volume is still locked and we can't connect — creating will also fail.
       throw new Error(
         `Volume is locked by sandbox ${existingId} but cannot connect to it (${connectErr}). The sandbox may be shutting down — please retry in a few minutes.`,
       );
