@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -247,6 +247,8 @@ async function migrateSchema(tx: typeof sql) {
   // V8: Execution tracking columns
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS sandbox_id TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS stop_reason TEXT`;
+  // V11: Priority inbox — agent-assessed priority level for each execution
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS priority TEXT`;
 
   // Backfill worker_status for existing agents
   await tx`UPDATE agents SET worker_status = 'idle' WHERE worker_status IS NULL`;
@@ -923,6 +925,7 @@ export async function completeSandboxExecution(
     errorMessage?: string;
     logOutput?: string;
     stopReason?: string;
+    priority?: string;
   },
 ) {
   // Truncate log output to 1MB to avoid bloating the database
@@ -938,6 +941,7 @@ export async function completeSandboxExecution(
         error_message = ${result.errorMessage ?? null},
         log_output = ${logOutput},
         stop_reason = ${result.stopReason ?? null},
+        priority = ${result.priority ?? null},
         completed_at = NOW()
     WHERE id = ${executionId}
   `;

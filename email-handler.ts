@@ -76,6 +76,8 @@ export interface SandboxCallbackPayload {
     response: string;
     senderEmail?: string;
     subject?: string;
+    priority?: string;
+    priorityReason?: string;
   }>;
   scheduleRequests?: ScheduleRequest[];
   scheduleManages?: ScheduleManageRequest[];
@@ -1072,6 +1074,17 @@ export async function handleSandboxCallback(
   const existingLog = (execution.log_output as string) ?? "";
   const finalLog = `${existingLog}${payload.logChunk ?? ""}`;
 
+  // Determine overall priority from outbox responses (highest priority wins)
+  const priorityOrder = ["high", "normal", "low", "silent"];
+  const outboxPriorities = (payload.outboxResponses ?? [])
+    .map((r) => r.priority || "normal")
+    .filter((p) => priorityOrder.includes(p));
+  const overallPriority = outboxPriorities.length > 0
+    ? outboxPriorities.sort(
+      (a, b) => priorityOrder.indexOf(a) - priorityOrder.indexOf(b),
+    )[0]
+    : null;
+
   await completeSandboxExecution(executionId, {
     status: finalStatus,
     turns: payload.turns,
@@ -1080,6 +1093,7 @@ export async function handleSandboxCallback(
     errorMessage: payload.error,
     logOutput: finalLog,
     stopReason,
+    priority: overallPriority ?? undefined,
   });
 
   console.log(
@@ -1229,9 +1243,27 @@ export async function handleSandboxCallback(
 
   for (const outboxResp of outboxResponses) {
     const recipientEmail = outboxResp.senderEmail || userEmail;
-    const replySubject = outboxResp.subject
+    const responsePriority = outboxResp.priority || "normal";
+
+    // Silent priority: skip email entirely, just log
+    if (responsePriority === "silent") {
+      console.log(
+        `🔇 Skipping silent reply for execution ${executionId} (reason: ${
+          outboxResp.priorityReason || "agent marked silent"
+        })`,
+      );
+      continue;
+    }
+
+    // Apply priority prefix to subject
+    let replySubject = outboxResp.subject
       ? `Re: ${outboxResp.subject}`
       : `Re: ${currentSubject}`;
+    if (responsePriority === "high") {
+      replySubject = `[Important] ${replySubject}`;
+    } else if (responsePriority === "low") {
+      replySubject = `[Low Priority] ${replySubject}`;
+    }
 
     try {
       const htmlBody = await marked.parse(outboxResp.response);

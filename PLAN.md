@@ -93,7 +93,7 @@ users:
       scheduled it" or "your TODO has items from 2 weeks ago."
 - [ ] **Context window management** — As agent volumes grow, implement
       summarization and archival strategies so Claude's context stays focused.
-- [ ] **Priority inbox** — Agent triages incoming work, handles low-priority
+- [x] **Priority inbox** — Agent triages incoming work, handles low-priority
       items silently, escalates important things.
 - [ ] **Long-running task support** — For tasks that take multiple execution
       cycles (large code projects, multi-step research), maintain continuity

@@ -306,7 +306,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v10).
+Schema migrations are tracked in the `schema_version` table (current: v11).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -459,10 +459,12 @@ sandbox_executions (
   agent_id INTEGER REFERENCES agents(id),
   sandbox_id TEXT,                -- sandbox where execution ran
   stop_reason TEXT,               -- 'completed' | 'timeout' | 'error' | 'force_stopped'
+  priority TEXT,                  -- agent-assessed priority: 'high' | 'normal' | 'low' | 'silent'
   created_at TIMESTAMPTZ DEFAULT NOW(),
   completed_at TIMESTAMPTZ
 )
 -- Status 'queued' = dispatched to worker queue, waiting for worker to pick up.
+-- Priority: NULL or 'normal' = standard reply; 'high' = [Important] prefix; 'low' = [Low Priority] prefix; 'silent' = no email sent.
 ```
 
 #### email_dedup
@@ -498,7 +500,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 10. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 11. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)

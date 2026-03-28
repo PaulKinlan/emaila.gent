@@ -190,6 +190,34 @@ When writing response files:
 - If you need to send files, create them and list paths in the \`.files.json\`
 - Be efficient — don't over-explain unless asked
 
+### Response Priority
+
+You can control how your response is delivered by writing a priority file alongside your response:
+
+\`\`\`
+.mail/outbox/response-{id}.priority.json
+\`\`\`
+
+Format:
+\`\`\`json
+{
+  "priority": "low",
+  "reason": "Simple memory update, no actionable content"
+}
+\`\`\`
+
+Priority levels:
+- **high** — Urgent findings, time-sensitive information, errors the user must act on, completed high-stakes work. The email subject is prefixed with \`[Important]\`.
+- **normal** — Standard task responses. This is the default if you don't write a priority file.
+- **low** — Simple confirmations ("saved", "noted"), routine status updates, minor informational responses. The email subject is prefixed with \`[Low Priority]\` so users can filter.
+- **silent** — Pure housekeeping where the user didn't ask a question and there's nothing meaningful to report (e.g., filing a memory, updating TODO.md, workspace maintenance). **No email is sent.** The work is still logged in the execution history.
+
+**Guidelines:**
+- Default to \`normal\` if you're unsure — it's always safe to send a reply.
+- Use \`silent\` only when you're confident the user doesn't need or expect a response.
+- Use \`high\` sparingly — reserve it for genuinely important or time-sensitive information.
+- Use \`low\` for acknowledgments where the user benefits from knowing it was done but doesn't need to read a full reply.
+
 ## Scheduling Future Work
 
 The \`schedule.json\` file in your outbox is how you tell the system to wake you up later.

@@ -297,6 +297,21 @@ function triggerBadge(type: string): string {
   return `<span class="badge ${cls}">${escapeHtml(type)}</span>`;
 }
 
+function priorityBadge(priority: string | null): string {
+  if (!priority || priority === "normal") return "";
+  const cls = priority === "high"
+    ? "badge-error"
+    : priority === "silent"
+    ? "badge-pending"
+    : "badge-pending"; // low
+  const label = priority === "high"
+    ? "important"
+    : priority === "silent"
+    ? "silent"
+    : "low priority";
+  return ` <span class="badge ${cls}">${escapeHtml(label)}</span>`;
+}
+
 // deno-lint-ignore no-explicit-any
 function workerStatusBadge(agent: any): string {
   const ws = agent.worker_status as string;
@@ -612,7 +627,9 @@ export function dashboardContent(data: DashboardData): string {
           <td>${triggerBadge(e.trigger_type as string)}${
           agentBadge(e.agent_name as string | null)
         }${titleHint}</td>
-          <td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td>
+          <td>${statusBadge(e.status as string)}${liveIcon}${
+          priorityBadge(e.priority as string | null)
+        }${errorMsg}</td>
           <td class="mono">${turns}</td>
           <td class="mono">${elapsed}</td>
           <td class="mono">${cost}</td>
@@ -1091,7 +1108,9 @@ export function adminDashboardContent(data: AdminDashboardData): string {
         <td>${triggerBadge(e.trigger_type as string)}${
         agentBadge(e.agent_name as string | null)
       }${titleHint}</td>
-        <td>${statusBadge(e.status as string)}${liveIcon}${errorMsg}</td>
+        <td>${statusBadge(e.status as string)}${liveIcon}${
+        priorityBadge(e.priority as string | null)
+      }${errorMsg}</td>
         <td class="mono">${turns}</td>
         <td class="mono">${elapsed}</td>
         <td class="mono">${cost}</td>
@@ -1301,7 +1320,9 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
         : "";
       return `<tr><td>${triggerBadge(e.trigger_type as string)}</td><td>${
         statusBadge(e.status as string)
-      }${liveIcon}${errorMsg}</td><td class="mono">${turns}</td><td class="mono">${elapsed}</td><td class="mono">${cost}</td><td class="text-muted text-sm" title="${
+      }${liveIcon}${
+        priorityBadge(e.priority as string | null)
+      }${errorMsg}</td><td class="mono">${turns}</td><td class="mono">${elapsed}</td><td class="mono">${cost}</td><td class="text-muted text-sm" title="${
         escapeHtml(cAt)
       }"><a href="/admin/execution/${e.id}" class="exec-link">${
         timeAgo(cAt)
@@ -1602,6 +1623,7 @@ export function executionDetailPage(
   const sandboxId = (e.sandbox_id as string) || null;
   const taskTitle = (e.task_title as string) || null;
   const taskDescription = (e.task_description as string) || null;
+  const priority = (e.priority as string) || null;
 
   const liveIndicator = isLive
     ? `<span class="live-indicator"><span class="live-dot"></span> Live</span>`
@@ -1783,7 +1805,13 @@ export function executionDetailPage(
     }${agentBadge(agentName)}</td></tr>
         <tr><td class="text-muted">Turns</td><td class="mono">${turns}</td></tr>
         <tr><td class="text-muted">Duration</td><td class="mono">${elapsed}</td></tr>
-        <tr><td class="text-muted">Cost</td><td class="mono">${cost}</td></tr>
+        <tr><td class="text-muted">Cost</td><td class="mono">${cost}</td></tr>${
+      priority && priority !== "normal"
+        ? `\n        <tr><td class="text-muted">Priority</td><td>${
+          priorityBadge(priority)
+        }</td></tr>`
+        : ""
+    }
         <tr><td class="text-muted">Started</td><td class="text-sm">${
       createdAt ? new Date(createdAt).toLocaleString() : "—"
     }</td></tr>

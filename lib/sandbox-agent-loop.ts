@@ -884,6 +884,17 @@ async function writeTaskFile(item) {
   await writeFile(join(INBOX_DIR, filename), parts.join("\n"), "utf-8");
 }
 
+async function readResponsePriority(taskId) {
+  const VALID_PRIORITIES = ["high", "normal", "low", "silent"];
+  try {
+    const raw = await readFile(join(OUTBOX_DIR, "response-" + taskId + ".priority.json"), "utf-8");
+    const parsed = JSON.parse(raw);
+    const priority = (parsed.priority || "normal").toLowerCase();
+    if (!VALID_PRIORITIES.includes(priority)) return { priority: "normal" };
+    return { priority, reason: parsed.reason || null };
+  } catch { return { priority: "normal" }; }
+}
+
 async function readOutboxResponses(item) {
   const responses = [];
   try {
@@ -894,12 +905,16 @@ async function readOutboxResponses(item) {
       const content = (await readFile(join(OUTBOX_DIR, file), "utf-8")).trim();
       if (!content) continue;
       const match = file.match(/^response-(\d+)\.md$/);
+      const taskId = match ? match[1] : file;
+      const priorityInfo = await readResponsePriority(taskId);
       responses.push({
-        taskId: match ? match[1] : file,
+        taskId,
         senderEmail: item.senderEmail || "",
         subject: item.subject || item.title || "",
         response: content,
         replyMessageId: item.replyMessageId || null,
+        priority: priorityInfo.priority,
+        priorityReason: priorityInfo.reason,
       });
     }
   } catch { /* outbox may be empty */ }
