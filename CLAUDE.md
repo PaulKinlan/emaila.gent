@@ -149,7 +149,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 10)
+    schema.ts                  — Tables, migrations, query helpers (schema version 11)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -244,6 +244,7 @@ Communication between Deno Deploy and the sandbox is via files:
 - **Orchestrator → Sandbox**: writes task files to `.mail/inbox/`
 - **Sandbox → Orchestrator**: writes response files to `.mail/outbox/`
 - **Schedule requests**: agent writes `.mail/outbox/schedule.json`
+- **Continuation requests**: agent writes `.mail/outbox/continue.json`
 - **File attachments**: agent writes `.mail/outbox/response-{id}.files.json`
 
 ### 6. Sandbox Warm-Keep Strategy & Dispatch Design
@@ -306,7 +307,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v10).
+Schema migrations are tracked in the `schema_version` table (current: v11).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -446,7 +447,7 @@ scheduled_tasks (
 sandbox_executions (
   id SERIAL PRIMARY KEY,
   user_id INTEGER REFERENCES users(id),
-  trigger_type TEXT NOT NULL,     -- 'email' | 'scheduled_task' | 'admin' | 'voice'
+  trigger_type TEXT NOT NULL,     -- 'email' | 'scheduled_task' | 'admin' | 'voice' | 'continuation'
   trigger_id TEXT,
   status TEXT DEFAULT 'started',  -- 'queued' | 'started' | 'running' | 'success' | 'failure' | 'timeout'
   turns INTEGER,
@@ -459,10 +460,13 @@ sandbox_executions (
   agent_id INTEGER REFERENCES agents(id),
   sandbox_id TEXT,                -- sandbox where execution ran
   stop_reason TEXT,               -- 'completed' | 'timeout' | 'error' | 'force_stopped'
+  chain_id INTEGER REFERENCES sandbox_executions(id), -- first execution in chain (NULL if standalone)
+  chain_seq INTEGER DEFAULT 0,   -- sequence within chain (0 = first, 1 = first continuation, etc.)
   created_at TIMESTAMPTZ DEFAULT NOW(),
   completed_at TIMESTAMPTZ
 )
 -- Status 'queued' = dispatched to worker queue, waiting for worker to pick up.
+-- chain_id + chain_seq track multi-cycle task continuations (max 5 continuations per chain).
 ```
 
 #### email_dedup

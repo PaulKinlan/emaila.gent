@@ -51,6 +51,8 @@ import {
   deleteScheduledTaskAdmin,
   forceStopExecution,
   getAgentById,
+  getChainTotalCost,
+  getExecutionChain,
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
@@ -1544,9 +1546,22 @@ Rules:
 
       const isLive = execution.status === "queued" ||
         execution.status === "started" || execution.status === "running";
+
+      // Fetch chain data if this execution is part of a chain
+      const chainId = execution.chain_id as number | null;
+      let chainExecutions: Record<string, unknown>[] | undefined;
+      let chainTotalCost: number | undefined;
+      if (chainId != null) {
+        chainExecutions = await getExecutionChain(chainId);
+        const chainStats = await getChainTotalCost(chainId);
+        chainTotalCost = chainStats.total_cost;
+      }
+
       return htmlResponse(
         executionDetailPage({
           execution,
+          chainExecutions,
+          chainTotalCost,
           isLive,
           isAdmin: false,
           backUrl: "/dashboard",
@@ -1569,9 +1584,22 @@ Rules:
 
       const isLive = execution.status === "queued" ||
         execution.status === "started" || execution.status === "running";
+
+      // Fetch chain data if this execution is part of a chain
+      const chainId = execution.chain_id as number | null;
+      let chainExecutions: Record<string, unknown>[] | undefined;
+      let chainTotalCost: number | undefined;
+      if (chainId != null) {
+        chainExecutions = await getExecutionChain(chainId);
+        const chainStats = await getChainTotalCost(chainId);
+        chainTotalCost = chainStats.total_cost;
+      }
+
       return htmlResponse(
         executionDetailPage({
           execution,
+          chainExecutions,
+          chainTotalCost,
           isLive,
           isAdmin: true,
           backUrl: "/admin",

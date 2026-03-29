@@ -95,9 +95,10 @@ users:
       summarization and archival strategies so Claude's context stays focused.
 - [ ] **Priority inbox** — Agent triages incoming work, handles low-priority
       items silently, escalates important things.
-- [ ] **Long-running task support** — For tasks that take multiple execution
+- [x] **Long-running task support** — For tasks that take multiple execution
       cycles (large code projects, multi-step research), maintain continuity
-      across sandbox boots.
+      across sandbox boots. Agent writes `continue.json` to request automatic
+      continuation (up to 5 cycles per chain).
 - [ ] **Agent-to-agent communication** — Let agents on the same account message
       each other. Research agent finds something relevant to tasks agent,
       forwards it.

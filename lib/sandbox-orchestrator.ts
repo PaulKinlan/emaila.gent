@@ -386,6 +386,11 @@ export interface SandboxTaskInput {
   description: string;
   context?: string;
   inboundAttachments?: InboundAttachment[];
+  // Continuation fields — set when this is a continuation of a previous execution
+  continuationReason?: string;
+  continuationProgress?: string;
+  chainId?: number;
+  chainSeq?: number;
 }
 
 export interface FileAttachment {
@@ -1555,7 +1560,7 @@ export interface QueueTaskItem {
   executionId: number;
   agentId: number;
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin" | "voice";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice" | "continuation";
   triggerId: string | null;
   title: string;
   description: string;
@@ -1565,6 +1570,11 @@ export interface QueueTaskItem {
   enqueuedAt: string;
   scheduledTaskId: number | null;
   attachments: Array<{ filename: string; content: string }>;
+  // Continuation fields
+  chainId?: number | null;
+  chainSeq?: number;
+  continuationReason?: string;
+  continuationProgress?: string;
 }
 
 /** Result returned from dispatchSandboxTask. */
@@ -1629,6 +1639,10 @@ function buildQueueItem(
       ? Number(trigger.triggerId)
       : null,
     attachments: [],
+    chainId: task.chainId ?? null,
+    chainSeq: task.chainSeq ?? 0,
+    continuationReason: task.continuationReason,
+    continuationProgress: task.continuationProgress,
   };
 }
 
@@ -2092,7 +2106,7 @@ export async function dispatchSandboxTask(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "continuation";
     triggerId?: string | null;
   },
   baseUrl: string,
@@ -2105,6 +2119,8 @@ export async function dispatchSandboxTask(
     taskTitle: task.title,
     taskDescription: task.description,
     status: "queued",
+    chainId: task.chainId,
+    chainSeq: task.chainSeq,
   });
 
   const tid = `dispatch-${executionId}`;
@@ -2133,7 +2149,7 @@ async function _crossIsolateEnqueue(
   user: UserV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "continuation";
     triggerId?: string | null;
   },
   executionId: number,
@@ -2344,7 +2360,7 @@ async function _dispatchSandboxTaskInner(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "continuation";
     triggerId?: string | null;
   },
   baseUrl: string,

@@ -293,6 +293,8 @@ function triggerBadge(type: string): string {
     ? "badge-voice"
     : type === "email"
     ? "badge-email"
+    : type === "continuation"
+    ? "badge-running"
     : "badge-scheduled";
   return `<span class="badge ${cls}">${escapeHtml(type)}</span>`;
 }
@@ -1574,6 +1576,8 @@ export function adminUserDetailPage(data: AdminUserDetailData): string {
 
 interface ExecutionDetailData {
   execution: Record<string, unknown>;
+  chainExecutions?: Array<Record<string, unknown>>;
+  chainTotalCost?: number;
   isLive: boolean;
   isAdmin: boolean;
   backUrl: string;
@@ -1626,6 +1630,44 @@ export function executionDetailPage(
       escapeHtml(sandboxId)
     }</a></td></tr>`
     : "";
+
+  // Chain info
+  const chainId = e.chain_id as number | null;
+  const chainSeq = (e.chain_seq as number) ?? 0;
+  const chainExecutions = data.chainExecutions ?? [];
+  const chainTotalCost = data.chainTotalCost ?? null;
+
+  let chainRow = "";
+  if (chainId != null || chainSeq > 0) {
+    const chainLinks = chainExecutions.map((ce) => {
+      const ceId = ce.id as number;
+      const ceSeq = (ce.chain_seq as number) ?? 0;
+      const ceStatus = ce.status as string;
+      const isCurrent = ceId === id;
+      const statusCls = ceStatus === "success"
+        ? "badge-success"
+        : ceStatus === "failure" || ceStatus === "timeout"
+        ? "badge-error"
+        : ceStatus === "running" || ceStatus === "started"
+        ? "badge-running"
+        : "badge-pending";
+      if (isCurrent) {
+        return `<span class="badge ${statusCls}" style="font-weight: bold;">#${ceId} (cycle ${
+          ceSeq + 1
+        })</span>`;
+      }
+      const linkBase = isAdmin ? "/admin/execution/" : "/execution/";
+      return `<a href="${linkBase}${ceId}" style="text-decoration: none;"><span class="badge ${statusCls}">#${ceId} (cycle ${
+        ceSeq + 1
+      })</span></a>`;
+    }).join(" &rarr; ");
+
+    const costInfo = chainTotalCost != null
+      ? ` | Chain total: $${chainTotalCost.toFixed(4)}`
+      : "";
+    chainRow =
+      `<tr><td class="text-muted">Chain</td><td>${chainLinks}${costInfo}</td></tr>`;
+  }
 
   const logHtml = logOutput
     ? `<pre class="log-output" id="log-output">${escapeHtml(logOutput)}</pre>`
@@ -1790,6 +1832,7 @@ export function executionDetailPage(
         <tr><td class="text-muted">Completed</td><td class="text-sm">${
       completedAt ? new Date(completedAt).toLocaleString() : "—"
     }</td></tr>
+        ${chainRow}
         ${errorRow}
         ${sandboxRow}
       </table>

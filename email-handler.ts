@@ -23,6 +23,7 @@ import {
   countPendingEmails,
   deletePendingEmails,
   extractEmail,
+  getAgentById,
   getOrCreateAgent,
   getOrCreateUserV2,
   getPendingEmails,
@@ -80,6 +81,13 @@ export interface SandboxCallbackPayload {
   scheduleRequests?: ScheduleRequest[];
   scheduleManages?: ScheduleManageRequest[];
   fileAttachments?: FileAttachment[];
+  continueRequest?: {
+    reason: string;
+    progressSummary?: string | null;
+    estimatedRemainingCycles?: number | null;
+  } | null;
+  chainId?: number | null;
+  chainSeq?: number;
   reason?: string;
   // Diagnostic fields from execution_started (optional for backward compat)
   callbackConfigured?: boolean;
@@ -91,6 +99,7 @@ export interface SandboxCallbackPayload {
 const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
 const AGENT_EMAIL = `agent@${INBOUND_DOMAIN}`;
 const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
+const MAX_CONTINUATIONS_PER_CHAIN = 5;
 
 /**
  * Check if any of the To: addresses target our configured inbound domain.
@@ -1302,6 +1311,171 @@ ${htmlBody}
         `Failed to send reply for execution ${executionId}:`,
         error,
       );
+    }
+  }
+
+  // --- Handle continuation requests ---
+
+  if (payload.continueRequest && finalStatus === "success") {
+    const currentChainSeq = payload.chainSeq ?? 0;
+    const chainId = payload.chainId ?? executionId;
+
+    if (currentChainSeq >= MAX_CONTINUATIONS_PER_CHAIN) {
+      console.log(
+        `⛓️ Continuation denied for execution ${executionId}: max chain depth reached (${currentChainSeq}/${MAX_CONTINUATIONS_PER_CHAIN})`,
+      );
+    } else {
+      // Check daily spend and rate limits before continuing
+      const user = await getUserV2(userId);
+      if (!user) {
+        console.error(
+          `⛓️ Continuation failed: user ${userId} not found`,
+        );
+        return;
+      }
+
+      const spendCheck = await checkDailySpendLimit(
+        userId,
+        user.daily_spend_limit_usd,
+      );
+      if (!spendCheck.allowed) {
+        console.log(
+          `⛓️ Continuation denied for execution ${executionId}: daily spend limit reached ($${
+            spendCheck.spent.toFixed(2)
+          }/$${spendCheck.limit.toFixed(2)})`,
+        );
+        try {
+          await sendEmail({
+            from: `${agentName} <${agentAddress}>`,
+            to: userEmail,
+            subject: `Task paused: ${currentSubject}`,
+            replyTo: agentAddress,
+            text:
+              `I need more time to finish "${currentSubject}" but I've hit the daily spend limit. I'll continue when the limit resets.\n\n${
+                payload.continueRequest.progressSummary || ""
+              }`,
+          });
+        } catch (notifyErr) {
+          console.error(
+            `📧 Failed to send continuation-paused email:`,
+            notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+          );
+        }
+        return;
+      }
+
+      const rateCheck = await checkUserRateLimit(
+        userId,
+        user.rate_limit_per_hour,
+      );
+      if (!rateCheck.allowed) {
+        console.log(
+          `⛓️ Continuation denied for execution ${executionId}: rate limit reached`,
+        );
+        return;
+      }
+
+      // Get the agent to dispatch the continuation
+      const agent = await getAgentById(agentId);
+      if (!agent) {
+        console.error(
+          `⛓️ Continuation failed: agent ${agentId} not found`,
+        );
+        return;
+      }
+
+      // Send progress email if there's a summary
+      if (
+        payload.continueRequest.progressSummary && currentChainSeq > 0 &&
+        (triggerType === "email" || triggerType === "voice" ||
+          triggerType === "continuation")
+      ) {
+        try {
+          await sendEmail({
+            from: `${agentName} <${agentAddress}>`,
+            to: userEmail,
+            subject: `Progress: ${currentSubject}`,
+            replyTo: agentAddress,
+            text:
+              `I'm still working on "${currentSubject}" and need more time.\n\n${payload.continueRequest.progressSummary}\n\nThis is cycle ${
+                currentChainSeq + 1
+              } of up to ${
+                MAX_CONTINUATIONS_PER_CHAIN + 1
+              }. I'll email you when I'm done.`,
+          });
+        } catch (notifyErr) {
+          console.error(
+            `📧 Failed to send progress email:`,
+            notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+          );
+        }
+      }
+
+      // Build the continuation task description
+      const originalDescription = (execution.task_description as string) || "";
+      const continuationDescription = [
+        originalDescription,
+        `\n\n---\n\n## Previous Cycle Progress\n${
+          payload.continueRequest.progressSummary ||
+          "No progress summary provided."
+        }`,
+        `\nContinuation reason: ${payload.continueRequest.reason}`,
+      ].join("");
+
+      console.log(
+        `⛓️ Dispatching continuation ${
+          currentChainSeq + 1
+        }/${MAX_CONTINUATIONS_PER_CHAIN} for execution ${executionId} (chain=${chainId})`,
+      );
+
+      try {
+        await dispatchSandboxTask(
+          user,
+          agent,
+          {
+            title: currentSubject,
+            description: continuationDescription,
+            context: userEmail,
+            continuationReason: payload.continueRequest.reason,
+            continuationProgress: payload.continueRequest.progressSummary ??
+              undefined,
+            chainId,
+            chainSeq: currentChainSeq + 1,
+          },
+          {
+            type: "continuation",
+            triggerId: triggerId ?? null,
+          },
+          BASE_URL,
+        );
+        console.log(
+          `⛓️ Continuation dispatched for chain ${chainId}, seq ${
+            currentChainSeq + 1
+          }`,
+        );
+      } catch (contErr) {
+        console.error(
+          `⛓️ Failed to dispatch continuation for execution ${executionId}:`,
+          contErr instanceof Error ? contErr.message : String(contErr),
+        );
+        try {
+          await sendEmail({
+            from: `${agentName} <${agentAddress}>`,
+            to: userEmail,
+            subject: `Task continuation failed: ${currentSubject}`,
+            replyTo: agentAddress,
+            text:
+              `I tried to continue working on "${currentSubject}" but encountered an error:\n\n${
+                contErr instanceof Error ? contErr.message : String(contErr)
+              }\n\n${payload.continueRequest.progressSummary || ""}`,
+          });
+        } catch (notifyErr) {
+          console.error(
+            `📧 Failed to send continuation-failure email:`,
+            notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+          );
+        }
+      }
     }
   }
 }

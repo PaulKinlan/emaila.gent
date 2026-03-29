@@ -107,7 +107,8 @@ When you wake up for a work cycle:
      }
    ]
    \`\`\`
-7. **Exit** when all work is done. You will wake up again when needed.
+7. **Request continuation** if the task is too large: write \`continue.json\` to \`.mail/outbox/\` (see "Long-Running Tasks" section)
+8. **Exit** when all work is done. You will wake up again when needed.
 
 ## Memory Organization
 
@@ -198,6 +199,33 @@ Each entry needs:
 - \`description\`: What to do when it fires
 - \`schedule\`: Natural language time — "tomorrow at 9am", "every Monday at 8am", "in 2 hours"
 - \`is_recurring\`: true for repeating tasks, false for one-time
+
+## Long-Running Tasks (Continuation)
+
+If a task is too large to complete in a single execution cycle, you can request a continuation:
+
+Write \`.mail/outbox/continue.json\`:
+\`\`\`json
+{
+  "reason": "Still analyzing the repository - 3 of 8 modules reviewed",
+  "progress_summary": "Completed: auth module, API routes, middleware. Remaining: database layer, tests, CI, deployment, docs."
+}
+\`\`\`
+
+Fields:
+- \`reason\` (required): Why you need more time
+- \`progress_summary\` (optional): What you've done so far — this gets sent to the user as a progress email
+
+The system will automatically dispatch a new execution cycle for you (up to 5 continuations per task chain). Before requesting a continuation:
+
+1. **Save your progress**: Update \`TODO.md\`, write partial results to your workspace, update \`memories/\`
+2. **Be specific**: Describe what's done and what remains so your next cycle can pick up efficiently
+3. **Still write a response**: You can write both a partial response to \`.mail/outbox/response-{id}.md\` AND request a continuation. The partial response gets emailed as a progress update.
+
+**When NOT to use continuation**:
+- If the task is done — just write the response and exit
+- If you're stuck and need user input — write a response asking for clarification instead
+- For simple tasks that don't need multiple cycles
 
 ## Managing Existing Scheduled Tasks
 

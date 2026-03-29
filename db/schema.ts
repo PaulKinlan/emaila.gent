@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -263,6 +263,10 @@ async function migrateSchema(tx: typeof sql) {
            OR COALESCE(max_turns_per_execution, 0) < 100)
   `;
 
+  // V11: Long-running task continuation — chain tracking columns
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS chain_id INTEGER REFERENCES sandbox_executions(id)`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS chain_seq INTEGER DEFAULT 0`;
+
   // V10: Migrate ALL remaining user volume/sandbox data into agents table
   // before dropping the columns. Run unconditionally — migrateUsersToAgents()
   // is idempotent (INSERT ... ON CONFLICT DO NOTHING) and guards against
@@ -291,6 +295,7 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_agents_address ON agents(agent_address)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_worker_status ON agents(worker_status) WHERE worker_status IN ('starting', 'running', 'stopping')`,
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_active ON sandbox_executions(status) WHERE status IN ('queued', 'started', 'running')`,
+    `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_chain ON sandbox_executions(chain_id) WHERE chain_id IS NOT NULL`,
   ];
 
   for (const idx of indexes) {
@@ -1581,12 +1586,14 @@ export async function getStaleWorkerAgents(
  */
 export async function logSandboxExecutionWithStatus(opts: {
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin" | "voice";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice" | "continuation";
   triggerId?: string;
   agentId?: number;
   taskTitle?: string;
   taskDescription?: string;
   status?: string;
+  chainId?: number;
+  chainSeq?: number;
 }): Promise<number> {
   const truncatedTaskTitle = opts.taskTitle
     ? opts.taskTitle.slice(0, 1_000)
@@ -1596,13 +1603,57 @@ export async function logSandboxExecutionWithStatus(opts: {
     : null;
   const status = opts.status || "started";
   const result = await sql`
-    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description, status)
+    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description, status, chain_id, chain_seq)
     VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${
     opts.agentId ?? null
-  }, ${truncatedTaskTitle}, ${truncatedTaskDescription}, ${status})
+  }, ${truncatedTaskTitle}, ${truncatedTaskDescription}, ${status}, ${
+    opts.chainId ?? null
+  }, ${opts.chainSeq ?? 0})
     RETURNING id
   `;
-  return result[0].id as number;
+  const executionId = result[0].id as number;
+  // For the first execution in a chain, set chain_id to self
+  if (opts.chainId == null && opts.chainSeq === undefined) {
+    // Not part of a chain — leave chain_id null
+  }
+  return executionId;
+}
+
+/**
+ * Get all executions in a chain, ordered by sequence.
+ */
+export async function getExecutionChain(
+  chainId: number,
+): Promise<Record<string, unknown>[]> {
+  return await sql`
+    SELECT id, status, turns, cost_usd, elapsed_ms, chain_seq, stop_reason, created_at, completed_at
+    FROM sandbox_executions
+    WHERE chain_id = ${chainId} OR id = ${chainId}
+    ORDER BY chain_seq ASC
+  `;
+}
+
+/**
+ * Get the total cost of all executions in a chain.
+ */
+export async function getChainTotalCost(
+  chainId: number,
+): Promise<
+  { total_cost: number; total_turns: number; execution_count: number }
+> {
+  const [row] = await sql`
+    SELECT
+      COALESCE(SUM(cost_usd), 0) AS total_cost,
+      COALESCE(SUM(turns), 0) AS total_turns,
+      COUNT(*) AS execution_count
+    FROM sandbox_executions
+    WHERE chain_id = ${chainId} OR id = ${chainId}
+  `;
+  return {
+    total_cost: row.total_cost as number,
+    total_turns: row.total_turns as number,
+    execution_count: row.execution_count as number,
+  };
 }
 
 /**

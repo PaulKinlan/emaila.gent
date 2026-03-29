@@ -449,6 +449,7 @@ async function main() {
   parts.push("After completing the main work:");
   parts.push("1. **Activity journal**: Append a single JSON line to .agent-journal/activity-log.jsonl summarizing this cycle: {timestamp, trigger (email or scheduled_task), summary, topics (lowercase tags), actions (files touched), pending_items}. Keep it concise.");
   parts.push("2. **Workspace adaptation**: Briefly consider whether this cycle revealed patterns worth adapting to (new directories, updated workflows in CLAUDE.md, scripts to automate recurring work). Make any small adaptations that would improve future cycles.");
+  parts.push("3. **Continuation**: If the task is too large to finish in this cycle, save your progress and write continue.json to .mail/outbox/ (see CLAUDE.md for format).");
   parts.push("When done, exit.");
 
   const userPrompt = parts.join("\\n\\n");
@@ -870,7 +871,27 @@ async function writeTaskFile(item) {
 
   parts.push(item.description || "");
 
-  if (item.triggerType === "email" || item.triggerType === "voice") {
+  if (item.triggerType === "continuation") {
+    parts.push("");
+    parts.push("## Continuation Context");
+    parts.push("This is continuation " + ((item.chainSeq || 0) + 1) + " of a multi-cycle task (max 5 continuations).");
+    if (item.continuationReason) {
+      parts.push("Previous cycle ended because: " + item.continuationReason);
+    }
+    if (item.continuationProgress) {
+      parts.push("");
+      parts.push("### Previous Progress");
+      parts.push(item.continuationProgress);
+    }
+    parts.push("");
+    parts.push("---");
+    parts.push("");
+    parts.push("Continue from where you left off. Check your workspace, TODO.md, and memories for state you saved during the previous cycle.");
+    parts.push("");
+    parts.push("Reply by writing your response to a file in .mail/outbox/ named response-" + taskId + ".md");
+    parts.push("If you need more cycles, write continue.json to .mail/outbox/ with {\"reason\": \"...\", \"progress_summary\": \"...\"}");
+    parts.push("If you want to attach files in your reply, write response-" + taskId + ".files.json to .mail/outbox/");
+  } else if (item.triggerType === "email" || item.triggerType === "voice") {
     parts.push("");
     parts.push("---");
     parts.push("");
@@ -879,6 +900,7 @@ async function writeTaskFile(item) {
     parts.push("If the user is asking you to schedule something, write schedule.json to .mail/outbox/");
     parts.push("If you need to manage existing scheduled tasks, write schedule-manage.json to .mail/outbox/");
     parts.push("If you want to attach files in your reply, write response-" + taskId + ".files.json to .mail/outbox/");
+    parts.push("If this task is too large for a single cycle, write continue.json to .mail/outbox/ with {\"reason\": \"...\", \"progress_summary\": \"...\"}");
   }
 
   await writeFile(join(INBOX_DIR, filename), parts.join("\n"), "utf-8");
@@ -918,6 +940,21 @@ async function readScheduleManages() {
     const raw = await readFile(join(OUTBOX_DIR, "schedule-manage.json"), "utf-8");
     return JSON.parse(raw);
   } catch { return []; }
+}
+
+async function readContinuationRequest() {
+  try {
+    const raw = await readFile(join(OUTBOX_DIR, "continue.json"), "utf-8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.reason === "string") {
+      return {
+        reason: parsed.reason.slice(0, 1000),
+        progressSummary: typeof parsed.progress_summary === "string" ? parsed.progress_summary.slice(0, 5000) : null,
+        estimatedRemainingCycles: typeof parsed.estimated_remaining_cycles === "number" ? parsed.estimated_remaining_cycles : null,
+      };
+    }
+    return null;
+  } catch { return null; }
 }
 
 async function readFileAttachments(item) {
@@ -1056,6 +1093,7 @@ async function runExecution(item, processingPath) {
   const scheduleRequests = await readScheduleRequests();
   const scheduleManages = await readScheduleManages();
   const fileAttachments = await readFileAttachments(item);
+  const continueRequest = await readContinuationRequest();
   const errorMessage = cycleResult?.error || null;
   const stopReasonVal = cycleResult?.stop_reason || (exitCode === 124 ? "timeout" : exitCode === 0 ? "completed" : "error");
   const elapsedMs = cycleResult?.elapsed_ms || (Date.now() - executionStart);
@@ -1079,6 +1117,9 @@ async function runExecution(item, processingPath) {
     scheduleRequests,
     scheduleManages,
     fileAttachments,
+    continueRequest: success ? continueRequest : null,
+    chainId: item.chainId ?? null,
+    chainSeq: item.chainSeq ?? 0,
     error: errorMessage,
     logChunk: consumeExecutionLogChunk(),
     message: success
