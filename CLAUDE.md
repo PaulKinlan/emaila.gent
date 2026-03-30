@@ -245,6 +245,18 @@ Communication between Deno Deploy and the sandbox is via files:
 - **Sandbox → Orchestrator**: writes response files to `.mail/outbox/`
 - **Schedule requests**: agent writes `.mail/outbox/schedule.json`
 - **File attachments**: agent writes `.mail/outbox/response-{id}.files.json`
+- **Inter-agent messages**: agent writes `.mail/outbox/agent-messages.json`
+
+#### Agent-to-Agent Communication
+
+Agents owned by the same user can send messages to each other via the outbox.
+The agent writes `.mail/outbox/agent-messages.json` containing an array of
+messages, each with `to` (target agent address), `subject`, and `message`
+fields. The callback handler dispatches each message as a task to the target
+agent using `trigger_type: 'agent_message'`. Target agent responses are emailed
+to the user, not back to the source agent. Messages are capped at 3 per
+execution and subject to user rate limits and daily spend caps. Agents learn
+about siblings via a section in their CLAUDE.md populated at volume init.
 
 ### 6. Sandbox Warm-Keep Strategy & Dispatch Design
 
@@ -446,7 +458,7 @@ scheduled_tasks (
 sandbox_executions (
   id SERIAL PRIMARY KEY,
   user_id INTEGER REFERENCES users(id),
-  trigger_type TEXT NOT NULL,     -- 'email' | 'scheduled_task' | 'admin' | 'voice'
+  trigger_type TEXT NOT NULL,     -- 'email' | 'scheduled_task' | 'admin' | 'voice' | 'agent_message'
   trigger_id TEXT,
   status TEXT DEFAULT 'started',  -- 'queued' | 'started' | 'running' | 'success' | 'failure' | 'timeout'
   turns INTEGER,

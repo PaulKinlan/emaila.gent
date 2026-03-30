@@ -866,11 +866,14 @@ async function writeTaskFile(item) {
   } else if (item.triggerType === "voice") {
     parts.push("## Voice Task from: " + (item.senderEmail || ""));
     parts.push("");
+  } else if (item.triggerType === "agent_message") {
+    parts.push("## Message from sibling agent");
+    parts.push("");
   }
 
   parts.push(item.description || "");
 
-  if (item.triggerType === "email" || item.triggerType === "voice") {
+  if (item.triggerType === "email" || item.triggerType === "voice" || item.triggerType === "agent_message") {
     parts.push("");
     parts.push("---");
     parts.push("");
@@ -879,6 +882,10 @@ async function writeTaskFile(item) {
     parts.push("If the user is asking you to schedule something, write schedule.json to .mail/outbox/");
     parts.push("If you need to manage existing scheduled tasks, write schedule-manage.json to .mail/outbox/");
     parts.push("If you want to attach files in your reply, write response-" + taskId + ".files.json to .mail/outbox/");
+    if (item.triggerType === "agent_message") {
+      parts.push("");
+      parts.push("Note: This message was sent by a sibling agent. Your response will be emailed to the user (not back to the source agent).");
+    }
   }
 
   await writeFile(join(INBOX_DIR, filename), parts.join("\n"), "utf-8");
@@ -917,6 +924,18 @@ async function readScheduleManages() {
   try {
     const raw = await readFile(join(OUTBOX_DIR, "schedule-manage.json"), "utf-8");
     return JSON.parse(raw);
+  } catch { return []; }
+}
+
+async function readAgentMessages() {
+  try {
+    const raw = await readFile(join(OUTBOX_DIR, "agent-messages.json"), "utf-8");
+    const messages = JSON.parse(raw);
+    if (!Array.isArray(messages)) return [];
+    // Validate and cap at 3 messages per execution
+    return messages.slice(0, 3).filter(
+      (m) => m && typeof m.to === "string" && typeof m.subject === "string" && typeof m.message === "string"
+    );
   } catch { return []; }
 }
 
@@ -1055,6 +1074,7 @@ async function runExecution(item, processingPath) {
   const outboxResponses = await readOutboxResponses(item);
   const scheduleRequests = await readScheduleRequests();
   const scheduleManages = await readScheduleManages();
+  const agentMessages = await readAgentMessages();
   const fileAttachments = await readFileAttachments(item);
   const errorMessage = cycleResult?.error || null;
   const stopReasonVal = cycleResult?.stop_reason || (exitCode === 124 ? "timeout" : exitCode === 0 ? "completed" : "error");
@@ -1078,6 +1098,7 @@ async function runExecution(item, processingPath) {
     outboxResponses,
     scheduleRequests,
     scheduleManages,
+    agentMessages,
     fileAttachments,
     error: errorMessage,
     logChunk: consumeExecutionLogChunk(),

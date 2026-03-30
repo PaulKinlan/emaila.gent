@@ -891,7 +891,7 @@ export async function updateScheduledTaskByTitle(
 
 export async function logSandboxExecution(opts: {
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin" | "voice";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice" | "agent_message";
   triggerId?: string;
   agentId?: number;
   taskTitle?: string;
@@ -1581,7 +1581,7 @@ export async function getStaleWorkerAgents(
  */
 export async function logSandboxExecutionWithStatus(opts: {
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin" | "voice";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice" | "agent_message";
   triggerId?: string;
   agentId?: number;
   taskTitle?: string;

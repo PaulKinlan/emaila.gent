@@ -21,6 +21,7 @@ import {
   completeSandboxExecution,
   failOrphanedExecutionsForAgent,
   getAgentById,
+  getUserAgents,
   hasActiveExecutionsForAgent,
   logSandboxExecution,
   logSandboxExecutionWithStatus,
@@ -831,10 +832,25 @@ async function initializeVolume(
   user: UserV2,
   agent: AgentV2,
 ) {
+  // Fetch sibling agents for inter-agent communication awareness
+  let siblingAgents: Array<{ agentName: string; agentAddress: string }> = [];
+  try {
+    const allAgents = await getUserAgents(user.id);
+    siblingAgents = allAgents
+      .filter((a) => a.id !== agent.id)
+      .map((a) => ({ agentName: a.agent_name, agentAddress: a.agent_address }));
+  } catch (err) {
+    console.error(
+      `⚠️ Failed to fetch sibling agents for user ${user.id}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
   const claudeMd = buildSandboxClaudeMd({
     userName: user.name || undefined,
     agentName: agent.agent_name,
     agentAddress: agent.agent_address,
+    siblingAgents,
   });
   await sandbox.fs.writeTextFile(`${USER_HOME}/CLAUDE.md`, claudeMd);
 
@@ -929,7 +945,7 @@ export async function preCreateExecution(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "agent_message";
     id?: string;
   },
 ): Promise<number> {
@@ -948,7 +964,7 @@ export async function executeSandboxTask(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "agent_message";
     id?: string;
   },
   retryCount = 0,
@@ -1555,7 +1571,13 @@ export interface QueueTaskItem {
   executionId: number;
   agentId: number;
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin" | "voice";
+  triggerType:
+    | "email"
+    | "scheduled_task"
+    | "admin"
+    | "voice"
+    | "agent_message"
+    | "agent_message";
   triggerId: string | null;
   title: string;
   description: string;
@@ -2092,7 +2114,13 @@ export async function dispatchSandboxTask(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type:
+      | "email"
+      | "scheduled_task"
+      | "admin"
+      | "voice"
+      | "agent_message"
+      | "agent_message";
     triggerId?: string | null;
   },
   baseUrl: string,
@@ -2133,7 +2161,7 @@ async function _crossIsolateEnqueue(
   user: UserV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "agent_message";
     triggerId?: string | null;
   },
   executionId: number,
@@ -2344,7 +2372,7 @@ async function _dispatchSandboxTaskInner(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "agent_message";
     triggerId?: string | null;
   },
   baseUrl: string,

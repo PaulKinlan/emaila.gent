@@ -98,7 +98,7 @@ users:
 - [ ] **Long-running task support** — For tasks that take multiple execution
       cycles (large code projects, multi-step research), maintain continuity
       across sandbox boots.
-- [ ] **Agent-to-agent communication** — Let agents on the same account message
+- [x] **Agent-to-agent communication** — Let agents on the same account message
       each other. Research agent finds something relevant to tasks agent,
       forwards it.
 
