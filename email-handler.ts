@@ -8,7 +8,7 @@
  * 4. If verified: write to sandbox inbox, run agent, email response back
  */
 
-import { marked } from "marked";
+import { formatEmailHtml } from "./lib/email-formatter.ts";
 import {
   addScheduledTask,
   AgentLimitError,
@@ -1234,24 +1234,7 @@ export async function handleSandboxCallback(
       : `Re: ${currentSubject}`;
 
     try {
-      const htmlBody = await marked.parse(outboxResp.response);
-      const htmlWrapped = `<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 680px; margin: 0 auto; padding: 16px;">
-<style>
-  pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
-  code { background: #f4f4f4; padding: 2px 5px; border-radius: 3px; font-size: 0.9em; }
-  pre code { background: none; padding: 0; }
-  blockquote { border-left: 3px solid #ccc; margin-left: 0; padding-left: 12px; color: #666; }
-  a { color: #0066cc; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
-  th { background: #f4f4f4; }
-  img { max-width: 100%; height: auto; }
-  h1, h2, h3 { margin-top: 1.2em; margin-bottom: 0.4em; }
-</style>
-${htmlBody}
-</body></html>`;
+      const htmlWrapped = await formatEmailHtml(outboxResp.response);
 
       const emailOpts: Parameters<typeof sendEmail>[0] = {
         from: fromAddr,
