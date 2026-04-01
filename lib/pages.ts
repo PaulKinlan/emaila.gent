@@ -11,6 +11,7 @@ import {
   type SandboxSnapshot,
   type UserV2,
 } from "../db/schema.ts";
+import { listTemplates } from "./agent-templates.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 const DENO_CONSOLE_SANDBOX_URL = Deno.env.get("DENO_CONSOLE_SANDBOX_URL") ??
@@ -747,12 +748,48 @@ export function dashboardContent(data: DashboardData): string {
       </div>`;
   }
 
+  const templates = listTemplates();
+  const templateOptions = templates
+    .map(
+      (t) =>
+        `<option value="${escapeHtml(t.slug)}" data-address="${
+          escapeHtml(t.suggestedAddress)
+        }">${escapeHtml(t.name)} — ${escapeHtml(t.description)}</option>`,
+    )
+    .join("");
+
+  const createAgentForm = agents.length < MAX_AGENTS_PER_USER
+    ? `<div style="margin-top: 1rem; padding: 1rem; border: 1px solid var(--border); border-radius: 8px;">
+        <h3 style="margin: 0 0 0.75rem 0; font-size: 0.95rem;">Create New Agent</h3>
+        <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end;">
+          <div style="flex: 1; min-width: 150px;">
+            <label for="new-agent-address" class="text-sm text-muted" style="display:block; margin-bottom:0.25rem;">Address</label>
+            <div style="display: flex; align-items: center;">
+              <input type="text" id="new-agent-address" placeholder="my-agent" maxlength="64"
+                pattern="[a-z0-9][a-z0-9._-]*[a-z0-9]"
+                style="width: 140px; padding: 0.4rem 0.5rem; border: 1px solid var(--border); border-radius: 4px 0 0 4px; font-family: monospace; font-size: 0.85rem;">
+              <span style="padding: 0.4rem 0.5rem; background: var(--bg-secondary); border: 1px solid var(--border); border-left: none; border-radius: 0 4px 4px 0; font-family: monospace; font-size: 0.85rem; color: var(--text-muted);">@emaila.gent</span>
+            </div>
+          </div>
+          <div style="flex: 2; min-width: 200px;">
+            <label for="new-agent-template" class="text-sm text-muted" style="display:block; margin-bottom:0.25rem;">Template (optional)</label>
+            <select id="new-agent-template" style="width: 100%; padding: 0.4rem 0.5rem; border: 1px solid var(--border); border-radius: 4px; font-size: 0.85rem;">
+              <option value="">No template — general purpose</option>
+              ${templateOptions}
+            </select>
+          </div>
+          <button class="btn-action" onclick="createAgent()" style="padding: 0.4rem 1rem;">Create</button>
+        </div>
+        <div id="create-agent-error" style="color: var(--error); font-size: 0.85rem; margin-top: 0.5rem; display: none;"></div>
+      </div>`
+    : "";
+
   let agentsHtml: string;
   if (agents.length === 0) {
     agentsHtml = `<div class="empty-state">
       <p>No agents yet.</p>
-      <p class="text-sm">Send an email to <strong>${AGENT_EMAIL}</strong> to create your first agent, or email any address <strong>@emaila.gent</strong> to create a new one!</p>
-    </div>`;
+      <p class="text-sm">Send an email to <strong>${AGENT_EMAIL}</strong> to create your first agent, or use the form below.</p>
+    </div>${createAgentForm}`;
   } else {
     const agentRows = agents.map((a) => {
       const volumeInfo = a.volume_slug
@@ -760,6 +797,9 @@ export function dashboardContent(data: DashboardData): string {
         : `<span class="badge badge-pending">Not provisioned</span>`;
       const defaultBadge = a.is_default
         ? ` <span class="badge badge-running">default</span>`
+        : "";
+      const templateBadge = a.template
+        ? ` <span class="badge badge-pending">${escapeHtml(a.template)}</span>`
         : "";
       const sshBtn = a.volume_slug
         ? `<button class="btn-action" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
@@ -779,7 +819,7 @@ export function dashboardContent(data: DashboardData): string {
         <td>
           <span class="agent-name" id="agent-name-${a.id}"><strong>${
         escapeHtml(a.agent_name)
-      }</strong>${defaultBadge}</span>
+      }</strong>${defaultBadge}${templateBadge}</span>
           <span class="agent-name-edit" id="agent-name-edit-${a.id}" style="display:none">
             <input type="text" value="${
         escapeHtml(a.agent_name)
@@ -800,7 +840,7 @@ export function dashboardContent(data: DashboardData): string {
         <thead><tr><th>Name</th><th>Address</th><th>Volume</th><th>Worker</th><th>Created</th><th>Actions</th></tr></thead>
         <tbody>${agentRows}</tbody>
       </table>
-    </div>`;
+    </div>${createAgentForm}`;
   }
 
   return `
@@ -1021,6 +1061,48 @@ export function dashboardContent(data: DashboardData): string {
       } finally {
         btn.textContent = 'Download';
         btn.disabled = false;
+      }
+    }
+    // Template selection auto-fills the suggested address
+    (function() {
+      var tmplSelect = document.getElementById('new-agent-template');
+      var addrInput = document.getElementById('new-agent-address');
+      if (tmplSelect && addrInput) {
+        tmplSelect.addEventListener('change', function() {
+          var opt = tmplSelect.options[tmplSelect.selectedIndex];
+          var suggested = opt.dataset.address;
+          if (suggested && !addrInput.value.trim()) {
+            addrInput.value = suggested;
+          }
+        });
+      }
+    })();
+    async function createAgent() {
+      var addrInput = document.getElementById('new-agent-address');
+      var tmplSelect = document.getElementById('new-agent-template');
+      var errDiv = document.getElementById('create-agent-error');
+      var address = addrInput.value.trim().toLowerCase();
+      errDiv.style.display = 'none';
+      if (!address) { errDiv.textContent = 'Please enter an address'; errDiv.style.display = 'block'; return; }
+      if (!/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/.test(address)) {
+        errDiv.textContent = 'Address can only contain lowercase letters, numbers, dots, hyphens, and underscores';
+        errDiv.style.display = 'block';
+        return;
+      }
+      var body = { address: address };
+      if (tmplSelect.value) body.template = tmplSelect.value;
+      try {
+        var res = await fetch('/api/agents', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        var data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to create agent');
+        window.location.reload();
+      } catch (err) {
+        errDiv.textContent = err.message || 'Failed to create agent';
+        errDiv.style.display = 'block';
       }
     }
     </script>

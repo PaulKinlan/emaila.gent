@@ -151,7 +151,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 11)
+    schema.ts                  — Tables, migrations, query helpers (schema version 12)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -162,6 +162,7 @@ emaila.gent/
     sandbox-file-server.ts     — Source code for file-server.mjs (file browser, run in sandbox)
     sandbox-wiki-server.ts     — Source code for wiki-server.mjs (knowledge base viewer, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
+    agent-templates.ts         — Pre-configured agent templates (GTD, researcher, code reviewer, journal)
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
 ```
 
@@ -222,6 +223,13 @@ agent:
 The default agent (`agent@emaila.gent`) is always exempt from the agent limit.
 Agents are created automatically on first email to a new address, with names
 derived from the local part (e.g., `my-assistant@emaila.gent` → "My Assistant").
+
+Agents can optionally be created from a **template** — a pre-configured setup
+for common use cases. Available templates: `gtd` (Getting Things Done),
+`researcher` (deep research), `code-reviewer` (code review and development),
+`journal` (daily journaling). Templates customize the agent's CLAUDE.md
+instructions, persona traits, and initial files. Templates are defined in
+`lib/agent-templates.ts`.
 
 Legacy users (pre-multi-agent) are automatically migrated: their existing volume
 is wrapped in a default agent record in the `agents` table.
@@ -324,7 +332,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v11).
+Schema migrations are tracked in the `schema_version` table (current: v12).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -363,6 +371,7 @@ agents (
   agent_address TEXT NOT NULL,    -- e.g. 'agent@emaila.gent', 'research@emaila.gent'
   agent_name TEXT NOT NULL,       -- derived from address, e.g. 'Agent', 'Research'
   is_default BOOLEAN DEFAULT FALSE,
+  template TEXT,                  -- optional template slug (e.g. 'gtd', 'researcher', 'code-reviewer', 'journal')
   volume_slug TEXT UNIQUE,
   volume_id TEXT,
   volume_region TEXT DEFAULT 'ord',
@@ -517,7 +526,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 11. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 12. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 #### sandbox_snapshots
@@ -710,6 +719,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
   task
 - `POST /api/execution/:id/retry` — Retry a failed/timed-out execution (admins
   can retry any)
+- `GET /api/templates` — List available agent templates
+- `POST /api/agents` — Create a new agent (with optional template)
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox

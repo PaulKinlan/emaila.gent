@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -283,6 +283,9 @@ async function migrateSchema(tx: typeof sql) {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
+
+  // V12: Agent template column
+  await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS template TEXT`;
 
   // V7: Update all verified accounts with new default timeout (1200s/20min) and max turns (100)
   // Only update rows that actually need bumping to avoid unnecessary writes
@@ -1131,6 +1134,7 @@ export interface AgentV2 {
   agent_address: string;
   agent_name: string;
   is_default: boolean;
+  template: string | null;
   volume_slug: string | null;
   volume_id: string | null;
   volume_region: string;
@@ -1152,6 +1156,7 @@ export function rowToAgent(row: Record<string, unknown>): AgentV2 {
     agent_address: row.agent_address as string,
     agent_name: row.agent_name as string,
     is_default: row.is_default === true,
+    template: (row.template as string) || null,
     volume_slug: (row.volume_slug as string) || null,
     volume_id: (row.volume_id as string) || null,
     volume_region: (row.volume_region as string) || "ord",
@@ -1206,8 +1211,10 @@ export class AgentLimitError extends Error {
 export async function getOrCreateAgent(
   userId: number,
   agentAddress: string,
+  opts?: { template?: string },
 ): Promise<{ agent: AgentV2; isNew: boolean }> {
   const addr = agentAddress.toLowerCase();
+  const template = opts?.template || null;
 
   // Fast path: check if this agent already exists (no limit check needed)
   const existing = await sql`
@@ -1252,15 +1259,17 @@ export async function getOrCreateAgent(
     }
 
     const insertResult = await tx`
-      INSERT INTO agents (user_id, agent_address, agent_name, is_default)
-      VALUES (${userId}, ${addr}, ${agentName}, ${isDefault})
+      INSERT INTO agents (user_id, agent_address, agent_name, is_default, template)
+      VALUES (${userId}, ${addr}, ${agentName}, ${isDefault}, ${template})
       ON CONFLICT (user_id, agent_address) DO NOTHING
       RETURNING *
     `;
 
     if (insertResult.length > 0) {
       console.log(
-        `🤖 Created new agent "${agentName}" (${addr}) for user ${userId}`,
+        `🤖 Created new agent "${agentName}" (${addr}) for user ${userId}${
+          template ? ` [template: ${template}]` : ""
+        }`,
       );
       return { agent: rowToAgent(insertResult[0]), isNew: true };
     }

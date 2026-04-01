@@ -122,7 +122,7 @@ users:
 - [ ] **Webhook integrations** — Agents can register webhooks to react to
       external events (GitHub commits, calendar changes, RSS feeds). Users could
       have their agent react to GitHub PRs, calendar invites, RSS updates, etc.
-- [ ] **Agent templates** — Pre-configured agent setups for common use cases
+- [x] **Agent templates** — Pre-configured agent setups for common use cases
       (GTD system, research assistant, code reviewer, journal).
 - [ ] **Shared agents** — Teams or families share an agent with appropriate
       access controls.
