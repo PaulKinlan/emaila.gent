@@ -1506,6 +1506,31 @@ export async function cleanupStaleEmailData(): Promise<{
   };
 }
 
+/**
+ * Purge content fields from old sandbox_executions, keeping metadata.
+ * Runs daily; NULLs task_title, task_description, log_output, error_message
+ * for completed executions older than retentionDays.
+ */
+export async function purgeOldExecutionContent(
+  retentionDays = 30,
+): Promise<{ purgedCount: number }> {
+  const [{ count }] = await sql`
+    WITH updated AS (
+      UPDATE sandbox_executions
+      SET task_title = NULL,
+          task_description = NULL,
+          log_output = NULL,
+          error_message = NULL
+      WHERE completed_at < NOW() - INTERVAL '1 day' * ${retentionDays}
+        AND completed_at IS NOT NULL
+        AND (task_title IS NOT NULL OR task_description IS NOT NULL
+             OR log_output IS NOT NULL OR error_message IS NOT NULL)
+      RETURNING 1
+    ) SELECT COUNT(*)::int AS count FROM updated
+  `;
+  return { purgedCount: count as number };
+}
+
 export async function updateAgentSandboxId(
   agentId: number,
   sandboxId: string | null,

@@ -3,6 +3,7 @@
  *
  * Routes:
  *   GET  /                    — Public home page
+ *   GET  /privacy             — Privacy & data practices
  *   GET  /login               — Login form
  *   POST /auth/send-link      — Send magic link email
  *   GET  /auth/verify         — Verify magic link token
@@ -39,6 +40,9 @@
  *
  * Cron:
  *   Every 15 minutes — run scheduled tasks
+ *   Every 5 minutes  — monitor sandboxes
+ *   Every hour       — cleanup expired auth
+ *   Daily at 3 AM    — purge old execution content
  */
 
 import sql from "./db/client.ts";
@@ -59,6 +63,7 @@ import {
   initDatabase,
   logVoiceIntakeTurn,
   MAX_AGENTS_PER_USER,
+  purgeOldExecutionContent,
   retryScheduledTask,
   updateAgentName,
   updateUserDailySpendLimit,
@@ -90,6 +95,7 @@ import {
   loginPage,
   magicLinkConfirmPage,
   magicLinkSentPage,
+  privacyPage,
   redirect,
   streamingHtmlResponse,
   voicePage,
@@ -170,6 +176,24 @@ Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
     await cleanupExpiredAuth();
   } catch (err) {
     console.error("❌ Auth cleanup error:", err);
+  }
+});
+
+// ============ CRON: Purge old execution content (30-day retention) ============
+console.log(
+  "⏰ Registering cron: purge-old-execution-content (0 3 * * *)",
+);
+
+Deno.cron("purge-old-execution-content", "0 3 * * *", async () => {
+  try {
+    const result = await purgeOldExecutionContent();
+    if (result.purgedCount > 0) {
+      console.log(
+        `🧹 Purged content from ${result.purgedCount} old executions`,
+      );
+    }
+  } catch (err) {
+    console.error("❌ Execution content purge error:", err);
   }
 });
 
@@ -350,6 +374,13 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         ? { "Cache-Control": "private, no-store" }
         : { "Cache-Control": "public, max-age=300", "Vary": "Cookie" };
       return htmlResponse(homePage(user), 200, cacheHeaders);
+    }
+
+    if (url.pathname === "/privacy") {
+      const user = await getSessionUser(req);
+      return htmlResponse(privacyPage(user), 200, {
+        "Cache-Control": "public, max-age=3600",
+      });
     }
 
     if (url.pathname === "/login") {
