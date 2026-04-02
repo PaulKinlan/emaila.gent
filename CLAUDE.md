@@ -520,6 +520,26 @@ schema_version (
 -- Current version: 11. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
+#### agent_webhooks
+
+```sql
+agent_webhooks (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  agent_id INTEGER NOT NULL REFERENCES agents(id),
+  name TEXT NOT NULL,                    -- user-friendly label, e.g. "GitHub Push"
+  token TEXT UNIQUE NOT NULL,            -- UUID v4, used in the URL path
+  is_active BOOLEAN DEFAULT TRUE,       -- soft disable without deleting
+  last_triggered_at TIMESTAMPTZ,        -- when last invoked
+  trigger_count INTEGER DEFAULT 0,      -- total invocations
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- External services POST to /webhook/agent/<token> to trigger agent executions.
+-- Each agent can have up to 10 webhooks. Webhook tokens are UUID v4 (unguessable).
+-- Webhook executions respect existing rate limits and daily spend limits.
+```
+
 #### sandbox_snapshots
 
 ```sql
@@ -622,6 +642,17 @@ When a user emails a new address but has already reached their agent limit:
 5. Callback handler processes results: email user, reschedule recurring tasks
 6. Reset stale running tasks (>30 min, no active sandbox execution)
 
+### Webhook Trigger Flow
+
+1. External service POSTs to `POST /webhook/agent/:token`
+2. Look up webhook by token → resolve agent and user
+3. Check: webhook active, user verified, rate limit, daily spend limit
+4. Read request body (truncated to 50KB)
+5. `dispatchSandboxTask()` with trigger_type `'webhook'`
+6. Record webhook trigger (bump counter, update last_triggered_at)
+7. Return `{ ok: true, executionId }` to external service
+8. Agent processes the webhook payload in its sandbox (same as email tasks)
+
 ### Volume Initialization
 
 First time an agent needs a sandbox:
@@ -711,7 +742,12 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `POST /api/execution/:id/retry` — Retry a failed/timed-out execution (admins
   can retry any)
 - `PATCH /api/agents/:id` — Rename an agent
-- `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
+- `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks,
+  webhooks)
+- `POST /api/agents/:agentId/webhooks` — Create a webhook for an agent
+- `GET /api/agents/:agentId/webhooks` — List webhooks for an agent
+- `DELETE /api/webhooks/:id` — Delete a webhook
+- `PATCH /api/webhooks/:id` — Toggle webhook active state
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
 - `POST /api/browse/:agentId` — Expose file browser for an agent's sandbox
 - `GET /knowledge` — Knowledge base agent picker
@@ -750,6 +786,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `GET /api/stats` — JSON stats endpoint (admin only)
 - `POST /internal/sandbox-callback` — Worker callback (shared secret auth)
 - `POST /webhook/email` — Resend inbound email webhook
+- `POST /webhook/agent/:token` — External webhook trigger for agent execution
 - `GET /healthz` — Health check
 
 ## Cron Jobs

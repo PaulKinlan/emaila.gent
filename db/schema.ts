@@ -5,7 +5,8 @@
  * Same thin routing/scheduling layer — user content lives on sandbox volumes.
  *
  * Tables: users, pending_emails, email_verification_tokens,
- *         scheduled_tasks, sandbox_executions, magic_tokens, sessions, email_dedup
+ *         scheduled_tasks, sandbox_executions, magic_tokens, sessions, email_dedup,
+ *         agent_webhooks
  */
 
 import sql from "./client.ts";
@@ -220,6 +221,24 @@ async function migrateSchema(tx: typeof sql) {
     )
   `;
   await tx`CREATE INDEX IF NOT EXISTS idx_voice_intake_user_time ON voice_intake_log (user_id, created_at)`;
+
+  // V11: Agent webhooks — external services POST to trigger agent executions
+  await tx`
+    CREATE TABLE IF NOT EXISTS agent_webhooks (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      agent_id INTEGER NOT NULL REFERENCES agents(id),
+      name TEXT NOT NULL,
+      token TEXT UNIQUE NOT NULL,
+      is_active BOOLEAN DEFAULT TRUE,
+      last_triggered_at TIMESTAMPTZ,
+      trigger_count INTEGER DEFAULT 0,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+  await tx`CREATE INDEX IF NOT EXISTS idx_agent_webhooks_token ON agent_webhooks(token)`;
+  await tx`CREATE INDEX IF NOT EXISTS idx_agent_webhooks_agent ON agent_webhooks(agent_id)`;
 
   // Add agent_id columns to existing tables (nullable for backward compat)
   // NOTE: Do NOT wrap these in try/catch — in PostgreSQL, a failed statement
@@ -951,7 +970,7 @@ export async function updateScheduledTaskByTitle(
 
 export async function logSandboxExecution(opts: {
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin" | "voice";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice" | "webhook";
   triggerId?: string;
   agentId?: number;
   taskTitle?: string;
@@ -1345,6 +1364,7 @@ export async function deleteAgent(
   }
 
   await sql.begin(async (tx) => {
+    await tx`DELETE FROM agent_webhooks WHERE agent_id = ${agentId}`;
     await tx`DELETE FROM scheduled_tasks WHERE agent_id = ${agentId}`;
     await tx`UPDATE sandbox_executions SET agent_id = NULL WHERE agent_id = ${agentId}`;
     await tx`DELETE FROM agents WHERE id = ${agentId} AND user_id = ${userId}`;
@@ -1354,6 +1374,165 @@ export async function deleteAgent(
     `🗑️ Deleted agent "${agent.agent_name}" (id=${agentId}) for user ${userId}`,
   );
   return { deleted: true };
+}
+
+// ============ AGENT WEBHOOKS ============
+
+/** Maximum webhooks per agent. */
+export const MAX_WEBHOOKS_PER_AGENT = 10;
+
+export interface AgentWebhook {
+  id: number;
+  user_id: number;
+  agent_id: number;
+  name: string;
+  token: string;
+  is_active: boolean;
+  last_triggered_at: string | null;
+  trigger_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function rowToWebhook(row: Record<string, unknown>): AgentWebhook {
+  return {
+    id: row.id as number,
+    user_id: row.user_id as number,
+    agent_id: row.agent_id as number,
+    name: row.name as string,
+    token: row.token as string,
+    is_active: row.is_active === true,
+    last_triggered_at: row.last_triggered_at
+      ? String(row.last_triggered_at)
+      : null,
+    trigger_count: Number(row.trigger_count ?? 0),
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+  };
+}
+
+/**
+ * Create a webhook for an agent. Returns the webhook or an error.
+ */
+export async function createAgentWebhook(
+  agentId: number,
+  userId: number,
+  name: string,
+): Promise<{ webhook?: AgentWebhook; error?: string }> {
+  // Check agent belongs to user
+  const [agent] = await sql`
+    SELECT id FROM agents WHERE id = ${agentId} AND user_id = ${userId}
+  `;
+  if (!agent) return { error: "Agent not found" };
+
+  // Check webhook limit
+  const [{ count }] = await sql`
+    SELECT COUNT(*)::int AS count FROM agent_webhooks WHERE agent_id = ${agentId}
+  `;
+  if (count >= MAX_WEBHOOKS_PER_AGENT) {
+    return {
+      error: `Maximum ${MAX_WEBHOOKS_PER_AGENT} webhooks per agent reached`,
+    };
+  }
+
+  const token = crypto.randomUUID();
+  const result = await sql`
+    INSERT INTO agent_webhooks (user_id, agent_id, name, token)
+    VALUES (${userId}, ${agentId}, ${name}, ${token})
+    RETURNING *
+  `;
+  return { webhook: rowToWebhook(result[0]) };
+}
+
+/**
+ * List all webhooks for an agent (must belong to the user).
+ */
+export async function getAgentWebhooks(
+  agentId: number,
+  userId: number,
+): Promise<AgentWebhook[]> {
+  const rows = await sql`
+    SELECT * FROM agent_webhooks
+    WHERE agent_id = ${agentId} AND user_id = ${userId}
+    ORDER BY created_at ASC
+  `;
+  return rows.map(rowToWebhook);
+}
+
+/**
+ * Delete a webhook by ID (must belong to the user).
+ */
+export async function deleteAgentWebhook(
+  webhookId: number,
+  userId: number,
+): Promise<boolean> {
+  const result = await sql`
+    DELETE FROM agent_webhooks
+    WHERE id = ${webhookId} AND user_id = ${userId}
+    RETURNING id
+  `;
+  return result.length > 0;
+}
+
+/**
+ * Toggle a webhook's active state.
+ */
+export async function toggleAgentWebhook(
+  webhookId: number,
+  userId: number,
+  isActive: boolean,
+): Promise<boolean> {
+  const result = await sql`
+    UPDATE agent_webhooks
+    SET is_active = ${isActive}, updated_at = NOW()
+    WHERE id = ${webhookId} AND user_id = ${userId}
+    RETURNING id
+  `;
+  return result.length > 0;
+}
+
+/**
+ * Look up a webhook by its public token. Returns webhook + agent + user info.
+ * Uses separate queries to avoid fragile column aliasing in JOINs.
+ */
+export async function getWebhookByToken(token: string): Promise<
+  | {
+    webhook: AgentWebhook;
+    agent: AgentV2;
+    user: UserV2;
+  }
+  | null
+> {
+  const [webhookRow] =
+    await sql`SELECT * FROM agent_webhooks WHERE token = ${token}`;
+  if (!webhookRow) return null;
+
+  const webhook = rowToWebhook(webhookRow);
+
+  const [agentRow] =
+    await sql`SELECT * FROM agents WHERE id = ${webhook.agent_id}`;
+  if (!agentRow) return null;
+  const agent = rowToAgent(agentRow);
+
+  const [userRow] =
+    await sql`SELECT * FROM users WHERE id = ${webhook.user_id}`;
+  if (!userRow) return null;
+  const user = rowToUser(userRow);
+
+  return { webhook, agent, user };
+}
+
+/**
+ * Record a webhook trigger: bump counter and update last_triggered_at.
+ */
+export async function recordWebhookTrigger(webhookId: number): Promise<void> {
+  await sql`
+    UPDATE agent_webhooks
+    SET trigger_count = trigger_count + 1,
+        last_triggered_at = NOW(),
+        updated_at = NOW()
+    WHERE id = ${webhookId}
+  `;
 }
 
 // ============ RATE LIMITING & CLEANUP ============
@@ -1380,7 +1559,7 @@ export async function checkUserRateLimit(
     SELECT COUNT(*)::int AS count
     FROM sandbox_executions
     WHERE user_id = ${userId}
-      AND trigger_type IN ('email', 'voice')
+      AND trigger_type IN ('email', 'voice', 'webhook')
       AND created_at > NOW() - INTERVAL '60 minutes'
   `;
   const count = row.count as number;
@@ -1666,7 +1845,7 @@ export async function getStaleWorkerAgents(
  */
 export async function logSandboxExecutionWithStatus(opts: {
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin" | "voice";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice" | "webhook";
   triggerId?: string;
   agentId?: number;
   taskTitle?: string;

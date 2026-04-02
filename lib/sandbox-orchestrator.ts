@@ -975,7 +975,7 @@ export async function preCreateExecution(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "webhook";
     id?: string;
   },
 ): Promise<number> {
@@ -994,7 +994,7 @@ export async function executeSandboxTask(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "webhook";
     id?: string;
   },
   retryCount = 0,
@@ -1605,7 +1605,7 @@ export interface QueueTaskItem {
   executionId: number;
   agentId: number;
   userId: number;
-  triggerType: "email" | "scheduled_task" | "admin" | "voice";
+  triggerType: "email" | "scheduled_task" | "admin" | "voice" | "webhook";
   triggerId: string | null;
   title: string;
   description: string;
@@ -2153,7 +2153,7 @@ export async function dispatchSandboxTask(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "webhook";
     triggerId?: string | null;
   },
   baseUrl: string,
@@ -2194,7 +2194,7 @@ async function _crossIsolateEnqueue(
   user: UserV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "webhook";
     triggerId?: string | null;
   },
   executionId: number,
@@ -2405,7 +2405,7 @@ async function _dispatchSandboxTaskInner(
   agent: AgentV2,
   task: SandboxTaskInput,
   trigger: {
-    type: "email" | "scheduled_task" | "admin" | "voice";
+    type: "email" | "scheduled_task" | "admin" | "voice" | "webhook";
     triggerId?: string | null;
   },
   baseUrl: string,
