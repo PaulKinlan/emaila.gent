@@ -9,6 +9,7 @@
  *   GET  /auth/logout         — Clear session
  *   GET  /verify-email        — Verify email address (first-email flow)
  *   GET  /dashboard           — Authenticated user dashboard
+ *   GET  /spending            — Spending analytics page
  *   GET  /admin               — Admin dashboard
  *   GET  /admin/user/:email   — Admin user detail
  *   POST /admin/update-max-agents — Update user agent limit
@@ -54,6 +55,7 @@ import {
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
+  getSpendingAnalytics,
   getUserAgents,
   getUserV2,
   initDatabase,
@@ -91,6 +93,7 @@ import {
   magicLinkConfirmPage,
   magicLinkSentPage,
   redirect,
+  spendingContent,
   streamingHtmlResponse,
   voicePage,
 } from "./lib/pages.ts";
@@ -554,6 +557,21 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           totalExecutions: Number(statsResult[0].count),
           totalCost: Number(statsResult[0].total),
         });
+      });
+    }
+
+    // ============ SPENDING ANALYTICS ============
+
+    if (url.pathname === "/spending") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      return streamingHtmlResponse("Spending", user, async () => {
+        const analytics = await getSpendingAnalytics(
+          user.id,
+          user.daily_spend_limit_usd,
+        );
+        return spendingContent(analytics, user);
       });
     }
 

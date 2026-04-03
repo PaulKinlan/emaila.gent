@@ -1723,3 +1723,147 @@ export async function getScheduledTaskById(
     updated_at: String(rows[0].updated_at),
   };
 }
+
+// ========== Spending Analytics ==========
+
+export interface SpendingAnalytics {
+  /** Daily cost totals for the last 30 days */
+  dailyCosts: { date: string; cost: number; executions: number }[];
+  /** Cost breakdown per agent */
+  perAgent: {
+    agent_name: string;
+    agent_address: string;
+    cost: number;
+    executions: number;
+  }[];
+  /** Cost breakdown per trigger type */
+  perTrigger: { trigger_type: string; cost: number; executions: number }[];
+  /** Top 10 most expensive executions */
+  topExecutions: Record<string, unknown>[];
+  /** Summary stats */
+  todaySpend: number;
+  todayLimit: number | null;
+  weekSpend: number;
+  monthSpend: number;
+  totalSpend: number;
+  totalExecutions: number;
+}
+
+/**
+ * Get comprehensive spending analytics for a user.
+ * Queries sandbox_executions + voice_intake_log for cost data.
+ */
+export async function getSpendingAnalytics(
+  userId: number,
+  userDailyLimit?: number | null,
+): Promise<SpendingAnalytics> {
+  const [
+    dailyCosts,
+    perAgent,
+    perTrigger,
+    topExecutions,
+    periodStats,
+    voiceCosts,
+  ] = await Promise.all([
+    // Daily costs for last 30 days
+    sql`
+        SELECT
+          DATE(created_at) as date,
+          COALESCE(SUM(cost_usd), 0) as cost,
+          COUNT(*) as executions
+        FROM sandbox_executions
+        WHERE user_id = ${userId}
+          AND created_at > NOW() - INTERVAL '30 days'
+        GROUP BY DATE(created_at)
+        ORDER BY date ASC
+      `,
+    // Per-agent breakdown
+    sql`
+        SELECT
+          COALESCE(a.agent_name, 'Unknown') as agent_name,
+          COALESCE(a.agent_address, 'unknown') as agent_address,
+          COALESCE(SUM(se.cost_usd), 0) as cost,
+          COUNT(*) as executions
+        FROM sandbox_executions se
+        LEFT JOIN agents a ON se.agent_id = a.id
+        WHERE se.user_id = ${userId}
+        GROUP BY a.agent_name, a.agent_address
+        ORDER BY cost DESC
+      `,
+    // Per-trigger-type breakdown
+    sql`
+        SELECT
+          trigger_type,
+          COALESCE(SUM(cost_usd), 0) as cost,
+          COUNT(*) as executions
+        FROM sandbox_executions
+        WHERE user_id = ${userId}
+        GROUP BY trigger_type
+        ORDER BY cost DESC
+      `,
+    // Top 10 most expensive executions
+    sql`
+        SELECT se.id, se.trigger_type, se.status, se.turns, se.cost_usd,
+               se.elapsed_ms, se.task_title, se.created_at,
+               a.agent_name, a.agent_address
+        FROM sandbox_executions se
+        LEFT JOIN agents a ON se.agent_id = a.id
+        WHERE se.user_id = ${userId}
+          AND se.cost_usd IS NOT NULL
+          AND se.cost_usd > 0
+        ORDER BY se.cost_usd DESC
+        LIMIT 10
+      `,
+    // Period summaries (today, this week, this month, all-time)
+    sql`
+        SELECT
+          COALESCE(SUM(CASE WHEN created_at > NOW() - INTERVAL '24 hours' THEN cost_usd ELSE 0 END), 0) as today,
+          COALESCE(SUM(CASE WHEN created_at > NOW() - INTERVAL '7 days' THEN cost_usd ELSE 0 END), 0) as week,
+          COALESCE(SUM(CASE WHEN created_at > NOW() - INTERVAL '30 days' THEN cost_usd ELSE 0 END), 0) as month,
+          COALESCE(SUM(cost_usd), 0) as total,
+          COUNT(*) as total_executions
+        FROM sandbox_executions
+        WHERE user_id = ${userId}
+      `,
+    // Voice intake costs for today (included in daily limit)
+    sql`
+        SELECT COALESCE(SUM(cost_usd), 0) as today_voice
+        FROM voice_intake_log
+        WHERE user_id = ${userId}
+          AND created_at > NOW() - INTERVAL '24 hours'
+      `,
+  ]);
+
+  const limit = userDailyLimit === undefined
+    ? DEFAULT_DAILY_SPEND_LIMIT_USD
+    : userDailyLimit;
+
+  const todayExecSpend = Number(periodStats[0].today);
+  const todayVoiceSpend = Number(voiceCosts[0].today_voice);
+
+  return {
+    dailyCosts: dailyCosts.map((r) => ({
+      date: String(r.date).split("T")[0],
+      cost: Number(r.cost),
+      executions: Number(r.executions),
+    })),
+    perAgent: perAgent.map((r) => ({
+      agent_name: String(r.agent_name),
+      agent_address: String(r.agent_address),
+      cost: Number(r.cost),
+      executions: Number(r.executions),
+    })),
+    perTrigger: perTrigger.map((r) => ({
+      trigger_type: String(r.trigger_type),
+      cost: Number(r.cost),
+      executions: Number(r.executions),
+    })),
+    topExecutions: topExecutions as unknown as Record<string, unknown>[],
+    todaySpend: todayExecSpend + todayVoiceSpend,
+    todayLimit: limit,
+    weekSpend: Number(periodStats[0].week),
+    monthSpend: Number(periodStats[0].month),
+    totalSpend: Number(periodStats[0].total),
+    totalExecutions: Number(periodStats[0].total_executions),
+  };
+}
