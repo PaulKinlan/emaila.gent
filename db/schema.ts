@@ -291,6 +291,7 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_agents_address ON agents(agent_address)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_worker_status ON agents(worker_status) WHERE worker_status IN ('starting', 'running', 'stopping')`,
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_active ON sandbox_executions(status) WHERE status IN ('queued', 'started', 'running')`,
+    `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_completed ON sandbox_executions(completed_at) WHERE completed_at IS NOT NULL`,
   ];
 
   for (const idx of indexes) {

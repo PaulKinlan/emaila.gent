@@ -378,9 +378,10 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     if (url.pathname === "/privacy") {
       const user = await getSessionUser(req);
-      return htmlResponse(privacyPage(user), 200, {
-        "Cache-Control": "public, max-age=3600",
-      });
+      const cacheHeaders = user
+        ? { "Cache-Control": "private, no-store" }
+        : { "Cache-Control": "public, max-age=3600", "Vary": "Cookie" };
+      return htmlResponse(privacyPage(user), 200, cacheHeaders);
     }
 
     if (url.pathname === "/login") {
