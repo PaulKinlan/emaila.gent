@@ -40,7 +40,7 @@ import {
   updateScheduledTaskStatus,
   type UserV2,
 } from "./db/schema.ts";
-import { type InboundEmail, sendEmail } from "./lib/email.ts";
+import { buildErrorEmail, type InboundEmail, sendEmail } from "./lib/email.ts";
 import { isAutomatedEmail, isBlockedSender } from "./lib/email-filter.ts";
 import {
   closeAgentWorkerSandbox,
@@ -646,14 +646,26 @@ export async function handleInboundEmail(email: InboundEmail) {
       );
       try {
         const existingAgents = await getUserAgents(user.id);
-        const agentList = existingAgents.map((a) =>
-          `  • ${a.agent_name} (${a.agent_address})`
-        ).join("\n");
+        const agentListText = existingAgents.map((a) =>
+          `${a.agent_name} (${a.agent_address})`
+        ).join(", ");
+        const errorEmail = buildErrorEmail({
+          headline: "Agent limit reached",
+          taskTitle: email.subject || "Your message",
+          errorType: "agent_limit",
+          details:
+            `You've reached the maximum of ${err.limit} email agents, so I couldn't create a new agent at ${agentAddress}.\n\nYour current agents: ${agentListText}`,
+          nextSteps: [
+            "Email one of your existing agents instead — each has its own memory and personality",
+            "Delete an agent from your dashboard to free up a slot",
+          ],
+          dashboardUrl: `${BASE_URL}/dashboard`,
+        });
         await sendEmail({
           to: user.email,
           subject: `Re: ${email.subject || "Your message"}`,
-          text:
-            `Hi! You've reached the maximum of ${err.limit} email agents.\n\nYour current agents:\n${agentList}\n\nPlease email one of your existing agents instead. Each agent has its own memory, tasks, and personality — so they're ready to help!\n\nIf you need to free up a slot, visit your dashboard to manage your agents.`,
+          text: errorEmail.text,
+          html: errorEmail.html,
           replyTo: AGENT_EMAIL,
         });
       } catch (notifyErr) {
@@ -686,18 +698,25 @@ async function processVerifiedEmail(
       `🚦 Rate limit exceeded for ${user.email} (${rateLimit.count} emails in last hour)`,
     );
     try {
+      const errorEmail = buildErrorEmail({
+        headline: "Rate limit reached",
+        taskTitle: subject,
+        errorType: "rate_limit",
+        details:
+          `I've received your message "${subject}" but I've processed ${rateLimit.count} requests in the last hour (limit: ${rateLimit.limit}/hour). Your message was not processed.`,
+        nextSteps: [
+          "Wait a few minutes and try again — the limit resets on a rolling basis",
+          "Combine multiple requests into a single email to use fewer executions",
+        ],
+        dashboardUrl: `${BASE_URL}/dashboard`,
+      });
       await sendEmail({
         from: agentFromAddress(agent.agent_name, agent.agent_address),
         to: user.email,
         subject: `Re: ${subject}`,
         replyTo: agent.agent_address,
-        text:
-          "I've received your message but I'm at capacity right now. Please try again in a bit.",
-        html: `<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
-  <p>I've received your message but I'm at capacity right now. Please try again in a bit.</p>
-</body></html>`,
+        text: errorEmail.text,
+        html: errorEmail.html,
       });
     } catch (err) {
       console.error("Failed to send rate limit notification:", err);
@@ -717,25 +736,29 @@ async function processVerifiedEmail(
       } spent, limit: $${spendCheck.limit})`,
     );
     try {
+      const errorEmail = buildErrorEmail({
+        headline: "Daily spend limit reached",
+        taskTitle: subject,
+        errorType: "spend_limit",
+        details:
+          `I couldn't process "${subject}" because the daily spend limit has been reached. You've spent $${
+            spendCheck.spent.toFixed(2)
+          } of your $${
+            spendCheck.limit.toFixed(2)
+          } daily limit (rolling 24-hour window).`,
+        nextSteps: [
+          "Try again later — the limit resets on a rolling 24-hour basis",
+          "Check your dashboard to see recent execution costs",
+        ],
+        dashboardUrl: `${BASE_URL}/dashboard`,
+      });
       await sendEmail({
         from: agentFromAddress(agent.agent_name, agent.agent_address),
         to: user.email,
         subject: `Re: ${subject}`,
         replyTo: agent.agent_address,
-        text: `I've reached the daily spend limit of $${
-          spendCheck.limit.toFixed(2)
-        } (spent $${
-          spendCheck.spent.toFixed(2)
-        } in the last 24 hours). Please try again later.`,
-        html: `<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 480px; margin: 0 auto; padding: 24px;">
-  <p>I've reached the daily spend limit of <strong>$${
-          spendCheck.limit.toFixed(2)
-        }</strong> (spent $${
-          spendCheck.spent.toFixed(2)
-        } in the last 24 hours). Please try again later.</p>
-</body></html>`,
+        text: errorEmail.text,
+        html: errorEmail.html,
       });
     } catch (err) {
       console.error("Failed to send daily spend limit notification:", err);
@@ -1186,23 +1209,48 @@ export async function handleSandboxCallback(
       const agentName = (execution.agent_name as string) || "Agent";
       const taskTitle = (execution.task_title as string) || "Your task";
       const statusLabel = finalStatus === "timeout" ? "timed out" : "failed";
-      const suffix = triggerType === "scheduled_task"
-        ? "\n\nI'll try again if this is a recurring task."
-        : "";
-      const body = finalStatus === "timeout"
-        ? `My work on "${taskTitle}" timed out before I could finish.${
-          payload.error ? `\n\nDetails: ${payload.error}` : ""
-        }${suffix}`
-        : `I encountered an error while working on "${taskTitle}":\n\n${
-          payload.error || "Unknown error"
-        }${suffix}`;
+
+      const isScheduledRecurring = triggerType === "scheduled_task";
+      const nextSteps: string[] = [];
+      if (triggerType === "email" || triggerType === "voice") {
+        nextSteps.push(
+          "Reply to this email to try again",
+        );
+      }
+      nextSteps.push("Check the execution log on your dashboard for details");
+
+      const errorEmail = buildErrorEmail({
+        headline: finalStatus === "timeout"
+          ? `Task timed out: ${taskTitle}`
+          : `Task failed: ${taskTitle}`,
+        taskTitle,
+        errorType: finalStatus === "timeout" ? "timeout" : "failure",
+        details: finalStatus === "timeout"
+          ? `Your task "${taskTitle}" timed out before it could finish.${
+            payload.error ? ` ${payload.error}` : ""
+          }`
+          : `An error occurred while working on "${taskTitle}":\n\n${
+            payload.error || "Unknown error"
+          }`,
+        executionId,
+        metrics: {
+          turns: payload.turns,
+          costUsd: payload.costUsd,
+          elapsedMs: payload.elapsedMs,
+        },
+        nextSteps,
+        isRecurring: isScheduledRecurring,
+        dashboardUrl: `${BASE_URL}/execution/${executionId}`,
+      });
+
       try {
         await sendEmail({
           from: `${agentName} <${agentAddress}>`,
           to: userEmail,
           subject: `Task ${statusLabel}: ${taskTitle}`,
           replyTo: agentAddress,
-          text: body,
+          text: errorEmail.text,
+          html: errorEmail.html,
         });
       } catch (notifyErr) {
         console.error(

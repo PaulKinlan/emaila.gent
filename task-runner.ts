@@ -19,7 +19,7 @@ import {
   resetStaleRunningTasks,
   updateScheduledTaskStatus,
 } from "./db/schema.ts";
-import { sendEmail } from "./lib/email.ts";
+import { buildErrorEmail, sendEmail } from "./lib/email.ts";
 import { dispatchSandboxTask } from "./lib/sandbox-orchestrator.ts";
 import { getNextRecurrence } from "./lib/scheduler.ts";
 
@@ -100,17 +100,30 @@ export async function runScheduledTasks() {
         );
         await updateScheduledTaskStatus(task.id, "pending");
         try {
+          const errorEmail = buildErrorEmail({
+            headline: `Task deferred: ${task.title}`,
+            taskTitle: task.title,
+            errorType: "spend_limit",
+            details:
+              `I couldn't run "${task.title}" because the daily spend limit of $${
+                spendCheck.limit.toFixed(2)
+              } has been reached (spent $${
+                spendCheck.spent.toFixed(2)
+              } in the last 24 hours).`,
+            nextSteps: [
+              "This task will be retried at the next scheduled run",
+              "The spend limit resets on a rolling 24-hour basis",
+            ],
+            isRecurring: task.is_recurring,
+            dashboardUrl: `${BASE_URL}/dashboard`,
+          });
           await sendEmail({
             from: fromAddr,
             to: user.email,
             subject: `Deferred: ${task.title}`,
             replyTo: agentAddress,
-            text:
-              `I couldn't run "${task.title}" because the daily spend limit of $${
-                spendCheck.limit.toFixed(2)
-              } has been reached (spent $${
-                spendCheck.spent.toFixed(2)
-              } in the last 24 hours). I'll try again at the next scheduled run.`,
+            text: errorEmail.text,
+            html: errorEmail.html,
           });
         } catch (notifyErr) {
           console.error(
@@ -159,13 +172,30 @@ export async function runScheduledTasks() {
         ? `${agent.agent_name} <${failAddress}>`
         : undefined;
       try {
+        const errorEmail = buildErrorEmail({
+          headline: `Task failed: ${task.title}`,
+          taskTitle: task.title,
+          errorType: "dispatch_error",
+          details:
+            `I encountered an error while setting up "${task.title}":\n\n${errMsg}`,
+          nextSteps: [
+            "This may be a temporary issue — check your dashboard for status",
+            ...(task.is_recurring
+              ? [
+                "This is a recurring task and will be retried at the next scheduled run",
+              ]
+              : []),
+          ],
+          isRecurring: task.is_recurring,
+          dashboardUrl: `${BASE_URL}/dashboard`,
+        });
         await sendEmail({
           from: failFrom,
           to: user.email,
           subject: `Task failed: ${task.title}`,
           replyTo: failAddress,
-          text:
-            `I'm sorry, I encountered an error while setting up "${task.title}":\n\n${errMsg}\n\nI'll try again if this is a recurring task.`,
+          text: errorEmail.text,
+          html: errorEmail.html,
         });
       } catch (notifyErr) {
         console.error(
