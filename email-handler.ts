@@ -23,6 +23,7 @@ import {
   countPendingEmails,
   deletePendingEmails,
   extractEmail,
+  getAgentById,
   getOrCreateAgent,
   getOrCreateUserV2,
   getPendingEmails,
@@ -955,6 +956,36 @@ export async function handleSandboxCallback(
 ): Promise<void> {
   const nowIso = new Date().toISOString();
 
+  // --- Ownership validation: verify agent exists and sandbox matches ---
+  const agent = await getAgentById(payload.agentId);
+  if (!agent) {
+    console.error(
+      `🚫 Callback rejected: agent ${payload.agentId} not found`,
+    );
+    return;
+  }
+  // For non-startup events, verify the sandbox_id matches the agent's recorded sandbox
+  if (payload.event !== "worker_started") {
+    if (!payload.sandboxId) {
+      console.error(
+        `🚫 Callback rejected: missing sandboxId for event ${payload.event} (agent=${payload.agentId})`,
+      );
+      return;
+    }
+    if (!agent.sandbox_id) {
+      // Agent has no recorded sandbox — likely missed worker_started callback.
+      // Accept the callback to avoid permanently blocking a live worker, but log a warning.
+      console.warn(
+        `⚠️ Agent ${payload.agentId} has no recorded sandbox_id, accepting callback from ${payload.sandboxId} for event ${payload.event}`,
+      );
+    } else if (agent.sandbox_id !== payload.sandboxId) {
+      console.error(
+        `🚫 Callback rejected: sandbox mismatch for agent ${payload.agentId} (expected=${agent.sandbox_id}, got=${payload.sandboxId})`,
+      );
+      return;
+    }
+  }
+
   // --- Worker lifecycle events ---
 
   if (payload.event === "worker_started") {
@@ -1013,6 +1044,27 @@ export async function handleSandboxCallback(
 
   const executionId = payload.executionId;
 
+  // Validate execution belongs to this agent
+  const execution = await getSandboxExecutionById(executionId);
+  if (!execution) {
+    console.error(
+      `🚫 Callback rejected: execution ${executionId} not found`,
+    );
+    return;
+  }
+  if (execution.agent_id == null) {
+    console.error(
+      `🚫 Callback rejected: execution ${executionId} has no agent_id`,
+    );
+    return;
+  }
+  if (execution.agent_id !== payload.agentId) {
+    console.error(
+      `🚫 Callback rejected: execution ${executionId} belongs to agent ${execution.agent_id}, not ${payload.agentId}`,
+    );
+    return;
+  }
+
   // Update worker heartbeat on any execution event
   await updateAgentWorkerState(payload.agentId, {
     sandboxId: payload.sandboxId,
@@ -1060,15 +1112,15 @@ export async function handleSandboxCallback(
     return;
   }
 
-  // Lookup execution details (includes agent_name, agent_address, user_email via joins)
-  const execution = await getSandboxExecutionById(executionId);
-  if (!execution) {
+  // Re-fetch execution to get latest status (may have changed since earlier validation fetch)
+  const freshExecution = await getSandboxExecutionById(executionId);
+  if (!freshExecution) {
     console.error(`❌ Execution ${executionId} not found for callback`);
     return;
   }
 
   // Guard: skip if execution is already terminal
-  const currentStatus = execution.status as string;
+  const currentStatus = freshExecution.status as string;
   if (
     currentStatus === "success" ||
     currentStatus === "failure" ||
@@ -1090,7 +1142,7 @@ export async function handleSandboxCallback(
       : "failure";
 
   // Build final log output
-  const existingLog = (execution.log_output as string) ?? "";
+  const existingLog = (freshExecution.log_output as string) ?? "";
   const finalLog = `${existingLog}${payload.logChunk ?? ""}`;
 
   await completeSandboxExecution(executionId, {
@@ -1113,8 +1165,9 @@ export async function handleSandboxCallback(
 
   // --- Handle scheduled task finalization ---
 
-  const triggerType = (execution.trigger_type as string) ?? payload.triggerType;
-  const triggerId = (execution.trigger_id as string) ?? payload.triggerId;
+  const triggerType = (freshExecution.trigger_type as string) ??
+    payload.triggerType;
+  const triggerId = (freshExecution.trigger_id as string) ?? payload.triggerId;
 
   if (triggerType === "scheduled_task" && triggerId) {
     const scheduledTaskId = /^\d+$/.test(triggerId)
@@ -1158,7 +1211,7 @@ export async function handleSandboxCallback(
 
   // --- Process schedule requests from agent ---
 
-  const userId = execution.user_id as number;
+  const userId = freshExecution.user_id as number;
   const agentId = payload.agentId;
 
   if (payload.scheduleRequests && payload.scheduleRequests.length > 0) {
@@ -1201,11 +1254,11 @@ export async function handleSandboxCallback(
       triggerType === "scheduled_task" || triggerType === "email" ||
       triggerType === "voice" || triggerType === "admin"
     ) {
-      const userEmail = execution.user_email as string;
-      const agentAddress = (execution.agent_address as string) ||
+      const userEmail = freshExecution.user_email as string;
+      const agentAddress = (freshExecution.agent_address as string) ||
         AGENT_EMAIL;
-      const agentName = (execution.agent_name as string) || "Agent";
-      const taskTitle = (execution.task_title as string) || "Your task";
+      const agentName = (freshExecution.agent_name as string) || "Agent";
+      const taskTitle = (freshExecution.task_title as string) || "Your task";
       const statusLabel = finalStatus === "timeout" ? "timed out" : "failed";
       const suffix = triggerType === "scheduled_task"
         ? "\n\nI'll try again if this is a recurring task."
@@ -1238,11 +1291,12 @@ export async function handleSandboxCallback(
   const outboxResponses = payload.outboxResponses ?? [];
   if (outboxResponses.length === 0) return;
 
-  const userEmail = execution.user_email as string;
-  const agentAddress = (execution.agent_address as string) || AGENT_EMAIL;
-  const agentName = (execution.agent_name as string) || "Agent";
+  const userEmail = freshExecution.user_email as string;
+  const agentAddress = (freshExecution.agent_address as string) || AGENT_EMAIL;
+  const agentName = (freshExecution.agent_name as string) || "Agent";
   const fromAddr = `${agentName} <${agentAddress}>`;
-  const currentSubject = (execution.task_title as string) || "Your message";
+  const currentSubject = (freshExecution.task_title as string) ||
+    "Your message";
 
   console.log(
     `📤 Sending ${outboxResponses.length} reply(ies) for execution ${executionId}`,

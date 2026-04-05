@@ -45,6 +45,7 @@
  *   Daily at 3 AM    — purge old execution content
  */
 
+import { timingSafeEqual } from "node:crypto";
 import sql from "./db/client.ts";
 import {
   checkDailySpendLimit,
@@ -231,7 +232,17 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       try {
         const expectedSecret = Deno.env.get("SANDBOX_CALLBACK_SECRET");
         const providedSecret = req.headers.get("x-sandbox-secret");
-        if (!expectedSecret || providedSecret !== expectedSecret) {
+        if (!expectedSecret || !providedSecret) {
+          console.error("🚫 Sandbox callback: missing secret");
+          responseStatus = 401;
+          return new Response("Unauthorized", { status: 401 });
+        }
+        const expectedBuf = Buffer.from(expectedSecret);
+        const providedBuf = Buffer.from(providedSecret);
+        if (
+          expectedBuf.byteLength !== providedBuf.byteLength ||
+          !timingSafeEqual(expectedBuf, providedBuf)
+        ) {
           console.error("🚫 Sandbox callback: secret mismatch");
           responseStatus = 401;
           return new Response("Unauthorized", { status: 401 });
