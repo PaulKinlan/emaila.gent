@@ -67,7 +67,6 @@ import {
   getUserV2,
   initDatabase,
   logVoiceIntakeTurn,
-  MAX_AGENTS_PER_USER,
   purgeOldExecutionContent,
   retryScheduledTask,
   updateAgentName,
@@ -119,7 +118,6 @@ import {
 import {
   parseInboundWebhook,
   retrieveReceivedEmail,
-  sendEmail,
   verifyWebhookSignature,
 } from "./lib/email.ts";
 import {

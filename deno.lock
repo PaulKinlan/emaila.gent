@@ -502,6 +502,7 @@
   },
   "workspace": {
     "dependencies": [
+      "jsr:@deno/sandbox@*",
       "jsr:@std/assert@1",
       "npm:@anthropic-ai/sdk@0.39.0",
       "npm:marked@15"
