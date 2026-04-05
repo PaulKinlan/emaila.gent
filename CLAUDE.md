@@ -637,6 +637,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 ### Public
 
 - `GET /` — Public home page
+- `GET /privacy` — Privacy & data practices
 - `GET /login` — Login form
 - `POST /auth/send-link` — Send magic link email
 - `GET /auth/verify` — Verify magic link token
@@ -682,11 +683,12 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 
 ## Cron Jobs
 
-| Job                    | Schedule       | What It Does                                                                                    |
-| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------- |
-| `run-scheduled-tasks`  | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming                                              |
-| `monitor-sandboxes`    | `*/5 * * * *`  | Health-checks sandboxes, cleans stale refs, times out stuck executions, cleans stale email data |
-| `cleanup-expired-auth` | `0 * * * *`    | Cleans up expired magic tokens and sessions                                                     |
+| Job                           | Schedule       | What It Does                                                                                      |
+| ----------------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
+| `run-scheduled-tasks`         | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming                                                |
+| `monitor-sandboxes`           | `*/5 * * * *`  | Health-checks sandboxes, cleans stale refs, times out stuck executions, cleans stale email data   |
+| `cleanup-expired-auth`        | `0 * * * *`    | Cleans up expired magic tokens and sessions                                                       |
+| `purge-old-execution-content` | `0 3 * * *`    | Purges task_title, task_description, log_output, error_message from executions older than 30 days |
 
 ## Environment Variables
 
@@ -807,6 +809,8 @@ missing — org-level queries may fail.
 - Expired verification tokens: cleaned by sandbox monitor
 - Unverified users older than 2 days: fully deleted with all dependent records
 - Expired magic tokens and sessions: cleaned hourly
+- Execution content (task_title, task_description, log_output, error_message):
+  purged after 30 days, metadata retained
 
 ## Pre-Commit Review Checklist
 
