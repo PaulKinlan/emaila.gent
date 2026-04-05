@@ -3,9 +3,9 @@
 ## Vision
 
 emaila.gent is a personal AI agent you interact with entirely via email. No
-apps, no dashboards, no new interfaces to learn. You send an email, and your
-agent handles it — remembering context, managing tasks, researching topics,
-writing code, and proactively following up.
+apps, no new interfaces to learn. You send an email, and your agent handles
+it — remembering context, managing tasks, researching topics, writing code, and
+proactively following up.
 
 The core bet: **email is the most universal, accessible, and async-friendly
 interface for AI**. Everyone already has it. Voice transcription makes it
@@ -15,8 +15,9 @@ work — not just chat.
 
 ### Guiding Principles
 
-1. **Email-first, always** — Email is the primary (and for most users, only)
-   interface. The web dashboard exists for visibility, not interaction.
+1. **Email in, dashboard out** — Email is the input interface (zero friction,
+   any device). The web dashboard is the output surface (browse what your agent
+   has built).
 2. **The volume is the brain** — All agent state lives as plain files on a
    persistent volume. No proprietary formats, no vendor lock-in. Claude manages
    files naturally.
