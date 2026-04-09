@@ -18,6 +18,9 @@ Thumbs.db
 # Playwright MCP
 .playwright-mcp/
 
+# Superpowers working state
+.superpowers/
+
 # Deno
 .deno/
 
