@@ -3222,38 +3222,38 @@ export async function exposeSandboxWikiServer(
       .join("");
     const tokenTtlSeconds = "3600"; // 1 hour
 
-    // Always restart wiki server with fresh token (restart is fast since npm is cached)
-    {
-      // Kill any existing wiki server
-      try {
-        await sandbox
-          .sh`if [ -f /tmp/wiki-server.pid ]; then kill $(cat /tmp/wiki-server.pid) 2>/dev/null; fi; pkill -f 'wiki-server.mjs' 2>/dev/null || true; rm -f /tmp/wiki-server.pid`;
-        await sandbox.sh`sleep 1`;
-      } catch {
-        // Ignore
-      }
+    // Expose HTTP first — TLS cert provisioning starts immediately and runs
+    // in parallel with the wiki server boot below. This avoids sequential waits.
+    const httpUrl = await sandbox.exposeHttp({ port: 8081 });
+    console.log(
+      `📚 Wiki server exposed for agent ${agent.id} (${agent.agent_name}): ${httpUrl}`,
+    );
 
-      // Start wiki server in the background, recording its PID
-      try {
-        await sandbox
-          .sh`WIKI_SERVER_TOKEN=${token} WIKI_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${WIKI_SERVER_DIR}/wiki-server.mjs > /tmp/wiki-server.log 2>&1 & echo $! > /tmp/wiki-server.pid`;
-      } catch (err) {
-        const message =
-          `Wiki server setup failed starting wiki server process: ${
-            err instanceof Error ? err.message : String(err)
-          }`;
-        throw new Error(message, { cause: err });
-      }
+    // Kill any existing wiki server and start fresh with new token
+    try {
+      await sandbox
+        .sh`if [ -f /tmp/wiki-server.pid ]; then kill $(cat /tmp/wiki-server.pid) 2>/dev/null; fi; pkill -f 'wiki-server.mjs' 2>/dev/null || true; rm -f /tmp/wiki-server.pid`;
+      await sandbox.sh`sleep 1`;
+    } catch {
+      // Ignore
     }
 
-    // Wait for server to be ready — verify the wiki server process owns port 8081
-    // Allow up to 15 attempts to account for npm install time on first boot
+    // Start wiki server in the background
+    try {
+      await sandbox
+        .sh`WIKI_SERVER_TOKEN=${token} WIKI_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${WIKI_SERVER_DIR}/wiki-server.mjs > /tmp/wiki-server.log 2>&1 & echo $! > /tmp/wiki-server.pid`;
+    } catch (err) {
+      const message = `Wiki server setup failed starting wiki server process: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
+    }
+
+    // Wait for server to be ready internally
     let ready = false;
     for (let i = 0; i < 15; i++) {
       try {
-        // Check the wiki server process is still alive
         await sandbox.sh`kill -0 $(cat /tmp/wiki-server.pid) 2>/dev/null`;
-        // Check it responds with a valid HTTP status
         const statusCode = (
           await sandbox
             .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/`
@@ -3273,13 +3273,10 @@ export async function exposeSandboxWikiServer(
     }
 
     if (!ready) {
-      // Try to get the log output for debugging
       let logOutput = "";
       try {
         logOutput = await sandbox.fs.readTextFile("/tmp/wiki-server.log");
-      } catch {
-        // ignore
-      }
+      } catch { /* ignore */ }
       throw new Error(
         `Wiki server failed to start${
           logOutput ? ": " + logOutput.slice(0, 500) : ""
@@ -3287,24 +3284,17 @@ export async function exposeSandboxWikiServer(
       );
     }
 
-    // Expose HTTP
-    const httpUrl = await sandbox.exposeHttp({ port: 8081 });
-    console.log(
-      `📚 Wiki server exposed for agent ${agent.id} (${agent.agent_name}): ${httpUrl}`,
-    );
-
-    // Wait for TLS cert to be provisioned before returning URL
+    // By now TLS has had time to provision (exposeHttp was called before server boot).
+    // Quick check — if still not ready, a few fast retries.
     const fullUrl = `${httpUrl}?token=${token}`;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 5; i++) {
       try {
         const res = await fetch(fullUrl, { redirect: "manual" });
         if (res.status === 200 || res.status === 302 || res.status === 401) {
           break;
         }
-      } catch {
-        // TLS/domain not ready yet
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      } catch { /* TLS not ready yet */ }
+      await new Promise((resolve) => setTimeout(resolve, 300));
     }
 
     return { url: fullUrl };
