@@ -922,6 +922,35 @@ async function ensureAgentLoop(
       await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
     }
   }
+
+  // Merge new CLAUDE.md sections into existing agents.
+  // This ensures existing users get new features (like the Knowledge Base)
+  // without overwriting their agent's customizations.
+  try {
+    const claudeMd = await sandbox.fs.readTextFile(`${USER_HOME}/CLAUDE.md`);
+    if (!claudeMd.includes("## Knowledge Base")) {
+      // Generate the template to extract the KB section
+      const template = buildSandboxClaudeMd();
+      const kbMarker = "## Knowledge Base";
+      const kbStart = template.indexOf(kbMarker);
+      if (kbStart !== -1) {
+        // Find the end: next ## heading at the same level, or end of template section
+        const afterKb = template.indexOf("\n## ", kbStart + kbMarker.length);
+        const kbSection = afterKb !== -1
+          ? template.slice(kbStart, afterKb)
+          : template.slice(kbStart);
+        await sandbox.fs.writeTextFile(
+          `${USER_HOME}/CLAUDE.md`,
+          claudeMd.trimEnd() + "\n\n" + kbSection.trim() + "\n",
+        );
+        console.log(
+          `📚 Merged Knowledge Base instructions into CLAUDE.md for agent ${agentId}`,
+        );
+      }
+    }
+  } catch {
+    // Non-critical — don't fail the task if merge fails
+  }
 }
 
 // ============ TASK EXECUTION ============
