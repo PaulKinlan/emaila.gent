@@ -3237,10 +3237,9 @@ export async function exposeSandboxWikiServer(
       await sandbox
         .sh`WIKI_SERVER_TOKEN=${token} WIKI_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${WIKI_SERVER_DIR}/wiki-server.mjs > /tmp/wiki-server.log 2>&1 & echo $! > /tmp/wiki-server.pid`;
     } catch (err) {
-      const message =
-        `Wiki server setup failed starting wiki server process: ${
-          err instanceof Error ? err.message : String(err)
-        }`;
+      const message = `Wiki server setup failed starting wiki server process: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
       throw new Error(message, { cause: err });
     }
 

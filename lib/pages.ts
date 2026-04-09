@@ -2754,7 +2754,9 @@ export function knowledgeAgentPicker(
         <a href="/knowledge/${agent.id}" style="font-weight: 500; font-size: 1rem;">
           ${escapeHtml(agent.agent_name)}
         </a>
-        <span style="color: var(--muted); font-size: 0.85rem; margin-left: 0.5rem;">${escapeHtml(agent.agent_address)}</span>
+        <span style="color: var(--muted); font-size: 0.85rem; margin-left: 0.5rem;">${
+      escapeHtml(agent.agent_address)
+    }</span>
       </div>`;
   }
 

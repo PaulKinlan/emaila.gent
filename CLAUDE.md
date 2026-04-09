@@ -590,7 +590,8 @@ First time an agent needs a sandbox:
    1GB)
 2. Record volume_slug in agents table
 3. Boot sandbox with volume mounted at `/home/app`
-4. Create directory structure: `.mail/inbox`, `.mail/outbox`, `memories/`, `raw/`, `wiki/`, etc.
+4. Create directory structure: `.mail/inbox`, `.mail/outbox`, `memories/`,
+   `raw/`, `wiki/`, etc.
 5. Write initial CLAUDE.md, TODO.md
 6. Install agent-loop.mjs and dependencies
 7. All subsequent runs mount the same volume — memories, files, and agent state

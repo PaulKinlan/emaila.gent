@@ -1,7 +1,7 @@
 # Knowledge Base — Implementation Spec
 
-Relates to [#159](https://github.com/PaulKinlan/emaila.gent/issues/159).
-Updates and replaces the earlier design spec (`2026-04-07-knowledge-base-design.md`)
+Relates to [#159](https://github.com/PaulKinlan/emaila.gent/issues/159). Updates
+and replaces the earlier design spec (`2026-04-07-knowledge-base-design.md`)
 with implementation decisions made from Paul's feedback and adversarial review.
 
 ## Guiding Principle
@@ -16,8 +16,8 @@ The viewer is just a nice way to browse what's already there.
 ## Key Decision: Wiki Server Inside the Sandbox
 
 The wiki is served by a lightweight HTTP server (`wiki-server.mjs`) running
-inside the agent's sandbox — the same pattern as the existing file browser.
-When a user clicks "Knowledge" in the nav:
+inside the agent's sandbox — the same pattern as the existing file browser. When
+a user clicks "Knowledge" in the nav:
 
 1. Boot/connect to the agent's sandbox (reuses existing `getOrCreateSandbox`)
 2. Start `wiki-server.mjs` — renders markdown from `wiki/` with nice typography
@@ -25,8 +25,8 @@ When a user clicks "Knowledge" in the nav:
 4. User browses the wiki directly — all subsequent page loads go to the sandbox
 
 No pre-rendered HTML. No build step. No DB content storage. No
-`readVolumeFiles()`. The markdown files are the product. The server renders
-them live.
+`readVolumeFiles()`. The markdown files are the product. The server renders them
+live.
 
 ### Why This Approach
 
@@ -38,8 +38,8 @@ them live.
   existing sandbox lifecycle with proper locking.
 - **No per-request orchestrator reads** — once the sandbox is up, all page
   navigation goes directly to the wiki server. No lock contention.
-- **Clean upgrade to sharing** — Phase 3 can deploy the wiki as a static
-  Deno Deploy app for public access.
+- **Clean upgrade to sharing** — Phase 3 can deploy the wiki as a static Deno
+  Deploy app for public access.
 
 ### Trade-offs
 
@@ -103,13 +103,13 @@ Two new directories added to `VOLUME_DIRS` in `sandbox-orchestrator.ts`:
 
 ### Relationship Between Directories
 
-| Directory    | Purpose                          | Input trigger                  |
-|-------------|----------------------------------|-------------------------------|
-| `memories/` | Personal context about the user  | User tells agent about self   |
-| `raw/`      | Original source material         | Auto-saved during ingestion   |
-| `wiki/`     | Compiled knowledge from sources  | Forwarded content, research   |
-| `people/`   | Relationship directory           | User mentions a person        |
-| `ideas/`    | Explicitly captured ideas        | User says "save this idea"    |
+| Directory   | Purpose                         | Input trigger               |
+| ----------- | ------------------------------- | --------------------------- |
+| `memories/` | Personal context about the user | User tells agent about self |
+| `raw/`      | Original source material        | Auto-saved during ingestion |
+| `wiki/`     | Compiled knowledge from sources | Forwarded content, research |
+| `people/`   | Relationship directory          | User mentions a person      |
+| `ideas/`    | Explicitly captured ideas       | User says "save this idea"  |
 
 `memories/` and `wiki/` coexist. `memories/` = personal context ("I prefer
 morning meetings"). `wiki/` = compiled knowledge from external sources
@@ -140,13 +140,15 @@ Files in `raw/` are never modified after creation — immutable source of truth.
 
 Self-attention mechanisms, encoder-decoder structure, and key innovations.
 
-The decoder-only variant has become dominant. See [[scaling-laws]] for why
-scale matters more than architecture details at the frontier.
+The decoder-only variant has become dominant. See [[scaling-laws]] for why scale
+matters more than architecture details at the frontier.
 
 ## Sources
 
-- [Attention Is All You Need](../raw/2026-04-08-attention-paper.md) — ingested 2026-04-08
-- [The Illustrated Transformer](../raw/2026-04-07-illustrated-transformer.md) — ingested 2026-04-07
+- [Attention Is All You Need](../raw/2026-04-08-attention-paper.md) — ingested
+  2026-04-08
+- [The Illustrated Transformer](../raw/2026-04-07-illustrated-transformer.md) —
+  ingested 2026-04-07
 
 ## Backlinks
 
@@ -155,6 +157,7 @@ scale matters more than architecture details at the frontier.
 ```
 
 Conventions:
+
 - **`[[page-name]]`** — cross-reference to another wiki article. Maps to
   filename without `.md`. Subdirectories use `[[subdir/page-name]]`.
 - **`## Sources`** — links to `raw/` files using relative paths.
@@ -167,11 +170,16 @@ Conventions:
 # Knowledge Base Index
 
 ## AI & ML
-- [Transformer Architecture](transformer-architecture.md) — Self-attention, encoder-decoder, modern variants (Updated: 2026-04-08)
-- [Scaling Laws](scaling-laws.md) — Compute-optimal training and emergent capabilities (Updated: 2026-04-06)
+
+- [Transformer Architecture](transformer-architecture.md) — Self-attention,
+  encoder-decoder, modern variants (Updated: 2026-04-08)
+- [Scaling Laws](scaling-laws.md) — Compute-optimal training and emergent
+  capabilities (Updated: 2026-04-06)
 
 ## Programming
-- [Deno Sandbox Architecture](deno-sandbox-architecture.md) — V8 isolates, persistent volumes (Updated: 2026-04-07)
+
+- [Deno Sandbox Architecture](deno-sandbox-architecture.md) — V8 isolates,
+  persistent volumes (Updated: 2026-04-07)
 ```
 
 Agent organizes articles into categories. Categories emerge from content — not
@@ -197,23 +205,24 @@ new `lib/sandbox-wiki-server.ts` file, exported as a string constant
 
 ### Routes (Inside Wiki Server)
 
-| Route | What it serves |
-|---|---|
-| `GET /` | Wiki home — renders `index.md` as article list with categories |
-| `GET /article/:slug` | Article page — renders `wiki/{slug}.md` with backlinks sidebar |
-| `GET /article/:subdir/:slug` | Nested article — renders `wiki/{subdir}/{slug}.md` |
-| `GET /sources` | Chronological list of `raw/` files with metadata |
-| `GET /search?q=` | Search over article titles and content from `index.md` |
-| `GET /raw/:filename` | View a raw source file (rendered markdown) |
+| Route                        | What it serves                                                 |
+| ---------------------------- | -------------------------------------------------------------- |
+| `GET /`                      | Wiki home — renders `index.md` as article list with categories |
+| `GET /article/:slug`         | Article page — renders `wiki/{slug}.md` with backlinks sidebar |
+| `GET /article/:subdir/:slug` | Nested article — renders `wiki/{subdir}/{slug}.md`             |
+| `GET /sources`               | Chronological list of `raw/` files with metadata               |
+| `GET /search?q=`             | Search over article titles and content from `index.md`         |
+| `GET /raw/:filename`         | View a raw source file (rendered markdown)                     |
 
 ### Markdown Rendering
 
 The wiki server renders markdown to HTML using `marked` (added to the agent's
 `package.json`). Additional processing:
 
-1. **Backlink resolution**: `[[page-name]]` → `<a href="/article/page-name">page-name</a>`.
-   Always use absolute paths from the wiki root (`/article/ai/rlhf`, not
-   `../ai/rlhf`) to avoid broken relative links across directory depths.
+1. **Backlink resolution**: `[[page-name]]` →
+   `<a href="/article/page-name">page-name</a>`. Always use absolute paths from
+   the wiki root (`/article/ai/rlhf`, not `../ai/rlhf`) to avoid broken relative
+   links across directory depths.
 2. **Source links**: Relative paths to `raw/` → links to `/raw/filename`
 3. **Backlink sidebar**: Parse `## Backlinks` section into a sidebar component
 4. **Sources sidebar**: Parse `## Sources` section into a sidebar component
@@ -247,6 +256,7 @@ fonts). The template is embedded in the wiki-server source code:
 ## CLAUDE.md Changes (`sandbox-claude-md.ts`)
 
 Add to the environment listing:
+
 ```
 - **Raw Sources**: `${USER_HOME}/raw/`
 - **Knowledge Base (wiki)**: `${USER_HOME}/wiki/`
@@ -308,23 +318,24 @@ Follows the same pattern as `exposeSandboxFileBrowser()`:
 
 ### Agent Ownership Validation
 
-Every `/knowledge` route must verify `agent.user_id === session.user_id`
-before proceeding. Same pattern as SSH and file browser routes.
+Every `/knowledge` route must verify `agent.user_id === session.user_id` before
+proceeding. Same pattern as SSH and file browser routes.
 
 ## Routes (Main App — `main.ts`)
 
-| Route | What it does |
-|---|---|
-| `GET /knowledge` | Agent picker. Redirects to default agent if user has only one. |
-| `GET /knowledge/:agentId` | Verify ownership → expose wiki server → redirect to wiki server URL |
-| `POST /api/knowledge/:agentId` | API endpoint to boot wiki server, returns `{ url }` (for AJAX) |
+| Route                          | What it does                                                        |
+| ------------------------------ | ------------------------------------------------------------------- |
+| `GET /knowledge`               | Agent picker. Redirects to default agent if user has only one.      |
+| `GET /knowledge/:agentId`      | Verify ownership → expose wiki server → redirect to wiki server URL |
+| `POST /api/knowledge/:agentId` | API endpoint to boot wiki server, returns `{ url }` (for AJAX)      |
 
-The main app routes are thin — they just boot the wiki server and redirect.
-All actual content serving happens inside the sandbox.
+The main app routes are thin — they just boot the wiki server and redirect. All
+actual content serving happens inside the sandbox.
 
 ### Empty State
 
 When `wiki/index.md` doesn't exist (checked by the wiki server):
+
 - Friendly onboarding message explaining how to use the knowledge base
 - "Forward an article to {agent-address} to get started"
 - Example of what a compiled KB looks like
@@ -335,29 +346,30 @@ Add "Knowledge" link to `buildNav()` in `pages.ts`, pointing to `/knowledge`.
 
 ## Files Changed
 
-| File | Change |
-|---|---|
-| `lib/sandbox-orchestrator.ts` | Add `raw`, `wiki` to `VOLUME_DIRS`. Add `exposeSandboxWikiServer()`. |
-| `lib/sandbox-claude-md.ts` | Add `raw/`, `wiki/` to environment listing. Add "Knowledge Base" section with ingestion/compilation workflow. |
-| `lib/sandbox-wiki-server.ts` (new file) | `WIKI_SERVER_SOURCE` — the wiki-server.mjs source code. |
-| `lib/pages.ts` | Add "Knowledge" to `buildNav()`. Add agent-picker page for `/knowledge`. |
-| `main.ts` | Add routes: `/knowledge`, `/knowledge/:agentId`, `POST /api/knowledge/:agentId`. |
-| `CLAUDE.md` | Document new routes, KB feature, volume directories. |
+| File                                    | Change                                                                                                        |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `lib/sandbox-orchestrator.ts`           | Add `raw`, `wiki` to `VOLUME_DIRS`. Add `exposeSandboxWikiServer()`.                                          |
+| `lib/sandbox-claude-md.ts`              | Add `raw/`, `wiki/` to environment listing. Add "Knowledge Base" section with ingestion/compilation workflow. |
+| `lib/sandbox-wiki-server.ts` (new file) | `WIKI_SERVER_SOURCE` — the wiki-server.mjs source code.                                                       |
+| `lib/pages.ts`                          | Add "Knowledge" to `buildNav()`. Add agent-picker page for `/knowledge`.                                      |
+| `main.ts`                               | Add routes: `/knowledge`, `/knowledge/:agentId`, `POST /api/knowledge/:agentId`.                              |
+| `CLAUDE.md`                             | Document new routes, KB feature, volume directories.                                                          |
 
 ## Risks and Mitigations
 
-| Risk | Mitigation |
-|---|---|
-| **Cold-start latency** — sandbox boot takes 5-10s if cold | Same trade-off as file browser. Show loading state. Sandbox stays warm while browsing. |
-| **Agent format compliance** — agent may not follow wiki conventions | Wiki server rendering is forgiving — any valid markdown renders fine. Backlink resolution is an enhancement layer, not a requirement. |
-| **Volume size** — wiki + raw could grow | At personal scale (hundreds of articles), total is well under 50MB on a 1GB volume. Not a concern for MVP. |
-| **Backlink consistency** — agent may forget bidirectional updates | Acceptable for MVP. Phase 2 lint task can detect and fix broken backlinks. Wiki server could also compute backlinks dynamically by scanning all files. |
-| **Wiki server port conflict** — if file server is also running on 8080 | Wiki server uses port 8081. Both can run concurrently. |
-| **Path traversal** — malicious article slugs in URL | Resolve all paths, verify prefix, reject `..` and null bytes. Same security model as file server. |
+| Risk                                                                   | Mitigation                                                                                                                                             |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Cold-start latency** — sandbox boot takes 5-10s if cold              | Same trade-off as file browser. Show loading state. Sandbox stays warm while browsing.                                                                 |
+| **Agent format compliance** — agent may not follow wiki conventions    | Wiki server rendering is forgiving — any valid markdown renders fine. Backlink resolution is an enhancement layer, not a requirement.                  |
+| **Volume size** — wiki + raw could grow                                | At personal scale (hundreds of articles), total is well under 50MB on a 1GB volume. Not a concern for MVP.                                             |
+| **Backlink consistency** — agent may forget bidirectional updates      | Acceptable for MVP. Phase 2 lint task can detect and fix broken backlinks. Wiki server could also compute backlinks dynamically by scanning all files. |
+| **Wiki server port conflict** — if file server is also running on 8080 | Wiki server uses port 8081. Both can run concurrently.                                                                                                 |
+| **Path traversal** — malicious article slugs in URL                    | Resolve all paths, verify prefix, reject `..` and null bytes. Same security model as file server.                                                      |
 
 ## Phased Delivery
 
 **Phase 1** (this branch — `knowledge`):
+
 - Volume directories (`raw/`, `wiki/`)
 - CLAUDE.md ingestion + compilation instructions
 - Wiki server (`wiki-server.mjs`) with markdown rendering and backlink support
@@ -367,19 +379,25 @@ Add "Knowledge" link to `buildNav()` in `pages.ts`, pointing to `/knowledge`.
 - Empty state / onboarding
 
 **Phase 2** (follow-up):
+
 - Search within wiki server
-- Weekly lint/maintenance scheduled task (backlink consistency, orphan detection)
+- Weekly lint/maintenance scheduled task (backlink consistency, orphan
+  detection)
 - Activity feed (recent wiki changes)
 
 **Phase 3** (sharing):
+
 - Deploy app publishing for public/shared KBs (Paul's deploy-to-app suggestion)
 - Per-article sharing controls
 - Public URLs with custom domains
 
 ## Related
 
-- [#159](https://github.com/PaulKinlan/emaila.gent/issues/159) — Knowledge base issue
-- [#158](https://github.com/PaulKinlan/emaila.gent/issues/158) — Consumer dashboard / design system
-- Earlier design spec: `docs/superpowers/specs/2026-04-07-knowledge-base-design.md`
+- [#159](https://github.com/PaulKinlan/emaila.gent/issues/159) — Knowledge base
+  issue
+- [#158](https://github.com/PaulKinlan/emaila.gent/issues/158) — Consumer
+  dashboard / design system
+- Earlier design spec:
+  `docs/superpowers/specs/2026-04-07-knowledge-base-design.md`
 - Paul's feedback: publish-to-deploy-app for serving, coexist with memories
 - Karpathy on Farzapedia: explicit, yours, file over app, BYOAI
