@@ -30,6 +30,9 @@
  *   DELETE /api/agents/:id    — Delete an agent
  *   POST /api/ssh/:agentId    — Expose SSH for agent sandbox
  *   POST /api/browse/:agentId — Expose file browser for agent sandbox
+ *   GET  /knowledge            — Knowledge base agent picker
+ *   GET  /knowledge/:agentId   — Redirect to agent's wiki server
+ *   POST /api/knowledge/:agentId — Expose wiki server for agent sandbox
  *   POST /api/download/:agentId — Download agent volume as tar.gz
  *   GET  /voice               — Voice task interface
  *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
@@ -90,10 +93,12 @@ import {
   adminUserDetailContent,
   authErrorPage,
   dashboardContent,
+  escapeHtml,
   executionDetailPage,
   homePage,
   htmlResponse,
   jsonResponse,
+  knowledgeAgentPicker,
   loginPage,
   magicLinkConfirmPage,
   magicLinkSentPage,
@@ -107,6 +112,7 @@ import {
   downloadAgentVolume,
   exposeSandboxFileBrowser,
   exposeSandboxSsh,
+  exposeSandboxWikiServer,
   forceStopWorker,
   isExecutionRunning,
   readRunningExecutionLog,
@@ -627,6 +633,72 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           totalCost: Number(statsResult[0].total),
         });
       });
+    }
+
+    // ============ KNOWLEDGE BASE ============
+
+    if (url.pathname === "/knowledge" && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const agents = await getUserAgents(user.id);
+      if (agents.length === 0) {
+        return redirect("/dashboard");
+      }
+
+      return htmlResponse(knowledgeAgentPicker(user, agents));
+    }
+
+    const knowledgeAgentMatch = url.pathname.match(/^\/knowledge\/(\d+)$/);
+    if (knowledgeAgentMatch && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const agentId = parseInt(knowledgeAgentMatch[1], 10);
+      const agent = await getAgentById(agentId);
+      if (!agent) {
+        return htmlResponse("<h1>Agent not found</h1>", 404);
+      }
+      if (agent.user_id !== user.id) {
+        return htmlResponse("<h1>Forbidden</h1>", 403);
+      }
+
+      try {
+        const result = await exposeSandboxWikiServer(user, agent);
+        return redirect(result.url);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Wiki server error for agent ${agentId}:`, errMsg);
+        return htmlResponse(
+          `<h1>Failed to start knowledge base</h1><p>${escapeHtml(errMsg)}</p>`,
+          500,
+        );
+      }
+    }
+
+    const knowledgeApiMatch = url.pathname.match(/^\/api\/knowledge\/(\d+)$/);
+    if (knowledgeApiMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const agentId = parseInt(knowledgeApiMatch[1], 10);
+      const agent = await getAgentById(agentId);
+      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+      if (agent.user_id !== user.id) {
+        return jsonResponse({ error: "Forbidden" }, 403);
+      }
+
+      try {
+        const result = await exposeSandboxWikiServer(user, agent);
+        return jsonResponse(result);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Wiki server error for agent ${agentId}:`, errMsg);
+        return jsonResponse({
+          error: "Failed to start wiki server",
+          code: "WIKI_FAILED",
+        }, 500);
+      }
     }
 
     // ============ DELETE SCHEDULED TASK ============

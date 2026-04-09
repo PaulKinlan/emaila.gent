@@ -101,6 +101,8 @@ Sandboxes with full Linux tooling.
 │  ├── CLAUDE.md        ← agent instructions (Claude edits it!)  │
 │  ├── TODO.md          ← persistent task list                   │
 │  ├── memories/        ← knowledge as markdown files            │
+│  ├── raw/             ← immutable source documents (knowledge base)│
+│  ├── wiki/            ← compiled wiki articles with [[backlinks]]│
 │  ├── ideas/           ← captured ideas                         │
 │  ├── people/          ← people directory                       │
 │  ├── repos/           ← cloned git repositories                │
@@ -158,6 +160,7 @@ emaila.gent/
     sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, worker dispatch, SSH, live log streaming
     sandbox-agent-loop.ts      — Source code for agent-loop.mjs + queue-worker.mjs (run in sandbox)
     sandbox-file-server.ts     — Source code for file-server.mjs (file browser, run in sandbox)
+    sandbox-wiki-server.ts     — Source code for wiki-server.mjs (knowledge base viewer, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
 ```
@@ -245,6 +248,19 @@ Communication between Deno Deploy and the sandbox is via files:
 - **Sandbox → Orchestrator**: writes response files to `.mail/outbox/`
 - **Schedule requests**: agent writes `.mail/outbox/schedule.json`
 - **File attachments**: agent writes `.mail/outbox/response-{id}.files.json`
+
+### Knowledge Base (wiki/ and raw/)
+
+Agents compile forwarded content into a structured, interlinked wiki:
+
+- **`raw/`** — Immutable source documents (forwarded articles, fetched URLs).
+  Format: `YYYY-MM-DD-slug.md` with YAML frontmatter (source, title, date).
+- **`wiki/`** — Compiled, interlinked articles with `[[backlinks]]` and
+  `wiki/index.md` as the master catalog. Categories emerge from content.
+- **Wiki server** (`wiki-server.mjs`) — Runs inside the sandbox on port 8081,
+  renders markdown live. Same pattern as file browser (token auth, exposeHttp).
+- `memories/` and `wiki/` coexist: `memories/` = personal context about the
+  user, `wiki/` = compiled knowledge from external sources.
 
 ### 6. Sandbox Warm-Keep Strategy & Dispatch Design
 
@@ -574,7 +590,8 @@ First time an agent needs a sandbox:
    1GB)
 2. Record volume_slug in agents table
 3. Boot sandbox with volume mounted at `/home/app`
-4. Create directory structure: `.mail/inbox`, `.mail/outbox`, `memories/`, etc.
+4. Create directory structure: `.mail/inbox`, `.mail/outbox`, `memories/`,
+   `raw/`, `wiki/`, etc.
 5. Write initial CLAUDE.md, TODO.md
 6. Install agent-loop.mjs and dependencies
 7. All subsequent runs mount the same volume — memories, files, and agent state
@@ -657,6 +674,9 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
 - `POST /api/browse/:agentId` — Expose file browser for an agent's sandbox
+- `GET /knowledge` — Knowledge base agent picker
+- `GET /knowledge/:agentId` — Boot wiki server and redirect to knowledge base
+- `POST /api/knowledge/:agentId` — API to boot wiki server, returns `{ url }`
 - `GET /voice` — Voice task interface (browser Speech API)
 - `POST /api/voice/task` — Submit voice task (conversational intake + dispatch)
 

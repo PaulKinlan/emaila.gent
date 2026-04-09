@@ -181,6 +181,7 @@ function buildNav(user?: UserV2 | null): string {
         <div class="nav-right">
           <span class="nav-user">${escapeHtml(user.email)}</span>
           <a href="/dashboard">Dashboard</a>
+          <a href="/knowledge">Knowledge</a>
           <a href="/voice">Voice</a>
           ${adminLink}
           <a href="/auth/logout">Sign out</a>
@@ -273,7 +274,7 @@ export function streamingHtmlResponse(
   });
 }
 
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -2740,6 +2741,34 @@ export function voicePage(
     </script>`;
 
   return baseLayout("Voice", content, user);
+}
+
+export function knowledgeAgentPicker(
+  user: UserV2,
+  agents: AgentV2[],
+): string {
+  let agentListHtml = "";
+  for (const agent of agents) {
+    agentListHtml += `
+      <div style="padding: 0.75rem 0; border-bottom: 1px solid var(--border);">
+        <a href="/knowledge/${agent.id}" style="font-weight: 500; font-size: 1rem;">
+          ${escapeHtml(agent.agent_name)}
+        </a>
+        <span style="color: var(--muted); font-size: 0.85rem; margin-left: 0.5rem;">${
+      escapeHtml(agent.agent_address)
+    }</span>
+      </div>`;
+  }
+
+  return baseLayout(
+    "Knowledge Base",
+    `<div style="max-width: 600px; margin: 2rem auto;">
+      <h1 style="margin-bottom: 0.5rem;">Knowledge Base</h1>
+      <p style="color: var(--muted); margin-bottom: 1.5rem;">Choose an agent to browse its knowledge base.</p>
+      ${agentListHtml}
+    </div>`,
+    user,
+  );
 }
 
 export function jsonResponse(data: unknown, status = 200): Response {
