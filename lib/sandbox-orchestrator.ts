@@ -3293,7 +3293,21 @@ export async function exposeSandboxWikiServer(
       `📚 Wiki server exposed for agent ${agent.id} (${agent.agent_name}): ${httpUrl}`,
     );
 
-    return { url: `${httpUrl}?token=${token}` };
+    // Wait for TLS cert to be provisioned before returning URL
+    const fullUrl = `${httpUrl}?token=${token}`;
+    for (let i = 0; i < 20; i++) {
+      try {
+        const res = await fetch(fullUrl, { redirect: "manual" });
+        if (res.status === 200 || res.status === 302 || res.status === 401) {
+          break;
+        }
+      } catch {
+        // TLS/domain not ready yet
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+
+    return { url: fullUrl };
   } finally {
     // Disconnect without killing — sandbox stays alive for wiki browsing
     try {
