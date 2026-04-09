@@ -302,7 +302,34 @@ async function scanWikiFiles(dir, prefix) {
 
 // ============ HTML TEMPLATE ============
 
-function pageLayout(title, content) {
+// Cache for sidebar navigation (rebuilt on each server start)
+let _sidebarCache = null;
+let _sidebarCacheTime = 0;
+
+async function getSidebarNav() {
+  // Cache for 30s to avoid re-reading index on every page
+  if (_sidebarCache && Date.now() - _sidebarCacheTime < 30000) return _sidebarCache;
+  const categories = await parseIndex();
+  let html = '';
+  html += '<div class="nav-section"><h3>Navigation</h3>';
+  html += '<a href="/">Main page</a>';
+  html += '<a href="/sources">Sources</a>';
+  html += '</div>';
+  for (const cat of categories) {
+    html += '<div class="nav-section"><h3>' + escapeHtml(cat.name) + '</h3>';
+    for (const a of cat.articles) {
+      html += '<a href="/article/' + encodeURIComponent(a.slug) + '">' + escapeHtml(a.title) + '</a>';
+    }
+    html += '</div>';
+  }
+  _sidebarCache = html;
+  _sidebarCacheTime = Date.now();
+  return html;
+}
+
+async function pageLayout(title, content, rightPanel) {
+  const sidebarNav = await getSidebarNav();
+  rightPanel = rightPanel || "";
   return '<!DOCTYPE html>' +
 '<html lang="en">' +
 '<head>' +
@@ -310,49 +337,83 @@ function pageLayout(title, content) {
 '<meta name="viewport" content="width=device-width, initial-scale=1">' +
 '<title>' + escapeHtml(title) + ' \\u2014 Knowledge Base</title>' +
 '<style>' +
-':root { --bg: #fff; --fg: #1a1a1a; --muted: #666; --border: #e0e0e0; --hover: #f5f5f5; --link: #0066cc; --code-bg: #f8f8f8; --sidebar-bg: #fafafa; }' +
-'@media (prefers-color-scheme: dark) { :root { --bg: #1a1a1a; --fg: #e0e0e0; --muted: #999; --border: #333; --hover: #252525; --link: #6db3f2; --code-bg: #222; --sidebar-bg: #1e1e1e; } }' +
+'@font-face { font-family: "Geist"; src: url("https://cdn.vercel.com/geist/font/sans/GeistVF.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }' +
+'@font-face { font-family: "Geist Mono"; src: url("https://cdn.vercel.com/geist/font/mono/GeistMonoVF.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }' +
+':root { --bg: #f8f9fa; --fg: #202122; --muted: #54595d; --border: #a2a9b1; --link: #0645ad; --link-visited: #0b0080; --link-hover: #3366cc; --content-bg: #fff; --sidebar-bg: #f8f9fa; --header-bg: #fff; --header-border: #a7d7f9; --code-bg: #f8f9fa; --toc-bg: #f8f9fa; --highlight: #eaf3ff; --font: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", sans-serif; --font-mono: "Geist Mono", "SF Mono", "Fira Code", "Consolas", monospace; }' +
+'@media (prefers-color-scheme: dark) { :root { --bg: #101418; --fg: #c8ccd1; --muted: #8a8e93; --border: #3a3f47; --link: #6b9fde; --link-visited: #8b7fcf; --link-hover: #89b4e8; --content-bg: #181c20; --sidebar-bg: #14181c; --header-bg: #1a1e24; --header-border: #2a4a6a; --code-bg: #1e2228; --toc-bg: #1a1e22; --highlight: #1a2a3a; } }' +
 '* { box-sizing: border-box; margin: 0; padding: 0; }' +
-'body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }' +
-'a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }' +
-'.wiki-link { border-bottom: 1px dashed var(--link); } .wiki-link:hover { border-bottom-style: solid; }' +
-'.header { border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 1rem; }' +
-'.header h1 { font-size: 1.1rem; font-weight: 600; } .header h1 a { color: var(--fg); }' +
-'.header nav { display: flex; gap: 1rem; align-items: center; } .header nav a { font-size: 0.85rem; color: var(--muted); } .header nav a:hover { color: var(--fg); }' +
-'.search-box { padding: 0.3rem 0.6rem; border: 1px solid var(--border); border-radius: 4px; font-size: 0.85rem; background: var(--bg); color: var(--fg); width: 180px; }' +
-'.main { max-width: 900px; margin: 0 auto; padding: 2rem 1.5rem; }' +
-'.article h1 { font-size: 1.8rem; margin-bottom: 0.5rem; border-bottom: 1px solid var(--border); padding-bottom: 0.5rem; }' +
-'.article h2 { font-size: 1.3rem; margin-top: 2rem; margin-bottom: 0.5rem; }' +
-'.article h3 { font-size: 1.1rem; margin-top: 1.5rem; margin-bottom: 0.5rem; }' +
-'.article p { margin-bottom: 1rem; } .article ul, .article ol { margin-bottom: 1rem; padding-left: 1.5rem; } .article li { margin-bottom: 0.25rem; }' +
-'.article pre { background: var(--code-bg); padding: 1rem; overflow-x: auto; border-radius: 4px; margin-bottom: 1rem; border: 1px solid var(--border); }' +
-'.article code { font-size: 0.9em; } .article blockquote { border-left: 3px solid var(--border); padding-left: 1rem; color: var(--muted); margin-bottom: 1rem; }' +
-'.sidebar-panel { background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1rem; margin-top: 1.5rem; }' +
-'.sidebar-panel h3 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.5rem; }' +
-'.sidebar-panel ul { list-style: none; padding: 0; } .sidebar-panel li { padding: 0.25rem 0; font-size: 0.9rem; }' +
-'.category { margin-bottom: 2rem; } .category h2 { font-size: 1.2rem; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 0.25rem; margin-bottom: 0.75rem; }' +
-'.article-card { padding: 0.5rem 0; border-bottom: 1px solid var(--border); } .article-card:last-child { border-bottom: none; }' +
-'.article-card a { font-weight: 500; } .article-card .summary { color: var(--muted); font-size: 0.9rem; } .article-card .meta { color: var(--muted); font-size: 0.8rem; }' +
-'.source-item { padding: 0.75rem 0; border-bottom: 1px solid var(--border); } .source-item .title { font-weight: 500; } .source-item .meta { color: var(--muted); font-size: 0.85rem; }' +
-'.empty-state { text-align: center; padding: 4rem 2rem; color: var(--muted); }' +
-'.empty-state h2 { font-size: 1.5rem; margin-bottom: 1rem; color: var(--fg); }' +
+'body { font-family: var(--font); background: var(--bg); color: var(--fg); font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased; }' +
+'a { color: var(--link); text-decoration: none; } a:visited { color: var(--link-visited); } a:hover { text-decoration: underline; color: var(--link-hover); }' +
+'.wiki-link { } .wiki-link.broken { color: #ba0000; }' +
+/* Header */
+'.site-header { background: var(--header-bg); border-bottom: 3px solid var(--header-border); padding: 0.5rem 1rem; display: flex; align-items: center; justify-content: space-between; }' +
+'.site-title { font-family: var(--font); font-size: 1.5rem; font-weight: normal; font-variant: small-caps; letter-spacing: 0.02em; }' +
+'.site-title a { color: var(--fg); }' +
+'.site-subtitle { font-size: 0.75rem; color: var(--muted); font-family: var(--font); }' +
+'.header-right { display: flex; align-items: center; gap: 0.75rem; }' +
+'.search-box { padding: 0.3rem 0.5rem; border: 1px solid var(--border); border-radius: 2px; font-size: 0.8rem; background: var(--content-bg); color: var(--fg); width: 160px; font-family: var(--font); }' +
+/* Layout: sidebar + content */
+'.page-wrapper { display: flex; min-height: calc(100vh - 50px); }' +
+'.sidebar { width: 200px; flex-shrink: 0; background: var(--sidebar-bg); border-right: 1px solid var(--border); padding: 1rem 0.75rem; font-family: var(--font); font-size: 0.8rem; overflow-y: auto; }' +
+'.sidebar .nav-section { margin-bottom: 1rem; }' +
+'.sidebar .nav-section h3 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.25rem; padding-bottom: 0.15rem; border-bottom: 1px solid var(--border); }' +
+'.sidebar .nav-section a { display: block; padding: 0.15rem 0; color: var(--link); font-size: 0.8rem; line-height: 1.4; }' +
+'.content-area { flex: 1; max-width: 960px; background: var(--content-bg); border-right: 1px solid var(--border); padding: 1.5rem 2rem; }' +
+'.right-panel { width: 220px; flex-shrink: 0; padding: 1rem; font-family: var(--font); font-size: 0.85rem; }' +
+/* Article styling */
+'.article h1 { font-family: var(--font); font-size: 1.8rem; font-weight: normal; margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); padding-bottom: 0.25rem; }' +
+'.article h2 { font-family: var(--font); font-size: 1.2rem; font-weight: normal; margin-top: 1.5rem; margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); padding-bottom: 0.15rem; }' +
+'.article h3 { font-family: var(--font); font-size: 1rem; font-weight: bold; margin-top: 1.25rem; margin-bottom: 0.25rem; }' +
+'.article p { margin-bottom: 0.75rem; }' +
+'.article ul, .article ol { margin-bottom: 0.75rem; padding-left: 2.5rem; }' +
+'.article li { margin-bottom: 0.2rem; }' +
+'.article pre { background: var(--code-bg); padding: 0.75rem 1rem; overflow-x: auto; border: 1px solid var(--border); margin-bottom: 0.75rem; font-family: var(--font-mono); font-size: 0.9em; }' +
+'.article code { font-family: var(--font-mono); font-size: 0.9em; background: var(--code-bg); padding: 0.1rem 0.3rem; }' +
+'.article pre code { background: none; padding: 0; }' +
+'.article blockquote { border-left: 3px solid var(--border); padding: 0.25rem 1rem; color: var(--muted); margin-bottom: 0.75rem; background: var(--highlight); }' +
+/* Table of contents */
+'.toc { background: var(--toc-bg); border: 1px solid var(--border); display: inline-block; padding: 0.75rem 1.5rem 0.75rem 0.75rem; margin: 0 0 1rem 0; font-family: var(--font); font-size: 0.85rem; min-width: 200px; }' +
+'.toc-title { font-weight: bold; text-align: center; margin-bottom: 0.5rem; }' +
+'.toc ol { padding-left: 1.5rem; margin: 0; } .toc li { padding: 0.1rem 0; }' +
+/* Sidebar panels (sources/backlinks) */
+'.panel { background: var(--toc-bg); border: 1px solid var(--border); padding: 0.75rem; margin-bottom: 1rem; font-family: var(--font); }' +
+'.panel h3 { font-size: 0.8rem; font-weight: bold; margin-bottom: 0.5rem; border-bottom: 1px solid var(--border); padding-bottom: 0.25rem; }' +
+'.panel ul { list-style: none; padding: 0; margin: 0; font-size: 0.85rem; }' +
+'.panel li { padding: 0.15rem 0; }' +
+/* Index page */
+'.category { margin-bottom: 1.5rem; }' +
+'.category h2 { font-family: var(--font); font-size: 1.1rem; font-weight: normal; color: var(--fg); border-bottom: 1px solid var(--border); padding-bottom: 0.15rem; margin-bottom: 0.5rem; }' +
+'.article-card { padding: 0.3rem 0; } .article-card a { font-weight: normal; }' +
+'.article-card .summary { color: var(--muted); font-size: 0.85rem; font-family: var(--font); }' +
+'.article-card .meta { color: var(--muted); font-size: 0.75rem; font-family: var(--font); }' +
+/* Source page */
+'.source-item { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }' +
+'.source-item .title { font-weight: normal; }' +
+'.source-item .meta { color: var(--muted); font-size: 0.8rem; font-family: var(--font); }' +
+/* Empty state */
+'.empty-state { text-align: center; padding: 4rem 2rem; color: var(--muted); font-family: var(--font); }' +
+'.empty-state h2 { font-size: 1.3rem; margin-bottom: 1rem; color: var(--fg); }' +
 '.empty-state p { max-width: 500px; margin: 0 auto 1rem; }' +
-'.empty-state code { background: var(--code-bg); padding: 0.2rem 0.5rem; border-radius: 3px; }' +
+'.empty-state code { background: var(--code-bg); padding: 0.2rem 0.5rem; border-radius: 2px; font-family: var(--font-mono); }' +
+/* Stats */
+'.stats { font-family: var(--font); font-size: 0.8rem; color: var(--muted); margin-bottom: 1rem; }' +
+/* Responsive */
+'@media (max-width: 768px) { .sidebar, .right-panel { display: none; } .content-area { max-width: 100%; } }' +
 '</style>' +
 '</head>' +
 '<body>' +
-'<div class="header">' +
-'<h1><a href="/">Knowledge Base</a></h1>' +
-'<nav>' +
-'<a href="/">Index</a>' +
-'<a href="/sources">Sources</a>' +
-'<form action="/search" method="GET" style="margin:0;display:inline;">' +
-'<input type="text" name="q" placeholder="Search..." class="search-box">' +
+'<div class="site-header">' +
+'<div><div class="site-title"><a href="/">Knowledge Base</a></div><div class="site-subtitle">Personal Encyclopedia</div></div>' +
+'<div class="header-right">' +
+'<form action="/search" method="GET" style="margin:0;">' +
+'<input type="text" name="q" placeholder="Search articles..." class="search-box">' +
 '</form>' +
-'</nav>' +
 '</div>' +
-'<div class="main">' +
-content +
+'</div>' +
+'<div class="page-wrapper">' +
+'<div class="sidebar">' + sidebarNav + '</div>' +
+'<div class="content-area">' + content + '</div>' +
+(rightPanel ? '<div class="right-panel">' + rightPanel + '</div>' : '') +
 '</div>' +
 '</body>' +
 '</html>';
@@ -364,7 +425,7 @@ async function handleIndex() {
   const categories = await parseIndex();
 
   if (categories.length === 0) {
-    return pageLayout("Knowledge Base",
+    return await pageLayout("Knowledge Base",
       '<div class="empty-state">' +
       '<h2>Your knowledge base is empty</h2>' +
       '<p>Forward an article, URL, or research request to your agent to get started.</p>' +
@@ -395,7 +456,7 @@ async function handleIndex() {
     ' across ' + categories.length + ' categor' + (categories.length !== 1 ? 'ies' : 'y') +
     '</p>';
 
-  return pageLayout("Knowledge Base", stats + categoriesHtml);
+  return await pageLayout("Knowledge Base", stats + categoriesHtml);
 }
 
 async function handleArticle(slug) {
@@ -405,7 +466,7 @@ async function handleArticle(slug) {
   let content;
   try {
     const stat = await fs.stat(filePath);
-    if (stat.size > MAX_FILE_SIZE) return pageLayout(slug, '<p>Article too large to display.</p>');
+    if (stat.size > MAX_FILE_SIZE) return await pageLayout(slug, '<p>Article too large to display.</p>');
     content = await fs.readFile(filePath, "utf-8");
   } catch {
     return null;
@@ -421,16 +482,16 @@ async function handleArticle(slug) {
   const backlinks = extractSection(html, "Backlinks");
   html = backlinks.remainingHtml;
 
-  let sidebarHtml = "";
+  let rightPanel = "";
   if (sources.sectionHtml) {
-    sidebarHtml += '<div class="sidebar-panel"><h3>Sources</h3>' + sources.sectionHtml + '</div>';
+    rightPanel += '<div class="panel"><h3>Sources</h3>' + sources.sectionHtml + '</div>';
   }
   if (backlinks.sectionHtml) {
-    sidebarHtml += '<div class="sidebar-panel"><h3>Backlinks</h3>' + backlinks.sectionHtml + '</div>';
+    rightPanel += '<div class="panel"><h3>Backlinks</h3>' + backlinks.sectionHtml + '</div>';
   }
 
   const displayTitle = slug.split("/").pop() || slug;
-  return pageLayout(displayTitle, '<div class="article">' + html + sidebarHtml + '</div>');
+  return await pageLayout(displayTitle, '<div class="article">' + html + '</div>', rightPanel);
 }
 
 async function handleSources() {
@@ -438,7 +499,7 @@ async function handleSources() {
   try {
     entries = await fs.readdir(RAW_DIR, { withFileTypes: true });
   } catch {
-    return pageLayout("Sources",
+    return await pageLayout("Sources",
       '<div class="empty-state">' +
       '<h2>No sources yet</h2>' +
       '<p>Forward articles and URLs to your agent. The originals are saved here.</p>' +
@@ -459,7 +520,7 @@ async function handleSources() {
   files.sort((a, b) => new Date(b.mtime).getTime() - new Date(a.mtime).getTime());
 
   if (files.length === 0) {
-    return pageLayout("Sources",
+    return await pageLayout("Sources",
       '<div class="empty-state">' +
       '<h2>No sources yet</h2>' +
       '<p>Forward articles and URLs to your agent. The originals are saved here.</p>' +
@@ -479,7 +540,7 @@ async function handleSources() {
       '</div>';
   }
 
-  return pageLayout("Sources", html);
+  return await pageLayout("Sources", html);
 }
 
 async function handleRaw(filename) {
@@ -489,7 +550,7 @@ async function handleRaw(filename) {
   let content;
   try {
     const stat = await fs.stat(filePath);
-    if (stat.size > MAX_FILE_SIZE) return pageLayout(filename, '<p>File too large to display.</p>');
+    if (stat.size > MAX_FILE_SIZE) return await pageLayout(filename, '<p>File too large to display.</p>');
     content = await fs.readFile(filePath, "utf-8");
   } catch {
     return null;
@@ -512,7 +573,7 @@ async function handleRaw(filename) {
   }
 
   const title = meta.title || filename.replace(/\\.md$/, "");
-  return pageLayout(title,
+  return await pageLayout(title,
     '<div class="article">' +
     '<h1>' + escapeHtml(title) + '</h1>' +
     metaHtml +
@@ -546,7 +607,7 @@ async function handleSearch(query) {
     }
   }
 
-  return pageLayout("Search", html);
+  return await pageLayout("Search", html);
 }
 
 // ============ SERVER ============
@@ -578,7 +639,7 @@ const server = http.createServer(async (req, res) => {
 
     const htmlHeaders = {
       "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src https://cdn.vercel.com; img-src 'self'",
       "Cache-Control": "private, max-age=300, stale-while-revalidate=3600",
       "X-Content-Type-Options": "nosniff",
     };
