@@ -3214,24 +3214,6 @@ export async function exposeSandboxWikiServer(
       }
     }
 
-    // Check if wiki server is already running and healthy
-    let alreadyRunning = false;
-    try {
-      await sandbox.sh`kill -0 $(cat /tmp/wiki-server.pid) 2>/dev/null`;
-      const statusCode = (
-        await sandbox
-          .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/`
-          .text()
-      ).trim();
-      if (
-        statusCode === "200" || statusCode === "302" || statusCode === "401"
-      ) {
-        alreadyRunning = true;
-      }
-    } catch {
-      // Not running or unhealthy — will start fresh below
-    }
-
     // Generate auth token (32 random bytes, hex-encoded)
     const tokenBytes = new Uint8Array(32);
     crypto.getRandomValues(tokenBytes);
@@ -3240,8 +3222,9 @@ export async function exposeSandboxWikiServer(
       .join("");
     const tokenTtlSeconds = "3600"; // 1 hour
 
-    if (!alreadyRunning) {
-      // Kill any stale wiki server
+    // Always restart wiki server with fresh token (restart is fast since npm is cached)
+    {
+      // Kill any existing wiki server
       try {
         await sandbox
           .sh`if [ -f /tmp/wiki-server.pid ]; then kill $(cat /tmp/wiki-server.pid) 2>/dev/null; fi; pkill -f 'wiki-server.mjs' 2>/dev/null || true; rm -f /tmp/wiki-server.pid`;

@@ -663,17 +663,46 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         return htmlResponse("<h1>Forbidden</h1>", 403);
       }
 
-      try {
-        const result = await exposeSandboxWikiServer(user, agent);
-        return redirect(result.url);
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        console.error(`❌ Wiki server error for agent ${agentId}:`, errMsg);
-        return htmlResponse(
-          `<h1>Failed to start knowledge base</h1><p>${escapeHtml(errMsg)}</p>`,
-          500,
-        );
+      // Show loading page that fetches wiki URL via JS, then navigates.
+      // This matches the file browser pattern — the fetch delay gives the
+      // sandbox's TLS cert time to provision before the browser hits it.
+      return htmlResponse(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Loading Knowledge Base...</title>
+<style>
+  body { font-family: -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f8f9fa; color: #202122; }
+  @media (prefers-color-scheme: dark) { body { background: #1a1a1a; color: #e0e0e0; } }
+  .loading { text-align: center; }
+  .loading h2 { font-weight: normal; margin-bottom: 1rem; }
+  .spinner { width: 32px; height: 32px; border: 3px solid #e0e0e0; border-top-color: #0645ad; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 1rem; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .error { color: #ba0000; display: none; }
+</style></head>
+<body><div class="loading">
+  <div class="spinner"></div>
+  <h2>Starting knowledge base...</h2>
+  <p id="status" style="color: #666; font-size: 0.9rem;">Booting sandbox</p>
+  <p id="error" class="error"></p>
+</div>
+<script>
+  fetch("/api/knowledge/${agentId}", { method: "POST" })
+    .then(r => r.json())
+    .then(data => {
+      if (data.url) {
+        document.getElementById("status").textContent = "Redirecting...";
+        window.location.href = data.url;
+      } else {
+        document.getElementById("error").style.display = "block";
+        document.getElementById("error").textContent = data.error || "Unknown error";
+        document.getElementById("status").textContent = "Failed";
       }
+    })
+    .catch(err => {
+      document.getElementById("error").style.display = "block";
+      document.getElementById("error").textContent = err.message;
+      document.getElementById("status").textContent = "Failed";
+    });
+</script>
+</body></html>`);
     }
 
     const knowledgeApiMatch = url.pathname.match(/^\/api\/knowledge\/(\d+)$/);
