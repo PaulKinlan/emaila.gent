@@ -181,7 +181,6 @@ function buildNav(user?: UserV2 | null): string {
         <div class="nav-right">
           <span class="nav-user">${escapeHtml(user.email)}</span>
           <a href="/dashboard">Dashboard</a>
-          <a href="/knowledge">Knowledge</a>
           <a href="/voice">Voice</a>
           ${adminLink}
           <a href="/auth/logout">Sign out</a>
