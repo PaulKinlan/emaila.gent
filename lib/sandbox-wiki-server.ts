@@ -188,8 +188,9 @@ async function safePathReal(base, userPath) {
   if (!resolved) return null;
   try {
     const real = await fs.realpath(resolved);
-    if (real !== base && !real.startsWith(base + "/")) return null;
-    const realRelative = real.slice(base.length);
+    const realBase = await fs.realpath(base);
+    if (real !== realBase && !real.startsWith(realBase + "/")) return null;
+    const realRelative = real.slice(realBase.length);
     if (isBlocked(realRelative)) return null;
     return real;
   } catch {
@@ -215,23 +216,35 @@ async function parseIndex() {
       categories.push(currentCategory);
       continue;
     }
-    // Match: - [Title](file.md) — summary (Updated: date)
-    // Support both em-dash and double-hyphen as separator
+    // Match format 1: - [Title](file.md) — summary (Updated: date)
     const linkMatch = line.match(/^- \\[(.+?)\\]\\((.+?\\.md)\\)(.*)$/);
     if (linkMatch && currentCategory) {
       const title = linkMatch[1];
       const file = linkMatch[2];
       const rest = linkMatch[3];
       const slug = file.replace(/\\.md$/, "");
-      // Match em-dash (\\u2014) or double-hyphen (--)
-      const summaryMatch = rest.match(/(?:\\u2014|--) (.+?)(?:\\(Updated: (.+?)\\))?$/);
+      const summaryMatch = rest.match(/(?:\\u2014|--) (.+?)(?:\\(Updated: (.+?)\\)|\\(([\\d-]+)\\))?$/);
+      const summary = summaryMatch ? summaryMatch[1].trim() : "";
+      const updated = summaryMatch ? (summaryMatch[2] || summaryMatch[3] || "").trim() : "";
+      currentCategory.articles.push({ title, slug, summary, updated });
+      continue;
+    }
+    // Match format 2: - [[slug]] — summary (date)
+    const wikiMatch = line.match(/^- \\[\\[(.+?)\\]\\](.*)$/);
+    if (wikiMatch && currentCategory) {
+      const slug = wikiMatch[1].trim();
+      const rest = wikiMatch[2];
+      const words = slug.split("/").pop().split("-");
+      const title = words.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+      const summaryMatch = rest.match(/(?:\\u2014|--) (.+?)(?:\\(([\\d-]+)\\))?$/);
       const summary = summaryMatch ? summaryMatch[1].trim() : "";
       const updated = summaryMatch && summaryMatch[2] ? summaryMatch[2].trim() : "";
       currentCategory.articles.push({ title, slug, summary, updated });
     }
   }
 
-  if (categories.length === 0) return await scanWikiFiles();
+  const totalArticles = categories.reduce((sum, c) => sum + c.articles.length, 0);
+  if (categories.length === 0 || totalArticles === 0) return await scanWikiFiles();
   return categories;
 }
 
