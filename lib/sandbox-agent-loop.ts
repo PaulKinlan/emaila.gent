@@ -998,15 +998,23 @@ async function runExecution(item, processingPath) {
     message: "Execution started",
   });
 
+  // If the queue item carries a custom API key, override the sandbox-level secret
+  // for this execution. This lets warm sandboxes (created with the system key)
+  // use a per-user key without requiring a sandbox restart.
+  const childEnv = {
+    ...process.env,
+    HOME: HOME,
+    AGENT_MODEL: MODEL,
+    AGENT_MAX_TURNS: String(MAX_TURNS),
+    AGENT_EXECUTION_TIMEOUT_S: String(EXECUTION_TIMEOUT_S),
+  };
+  if (item.customAnthropicApiKey) {
+    childEnv.ANTHROPIC_API_KEY = item.customAnthropicApiKey;
+  }
+
   const child = spawn("node", [AGENT_SCRIPT], {
     cwd: HOME,
-    env: {
-      ...process.env,
-      HOME: HOME,
-      AGENT_MODEL: MODEL,
-      AGENT_MAX_TURNS: String(MAX_TURNS),
-      AGENT_EXECUTION_TIMEOUT_S: String(EXECUTION_TIMEOUT_S),
-    },
+    env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
 

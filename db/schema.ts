@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -235,6 +235,9 @@ async function migrateSchema(tx: typeof sql) {
   await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_spend_limit_usd REAL DEFAULT 5.0`;
   await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS execution_timeout_seconds INTEGER`;
   await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS max_turns_per_execution INTEGER`;
+
+  // V11: Custom API key per user (admin-set, falls back to ANTHROPIC_API_KEY env var)
+  await tx`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_anthropic_api_key TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_title TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_description TEXT`;
 
@@ -390,6 +393,7 @@ export interface UserV2 {
   daily_spend_limit_usd: number | null;
   execution_timeout_seconds: number | null;
   max_turns_per_execution: number | null;
+  custom_anthropic_api_key: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -414,6 +418,7 @@ function rowToUser(row: Record<string, unknown>): UserV2 {
     max_turns_per_execution: row.max_turns_per_execution != null
       ? Number(row.max_turns_per_execution)
       : null,
+    custom_anthropic_api_key: (row.custom_anthropic_api_key as string) || null,
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
@@ -526,6 +531,28 @@ export async function updateUserMaxAgents(
   await sql`
     UPDATE users SET max_agents = ${maxAgents}, updated_at = NOW() WHERE id = ${userId}
   `;
+}
+
+/**
+ * Update a user's custom Anthropic API key. Pass null to revert to system default.
+ */
+export async function updateUserCustomApiKey(
+  userId: number,
+  apiKey: string | null,
+) {
+  await sql`
+    UPDATE users SET custom_anthropic_api_key = ${apiKey}, updated_at = NOW()
+    WHERE id = ${userId}
+  `;
+}
+
+/**
+ * Get the effective Anthropic API key for a user.
+ * Returns the per-user custom key if set, otherwise the system ANTHROPIC_API_KEY env var.
+ */
+export function getEffectiveApiKey(user: UserV2): string {
+  return user.custom_anthropic_api_key || Deno.env.get("ANTHROPIC_API_KEY") ||
+    "";
 }
 
 /**

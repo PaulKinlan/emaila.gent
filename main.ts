@@ -71,6 +71,7 @@ import {
   purgeOldExecutionContent,
   retryScheduledTask,
   updateAgentName,
+  updateUserCustomApiKey,
   updateUserDailySpendLimit,
   updateUserExecutionTimeout,
   updateUserMaxAgents,
@@ -1418,6 +1419,61 @@ Rules:
         }`,
       );
 
+      return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+    }
+
+    // ============ ADMIN: Set or clear custom Anthropic API key ============
+
+    if (
+      url.pathname.startsWith("/admin/user/") &&
+      url.pathname.endsWith("/api-key") &&
+      (req.method === "POST" || req.method === "DELETE")
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) {
+        return req.method === "DELETE"
+          ? jsonResponse({ error: "Unauthorized" }, 401)
+          : redirect("/login");
+      }
+      if (!user.is_admin) {
+        return req.method === "DELETE"
+          ? jsonResponse({ error: "Forbidden" }, 403)
+          : htmlResponse("<h1>403 Forbidden</h1>", 403);
+      }
+
+      const targetEmail = decodeURIComponent(
+        url.pathname.replace("/admin/user/", "").replace("/api-key", ""),
+      );
+      const targetUserResult =
+        await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+      if (targetUserResult.length === 0) {
+        return req.method === "DELETE"
+          ? jsonResponse({ error: "User not found" }, 404)
+          : htmlResponse("<h1>User not found</h1>", 404);
+      }
+
+      const targetUserId = targetUserResult[0].id as number;
+
+      if (req.method === "DELETE") {
+        await updateUserCustomApiKey(targetUserId, null);
+        console.log(
+          `🔑 Admin ${user.email} cleared custom API key for ${targetEmail}`,
+        );
+        return jsonResponse({ ok: true });
+      }
+
+      // POST — set the key
+      const formData = await req.formData();
+      const apiKey = (formData.get("api_key") as string || "").trim();
+      if (apiKey === "") {
+        // Empty submission — no change
+        return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+      }
+
+      await updateUserCustomApiKey(targetUserId, apiKey);
+      console.log(
+        `🔑 Admin ${user.email} set custom API key for ${targetEmail}`,
+      );
       return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
     }
 
