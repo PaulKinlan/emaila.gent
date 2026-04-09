@@ -315,7 +315,7 @@ function withSandboxAcquisitionLock<T>(
  */
 const interactiveSandboxLocks = new Map<number, Promise<unknown>>();
 
-function withInteractiveSandboxLock<T>(
+export function withInteractiveSandboxLock<T>(
   agentId: number,
   fn: () => Promise<T>,
 ): Promise<T> {
@@ -433,7 +433,7 @@ export interface ScheduleManageRequest {
 
 // ============ VOLUME MANAGEMENT ============
 
-async function ensureAgentVolume(
+export async function ensureAgentVolume(
   client: Client,
   user: UserV2,
   agent: AgentV2,
@@ -587,7 +587,7 @@ function computeSandboxLifetime(_effectiveTimeoutMs: number): string {
   return "10m";
 }
 
-async function getOrCreateSandbox(
+export async function getOrCreateSandbox(
   client: Client,
   user: UserV2,
   agent: AgentV2,

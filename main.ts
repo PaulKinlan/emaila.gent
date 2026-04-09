@@ -112,7 +112,6 @@ import {
   downloadAgentVolume,
   exposeSandboxFileBrowser,
   exposeSandboxSsh,
-  exposeSandboxWikiServer,
   forceStopWorker,
   isExecutionRunning,
   readRunningExecutionLog,
@@ -123,6 +122,13 @@ import {
   sendEmail,
   verifyWebhookSignature,
 } from "./lib/email.ts";
+import {
+  renderKnowledgeArticle,
+  renderKnowledgeIndex,
+  renderKnowledgeRaw,
+  renderKnowledgeSearch,
+  renderKnowledgeSources,
+} from "./lib/knowledge-viewer.ts";
 
 import {
   handleInboundEmail,
@@ -637,6 +643,8 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     // ============ KNOWLEDGE BASE ============
 
+    // ============ KNOWLEDGE BASE ============
+
     if (url.pathname === "/knowledge" && req.method === "GET") {
       const user = await getSessionUser(req);
       if (!user) return redirect("/login");
@@ -646,87 +654,81 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         return redirect("/dashboard");
       }
 
+      // Single agent — go directly to their KB
+      if (agents.length === 1) {
+        return redirect(`/knowledge/${agents[0].id}`);
+      }
+
       return htmlResponse(knowledgeAgentPicker(user, agents));
     }
 
-    const knowledgeAgentMatch = url.pathname.match(/^\/knowledge\/(\d+)$/);
-    if (knowledgeAgentMatch && req.method === "GET") {
+    // Match all /knowledge/:agentId/* routes
+    const knowledgeMatch = url.pathname.match(
+      /^\/knowledge\/(\d+)(\/.*)?$/,
+    );
+    if (knowledgeMatch && req.method === "GET") {
       const user = await getSessionUser(req);
       if (!user) return redirect("/login");
 
-      const agentId = parseInt(knowledgeAgentMatch[1], 10);
+      const agentId = parseInt(knowledgeMatch[1], 10);
+      const subPath = knowledgeMatch[2] || "";
+
       const agent = await getAgentById(agentId);
-      if (!agent) {
-        return htmlResponse("<h1>Agent not found</h1>", 404);
-      }
+      if (!agent) return htmlResponse("<h1>Agent not found</h1>", 404);
       if (agent.user_id !== user.id) {
         return htmlResponse("<h1>Forbidden</h1>", 403);
       }
 
-      // Show loading page that fetches wiki URL via JS, then navigates.
-      // This matches the file browser pattern — the fetch delay gives the
-      // sandbox's TLS cert time to provision before the browser hits it.
-      return htmlResponse(`<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Loading Knowledge Base...</title>
-<style>
-  body { font-family: -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f8f9fa; color: #202122; }
-  @media (prefers-color-scheme: dark) { body { background: #1a1a1a; color: #e0e0e0; } }
-  .loading { text-align: center; }
-  .loading h2 { font-weight: normal; margin-bottom: 1rem; }
-  .spinner { width: 32px; height: 32px; border: 3px solid #e0e0e0; border-top-color: #0645ad; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 1rem; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .error { color: #ba0000; display: none; }
-</style></head>
-<body><div class="loading">
-  <div class="spinner"></div>
-  <h2>Starting knowledge base...</h2>
-  <p id="status" style="color: #666; font-size: 0.9rem;">Booting sandbox</p>
-  <p id="error" class="error"></p>
-</div>
-<script>
-  fetch("/api/knowledge/${agentId}", { method: "POST" })
-    .then(r => r.json())
-    .then(data => {
-      if (data.url) {
-        document.getElementById("status").textContent = "Redirecting...";
-        window.location.href = data.url;
-      } else {
-        document.getElementById("error").style.display = "block";
-        document.getElementById("error").textContent = data.error || "Unknown error";
-        document.getElementById("status").textContent = "Failed";
-      }
-    })
-    .catch(err => {
-      document.getElementById("error").style.display = "block";
-      document.getElementById("error").textContent = err.message;
-      document.getElementById("status").textContent = "Failed";
-    });
-</script>
-</body></html>`);
-    }
-
-    const knowledgeApiMatch = url.pathname.match(/^\/api\/knowledge\/(\d+)$/);
-    if (knowledgeApiMatch && req.method === "POST") {
-      const user = await getSessionUser(req);
-      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-      const agentId = parseInt(knowledgeApiMatch[1], 10);
-      const agent = await getAgentById(agentId);
-      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
-      if (agent.user_id !== user.id) {
-        return jsonResponse({ error: "Forbidden" }, 403);
-      }
-
       try {
-        const result = await exposeSandboxWikiServer(user, agent);
-        return jsonResponse(result);
+        // /knowledge/:agentId — index
+        if (!subPath || subPath === "/") {
+          const html = await renderKnowledgeIndex(user, agent);
+          return htmlResponse(html);
+        }
+
+        // /knowledge/:agentId/article/:slug
+        const articleMatch = subPath.match(/^\/article\/(.+)$/);
+        if (articleMatch) {
+          const slug = decodeURIComponent(articleMatch[1]);
+          const html = await renderKnowledgeArticle(user, agent, slug);
+          if (!html) return htmlResponse("<h1>Article not found</h1>", 404);
+          return htmlResponse(html);
+        }
+
+        // /knowledge/:agentId/sources
+        if (subPath === "/sources") {
+          const html = await renderKnowledgeSources(user, agent);
+          return htmlResponse(html);
+        }
+
+        // /knowledge/:agentId/raw/:filename
+        const rawMatch = subPath.match(/^\/raw\/(.+)$/);
+        if (rawMatch) {
+          const filename = decodeURIComponent(rawMatch[1]);
+          const html = await renderKnowledgeRaw(user, agent, filename);
+          if (!html) return htmlResponse("<h1>Source not found</h1>", 404);
+          return htmlResponse(html);
+        }
+
+        // /knowledge/:agentId/search?q=
+        if (subPath === "/search") {
+          const query = url.searchParams.get("q") || "";
+          if (!query) return redirect(`/knowledge/${agentId}`);
+          const html = await renderKnowledgeSearch(user, agent, query);
+          return htmlResponse(html);
+        }
+
+        return htmlResponse("<h1>Not found</h1>", 404);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        console.error(`❌ Wiki server error for agent ${agentId}:`, errMsg);
-        return jsonResponse({
-          error: "Failed to start wiki server",
-          code: "WIKI_FAILED",
-        }, 500);
+        console.error(
+          `❌ Knowledge base error for agent ${agentId}:`,
+          errMsg,
+        );
+        return htmlResponse(
+          `<h1>Knowledge base error</h1><p>${escapeHtml(errMsg)}</p>`,
+          500,
+        );
       }
     }
 
