@@ -623,7 +623,7 @@ const server = http.createServer(async (req, res) => {
     const auth = checkAuth(req);
     if (!auth.authenticated) {
       res.writeHead(401, { "Content-Type": "text/html" });
-      res.end(pageLayout("Unauthorized", "<h1>Unauthorized</h1><p>Access token is missing, invalid, or expired.</p>"));
+      res.end(await pageLayout("Unauthorized", "<h1>Unauthorized</h1><p>Access token is missing, invalid, or expired.</p>"));
       return;
     }
 
@@ -662,7 +662,7 @@ const server = http.createServer(async (req, res) => {
         res.end(html);
       } else {
         res.writeHead(404, htmlHeaders);
-        res.end(pageLayout("Not Found", "<h1>Article not found</h1><p>This article does not exist in the wiki.</p>"));
+        res.end(await pageLayout("Not Found", "<h1>Article not found</h1><p>This article does not exist in the wiki.</p>"));
       }
       return;
     }
@@ -683,7 +683,7 @@ const server = http.createServer(async (req, res) => {
         res.end(html);
       } else {
         res.writeHead(404, htmlHeaders);
-        res.end(pageLayout("Not Found", "<h1>Source not found</h1>"));
+        res.end(await pageLayout("Not Found", "<h1>Source not found</h1>"));
       }
       return;
     }
@@ -702,7 +702,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     res.writeHead(404, htmlHeaders);
-    res.end(pageLayout("Not Found", "<h1>Page not found</h1>"));
+    res.end(await pageLayout("Not Found", "<h1>Page not found</h1>"));
 
   } catch (err) {
     console.error("[wiki-server] Error:", err);
