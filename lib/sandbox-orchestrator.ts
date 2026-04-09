@@ -261,6 +261,8 @@ const VOLUME_DIRS = [
   "people",
   "scripts",
   ".ssh",
+  "raw",
+  "wiki",
 ];
 
 /**
