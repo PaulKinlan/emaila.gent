@@ -42,6 +42,14 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { marked } from "marked";
 
+// Sanitize: escape raw HTML in markdown to prevent XSS from external sources
+marked.setOptions({ renderer: new marked.Renderer(), breaks: false });
+marked.use({
+  renderer: {
+    html(token) { return escapeHtml(token.raw || token.text || ""); }
+  }
+});
+
 const PORT = 8081;
 const HOME = "/home/app";
 const HOME_PREFIX = HOME + "/";
@@ -152,6 +160,25 @@ function resolveWikiLinks(html) {
     const displayName = slug.split("/").pop();
     return '<a href="/article/' + encodeURIComponent(slug) + '" class="wiki-link">' + escapeHtml(displayName) + '</a>';
   });
+}
+
+/** Rewrite relative ../raw/ links to absolute /raw/ links */
+function rewriteSourceLinks(html) {
+  return html.replace(/href="(\\.\\.\\/raw\\/[^"]+)"/g, (match, relPath) => {
+    const filename = relPath.split("/").pop();
+    return 'href="/raw/' + encodeURIComponent(filename) + '"';
+  });
+}
+
+/** Extract a ## Section from markdown content, returning {sectionHtml, remainingHtml} */
+function extractSection(html, sectionName) {
+  // Match <h2>SectionName</h2> ... until next <h2> or end
+  const regex = new RegExp('<h2>' + sectionName + '</h2>([\\\\s\\\\S]*?)(?=<h2>|$)');
+  const match = html.match(regex);
+  if (!match) return { sectionHtml: "", remainingHtml: html };
+  const sectionHtml = match[1].trim();
+  const remainingHtml = html.replace(match[0], "").trim();
+  return { sectionHtml, remainingHtml };
 }
 
 /** Parse frontmatter from raw source files */
@@ -386,9 +413,24 @@ async function handleArticle(slug) {
 
   let html = marked.parse(content);
   html = resolveWikiLinks(html);
+  html = rewriteSourceLinks(html);
+
+  // Extract Sources and Backlinks into sidebar panels
+  const sources = extractSection(html, "Sources");
+  html = sources.remainingHtml;
+  const backlinks = extractSection(html, "Backlinks");
+  html = backlinks.remainingHtml;
+
+  let sidebarHtml = "";
+  if (sources.sectionHtml) {
+    sidebarHtml += '<div class="sidebar-panel"><h3>Sources</h3>' + sources.sectionHtml + '</div>';
+  }
+  if (backlinks.sectionHtml) {
+    sidebarHtml += '<div class="sidebar-panel"><h3>Backlinks</h3>' + backlinks.sectionHtml + '</div>';
+  }
 
   const displayTitle = slug.split("/").pop() || slug;
-  return pageLayout(displayTitle, '<div class="article">' + html + '</div>');
+  return pageLayout(displayTitle, '<div class="article">' + html + sidebarHtml + '</div>');
 }
 
 async function handleSources() {

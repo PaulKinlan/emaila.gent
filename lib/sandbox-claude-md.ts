@@ -206,6 +206,10 @@ One-paragraph synthesis of the core concept.
 - \`## Sources\` links to \`raw/\` files using relative paths
 - \`## Backlinks\` lists all articles that link to this one (maintain bidirectionally)
 - One article per topic — synthesize across sources, don't create duplicates
+- A single source can update multiple wiki pages (e.g., a paper about GPT touches
+  the GPT article, the transformer architecture article, and the scaling laws article)
+- Create entity pages for people, companies, and projects that appear across
+  multiple sources (e.g., \`wiki/people/andrej-karpathy.md\`)
 - Subdirectories are allowed and encouraged for large topic areas
 
 ### Wiki Index Format

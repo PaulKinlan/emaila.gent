@@ -3214,14 +3214,22 @@ export async function exposeSandboxWikiServer(
       }
     }
 
-    // Kill any existing wiki server on port 8081
+    // Check if wiki server is already running and healthy
+    let alreadyRunning = false;
     try {
-      await sandbox
-        .sh`if [ -f /tmp/wiki-server.pid ]; then kill $(cat /tmp/wiki-server.pid) 2>/dev/null; fi; pkill -f 'wiki-server.mjs' 2>/dev/null || true; rm -f /tmp/wiki-server.pid`;
-      // Brief pause to let port release
-      await sandbox.sh`sleep 1`;
+      await sandbox.sh`kill -0 $(cat /tmp/wiki-server.pid) 2>/dev/null`;
+      const statusCode = (
+        await sandbox
+          .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/`
+          .text()
+      ).trim();
+      if (
+        statusCode === "200" || statusCode === "302" || statusCode === "401"
+      ) {
+        alreadyRunning = true;
+      }
     } catch {
-      // Ignore — no existing server
+      // Not running or unhealthy — will start fresh below
     }
 
     // Generate auth token (32 random bytes, hex-encoded)
@@ -3232,15 +3240,27 @@ export async function exposeSandboxWikiServer(
       .join("");
     const tokenTtlSeconds = "3600"; // 1 hour
 
-    // Start wiki server in the background, recording its PID
-    try {
-      await sandbox
-        .sh`WIKI_SERVER_TOKEN=${token} WIKI_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${WIKI_SERVER_DIR}/wiki-server.mjs > /tmp/wiki-server.log 2>&1 & echo $! > /tmp/wiki-server.pid`;
-    } catch (err) {
-      const message = `Wiki server setup failed starting wiki server process: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
-      throw new Error(message, { cause: err });
+    if (!alreadyRunning) {
+      // Kill any stale wiki server
+      try {
+        await sandbox
+          .sh`if [ -f /tmp/wiki-server.pid ]; then kill $(cat /tmp/wiki-server.pid) 2>/dev/null; fi; pkill -f 'wiki-server.mjs' 2>/dev/null || true; rm -f /tmp/wiki-server.pid`;
+        await sandbox.sh`sleep 1`;
+      } catch {
+        // Ignore
+      }
+
+      // Start wiki server in the background, recording its PID
+      try {
+        await sandbox
+          .sh`WIKI_SERVER_TOKEN=${token} WIKI_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${WIKI_SERVER_DIR}/wiki-server.mjs > /tmp/wiki-server.log 2>&1 & echo $! > /tmp/wiki-server.pid`;
+      } catch (err) {
+        const message =
+          `Wiki server setup failed starting wiki server process: ${
+            err instanceof Error ? err.message : String(err)
+          }`;
+        throw new Error(message, { cause: err });
+      }
     }
 
     // Wait for server to be ready — verify the wiki server process owns port 8081
