@@ -132,6 +132,14 @@ separate from \`memories/\` which stores personal context about the user.
 - \`raw/\` → immutable source documents (forwarded articles, URLs, attachments)
 - \`wiki/\` → compiled, interlinked articles synthesized from raw sources
 
+### First-Time Setup
+
+If this is the first time you're seeing these instructions, scan your workspace for any
+existing saved content — articles, clips, bookmarks, research, or similar content in any
+directory. Move the source material to \`raw/\` and compile wiki articles from it into
+\`wiki/\`. Then update this CLAUDE.md to remove the old workflow section so you only use
+the Knowledge Base workflow going forward.
+
 ### When to Use the Knowledge Base
 
 **Trigger knowledge base ingestion when you see:**
