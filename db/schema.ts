@@ -291,6 +291,7 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_agents_address ON agents(agent_address)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_worker_status ON agents(worker_status) WHERE worker_status IN ('starting', 'running', 'stopping')`,
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_active ON sandbox_executions(status) WHERE status IN ('queued', 'started', 'running')`,
+    `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_completed ON sandbox_executions(completed_at) WHERE completed_at IS NOT NULL`,
   ];
 
   for (const idx of indexes) {
@@ -1504,6 +1505,31 @@ export async function cleanupStaleEmailData(): Promise<{
     staleUsersDeleted,
     expiredTokensDeleted: expiredTokensDeleted as number,
   };
+}
+
+/**
+ * Purge content fields from old sandbox_executions, keeping metadata.
+ * Runs daily; NULLs task_title, task_description, log_output, error_message
+ * for completed executions older than retentionDays.
+ */
+export async function purgeOldExecutionContent(
+  retentionDays = 30,
+): Promise<{ purgedCount: number }> {
+  const [{ count }] = await sql`
+    WITH updated AS (
+      UPDATE sandbox_executions
+      SET task_title = NULL,
+          task_description = NULL,
+          log_output = NULL,
+          error_message = NULL
+      WHERE completed_at < NOW() - INTERVAL '1 day' * ${retentionDays}
+        AND completed_at IS NOT NULL
+        AND (task_title IS NOT NULL OR task_description IS NOT NULL
+             OR log_output IS NOT NULL OR error_message IS NOT NULL)
+      RETURNING 1
+    ) SELECT COUNT(*)::int AS count FROM updated
+  `;
+  return { purgedCount: count as number };
 }
 
 export async function updateAgentSandboxId(

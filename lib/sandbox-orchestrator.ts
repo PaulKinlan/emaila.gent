@@ -44,6 +44,10 @@ import {
   QUEUE_WORKER_SOURCE,
 } from "./sandbox-agent-loop.ts";
 import { FILE_SERVER_SOURCE } from "./sandbox-file-server.ts";
+import {
+  WIKI_SERVER_PACKAGE_JSON,
+  WIKI_SERVER_SOURCE,
+} from "./sandbox-wiki-server.ts";
 import sql from "../db/client.ts";
 
 // ============ SANDBOX GONE DETECTION ============
@@ -145,6 +149,7 @@ async function shouldKillSandbox(
 const USER_HOME = "/home/app";
 const AGENT_DIR = "/home/app/agent";
 const FILE_SERVER_DIR = `${AGENT_DIR}/file-server`;
+const WIKI_SERVER_DIR = `${AGENT_DIR}/wiki-server`;
 const VOLUME_REGION = "ord";
 const VOLUME_CAPACITY = "1GB";
 /** Default execution timeout in milliseconds (20 minutes). Configurable per-user. */
@@ -261,6 +266,8 @@ const VOLUME_DIRS = [
   "people",
   "scripts",
   ".ssh",
+  "raw",
+  "wiki",
 ];
 
 /**
@@ -3119,6 +3126,185 @@ export async function exposeSandboxFileBrowser(
     } catch (closeErr) {
       console.error(
         `⚠️ Failed to close sandbox after file browser: ${
+          closeErr instanceof Error ? closeErr.message : String(closeErr)
+        }`,
+      );
+    }
+  }
+}
+
+// ============ WIKI SERVER ============
+
+/**
+ * Expose a wiki server for an agent's sandbox.
+ * Similar to exposeSandboxFileBrowser but serves rendered markdown wiki pages.
+ * Boots or reconnects the sandbox, deploys the wiki server script,
+ * generates a short-lived auth token, starts the server, and calls
+ * exposeHttp() to get a public URL.
+ * Returns a URL with the auth token embedded as a query parameter.
+ */
+export async function exposeSandboxWikiServer(
+  user: UserV2,
+  agent: AgentV2,
+): Promise<{ url: string }> {
+  // Same interactive lock strategy as SSH — see comment in exposeSandboxSsh()
+  const { sandbox } = await withInteractiveSandboxLock(
+    agent.id,
+    async () => {
+      const client = new Client();
+      const volumeSlug = await ensureAgentVolume(client, user, agent);
+      return await getOrCreateSandbox(client, user, agent, volumeSlug);
+    },
+  );
+
+  try {
+    // Ensure directories exist
+    try {
+      await ensureDirectories(sandbox);
+    } catch (err) {
+      const message = `Wiki server setup failed at ensureDirectories: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
+    }
+
+    // Check if workspace needs initialization
+    let needsInit = false;
+    try {
+      await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+    } catch {
+      needsInit = true;
+    }
+
+    if (needsInit) {
+      await initializeVolume(sandbox, user, agent);
+    }
+
+    // Write the wiki server scripts to the persistent volume
+    try {
+      await sandbox.sh`mkdir -p ${WIKI_SERVER_DIR}`;
+      await sandbox.fs.writeTextFile(
+        `${WIKI_SERVER_DIR}/wiki-server.mjs`,
+        WIKI_SERVER_SOURCE,
+      );
+      await sandbox.fs.writeTextFile(
+        `${WIKI_SERVER_DIR}/package.json`,
+        WIKI_SERVER_PACKAGE_JSON,
+      );
+    } catch (err) {
+      const message = `Wiki server setup failed writing wiki-server scripts: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
+    }
+
+    // Install dependencies only if not already present
+    try {
+      await sandbox.sh`test -d ${WIKI_SERVER_DIR}/node_modules/marked`;
+    } catch {
+      // node_modules/marked not found — run npm install
+      try {
+        await sandbox
+          .sh`cd ${WIKI_SERVER_DIR} && npm install --production 2>&1`;
+      } catch (err) {
+        const message = `Wiki server setup failed during npm install: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+        throw new Error(message, { cause: err });
+      }
+    }
+
+    // Generate auth token (32 random bytes, hex-encoded)
+    const tokenBytes = new Uint8Array(32);
+    crypto.getRandomValues(tokenBytes);
+    const token = Array.from(tokenBytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const tokenTtlSeconds = "3600"; // 1 hour
+
+    // Expose HTTP first — TLS cert provisioning starts immediately and runs
+    // in parallel with the wiki server boot below. This avoids sequential waits.
+    const httpUrl = await sandbox.exposeHttp({ port: 8081 });
+    console.log(
+      `📚 Wiki server exposed for agent ${agent.id} (${agent.agent_name}): ${httpUrl}`,
+    );
+
+    // Kill any existing wiki server and start fresh with new token
+    try {
+      await sandbox
+        .sh`if [ -f /tmp/wiki-server.pid ]; then kill $(cat /tmp/wiki-server.pid) 2>/dev/null; fi; pkill -f 'wiki-server.mjs' 2>/dev/null || true; rm -f /tmp/wiki-server.pid`;
+      await sandbox.sh`sleep 1`;
+    } catch {
+      // Ignore
+    }
+
+    // Start wiki server in the background
+    try {
+      await sandbox
+        .sh`WIKI_SERVER_TOKEN=${token} WIKI_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${WIKI_SERVER_DIR}/wiki-server.mjs > /tmp/wiki-server.log 2>&1 & echo $! > /tmp/wiki-server.pid`;
+    } catch (err) {
+      const message = `Wiki server setup failed starting wiki server process: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
+    }
+
+    // Wait for server to be ready internally
+    let ready = false;
+    for (let i = 0; i < 15; i++) {
+      try {
+        await sandbox.sh`kill -0 $(cat /tmp/wiki-server.pid) 2>/dev/null`;
+        const statusCode = (
+          await sandbox
+            .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/`
+            .text()
+        ).trim();
+        if (
+          statusCode === "200" || statusCode === "302" ||
+          statusCode === "401"
+        ) {
+          ready = true;
+          break;
+        }
+        await sandbox.sh`sleep 0.5`;
+      } catch {
+        await sandbox.sh`sleep 0.5`;
+      }
+    }
+
+    if (!ready) {
+      let logOutput = "";
+      try {
+        logOutput = await sandbox.fs.readTextFile("/tmp/wiki-server.log");
+      } catch { /* ignore */ }
+      throw new Error(
+        `Wiki server failed to start${
+          logOutput ? ": " + logOutput.slice(0, 500) : ""
+        }`,
+      );
+    }
+
+    // By now TLS has had time to provision (exposeHttp was called before server boot).
+    // Quick check — if still not ready, a few fast retries.
+    const fullUrl = `${httpUrl}?token=${token}`;
+    for (let i = 0; i < 5; i++) {
+      try {
+        const res = await fetch(fullUrl, { redirect: "manual" });
+        if (res.status === 200 || res.status === 302 || res.status === 401) {
+          break;
+        }
+      } catch { /* TLS not ready yet */ }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+
+    return { url: fullUrl };
+  } finally {
+    // Disconnect without killing — sandbox stays alive for wiki browsing
+    try {
+      await sandbox.close();
+    } catch (closeErr) {
+      console.error(
+        `⚠️ Failed to close sandbox after wiki server: ${
           closeErr instanceof Error ? closeErr.message : String(closeErr)
         }`,
       );

@@ -3,6 +3,7 @@
  *
  * Routes:
  *   GET  /                    — Public home page
+ *   GET  /privacy             — Privacy & data practices
  *   GET  /login               — Login form
  *   POST /auth/send-link      — Send magic link email
  *   GET  /auth/verify         — Verify magic link token
@@ -29,9 +30,14 @@
  *   DELETE /api/agents/:id    — Delete an agent
  *   POST /api/ssh/:agentId    — Expose SSH for agent sandbox
  *   POST /api/browse/:agentId — Expose file browser for agent sandbox
+ *   GET  /knowledge            — Knowledge base agent picker
+ *   GET  /knowledge/:agentId   — Redirect to agent's wiki server
+ *   POST /api/knowledge/:agentId — Expose wiki server for agent sandbox
  *   POST /api/download/:agentId — Download agent volume as tar.gz
  *   GET  /voice               — Voice task interface
  *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
+ *   GET  /design-system        — Design system showcase page
+ *   GET  /design-system/tokens.css — Design tokens CSS
  *   GET  /audio/:file          — Static audio assets (beep.wav, boop.wav)
  *   POST /internal/sandbox-callback — Sandbox worker callback
  *   POST /webhook/email       — Resend inbound email webhook
@@ -39,6 +45,9 @@
  *
  * Cron:
  *   Every 15 minutes — run scheduled tasks
+ *   Every 5 minutes  — monitor sandboxes
+ *   Every hour       — cleanup expired auth
+ *   Daily at 3 AM    — purge old execution content
  */
 
 import sql from "./db/client.ts";
@@ -59,6 +68,7 @@ import {
   initDatabase,
   logVoiceIntakeTurn,
   MAX_AGENTS_PER_USER,
+  purgeOldExecutionContent,
   retryScheduledTask,
   updateAgentName,
   updateUserDailySpendLimit,
@@ -83,13 +93,16 @@ import {
   adminUserDetailContent,
   authErrorPage,
   dashboardContent,
+  escapeHtml,
   executionDetailPage,
   homePage,
   htmlResponse,
   jsonResponse,
+  knowledgeAgentPicker,
   loginPage,
   magicLinkConfirmPage,
   magicLinkSentPage,
+  privacyPage,
   redirect,
   streamingHtmlResponse,
   voicePage,
@@ -99,6 +112,7 @@ import {
   downloadAgentVolume,
   exposeSandboxFileBrowser,
   exposeSandboxSsh,
+  exposeSandboxWikiServer,
   forceStopWorker,
   isExecutionRunning,
   readRunningExecutionLog,
@@ -170,6 +184,24 @@ Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
     await cleanupExpiredAuth();
   } catch (err) {
     console.error("❌ Auth cleanup error:", err);
+  }
+});
+
+// ============ CRON: Purge old execution content (30-day retention) ============
+console.log(
+  "⏰ Registering cron: purge-old-execution-content (0 3 * * *)",
+);
+
+Deno.cron("purge-old-execution-content", "0 3 * * *", async () => {
+  try {
+    const result = await purgeOldExecutionContent();
+    if (result.purgedCount > 0) {
+      console.log(
+        `🧹 Purged content from ${result.purgedCount} old executions`,
+      );
+    }
+  } catch (err) {
+    console.error("❌ Execution content purge error:", err);
   }
 });
 
@@ -342,6 +374,44 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       }
     }
 
+    // ============ DESIGN SYSTEM ============
+
+    if (path === "/design-system") {
+      try {
+        const filePath = new URL(
+          "./design-system/design-system.html",
+          import.meta.url,
+        );
+        const data = await Deno.readFile(filePath);
+        return new Response(data, {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+          },
+        });
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
+    }
+
+    if (path === "/design-system/tokens.css") {
+      try {
+        const filePath = new URL(
+          "./design-system/tokens.css",
+          import.meta.url,
+        );
+        const data = await Deno.readFile(filePath);
+        return new Response(data, {
+          headers: {
+            "Content-Type": "text/css; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+          },
+        });
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
+    }
+
     // ============ PUBLIC ROUTES ============
 
     if (url.pathname === "/") {
@@ -350,6 +420,14 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         ? { "Cache-Control": "private, no-store" }
         : { "Cache-Control": "public, max-age=300", "Vary": "Cookie" };
       return htmlResponse(homePage(user), 200, cacheHeaders);
+    }
+
+    if (url.pathname === "/privacy") {
+      const user = await getSessionUser(req);
+      const cacheHeaders = user
+        ? { "Cache-Control": "private, no-store" }
+        : { "Cache-Control": "public, max-age=3600", "Vary": "Cookie" };
+      return htmlResponse(privacyPage(user), 200, cacheHeaders);
     }
 
     if (url.pathname === "/login") {
@@ -555,6 +633,101 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           totalCost: Number(statsResult[0].total),
         });
       });
+    }
+
+    // ============ KNOWLEDGE BASE ============
+
+    if (url.pathname === "/knowledge" && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const agents = await getUserAgents(user.id);
+      if (agents.length === 0) {
+        return redirect("/dashboard");
+      }
+
+      return htmlResponse(knowledgeAgentPicker(user, agents));
+    }
+
+    const knowledgeAgentMatch = url.pathname.match(/^\/knowledge\/(\d+)$/);
+    if (knowledgeAgentMatch && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const agentId = parseInt(knowledgeAgentMatch[1], 10);
+      const agent = await getAgentById(agentId);
+      if (!agent) {
+        return htmlResponse("<h1>Agent not found</h1>", 404);
+      }
+      if (agent.user_id !== user.id) {
+        return htmlResponse("<h1>Forbidden</h1>", 403);
+      }
+
+      // Show loading page that fetches wiki URL via JS, then navigates.
+      // This matches the file browser pattern — the fetch delay gives the
+      // sandbox's TLS cert time to provision before the browser hits it.
+      return htmlResponse(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Loading Knowledge Base...</title>
+<style>
+  body { font-family: -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f8f9fa; color: #202122; }
+  @media (prefers-color-scheme: dark) { body { background: #1a1a1a; color: #e0e0e0; } }
+  .loading { text-align: center; }
+  .loading h2 { font-weight: normal; margin-bottom: 1rem; }
+  .spinner { width: 32px; height: 32px; border: 3px solid #e0e0e0; border-top-color: #0645ad; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 1rem; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .error { color: #ba0000; display: none; }
+</style></head>
+<body><div class="loading">
+  <div class="spinner"></div>
+  <h2>Starting knowledge base...</h2>
+  <p id="status" style="color: #666; font-size: 0.9rem;">Booting sandbox</p>
+  <p id="error" class="error"></p>
+</div>
+<script>
+  fetch("/api/knowledge/${agentId}", { method: "POST" })
+    .then(r => r.json())
+    .then(data => {
+      if (data.url) {
+        document.getElementById("status").textContent = "Redirecting...";
+        window.location.href = data.url;
+      } else {
+        document.getElementById("error").style.display = "block";
+        document.getElementById("error").textContent = data.error || "Unknown error";
+        document.getElementById("status").textContent = "Failed";
+      }
+    })
+    .catch(err => {
+      document.getElementById("error").style.display = "block";
+      document.getElementById("error").textContent = err.message;
+      document.getElementById("status").textContent = "Failed";
+    });
+</script>
+</body></html>`);
+    }
+
+    const knowledgeApiMatch = url.pathname.match(/^\/api\/knowledge\/(\d+)$/);
+    if (knowledgeApiMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const agentId = parseInt(knowledgeApiMatch[1], 10);
+      const agent = await getAgentById(agentId);
+      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
+      if (agent.user_id !== user.id) {
+        return jsonResponse({ error: "Forbidden" }, 403);
+      }
+
+      try {
+        const result = await exposeSandboxWikiServer(user, agent);
+        return jsonResponse(result);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Wiki server error for agent ${agentId}:`, errMsg);
+        return jsonResponse({
+          error: "Failed to start wiki server",
+          code: "WIKI_FAILED",
+        }, 500);
+      }
     }
 
     // ============ DELETE SCHEDULED TASK ============
