@@ -33,6 +33,8 @@
  *   POST /api/download/:agentId — Download agent volume as tar.gz
  *   GET  /voice               — Voice task interface
  *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
+ *   GET  /design-system        — Design system showcase page
+ *   GET  /design-system/tokens.css — Design tokens CSS
  *   GET  /audio/:file          — Static audio assets (beep.wav, boop.wav)
  *   POST /internal/sandbox-callback — Sandbox worker callback
  *   POST /webhook/email       — Resend inbound email webhook
@@ -359,6 +361,44 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           headers: {
             "Content-Type": "audio/wav",
             "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        });
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
+    }
+
+    // ============ DESIGN SYSTEM ============
+
+    if (path === "/design-system") {
+      try {
+        const filePath = new URL(
+          "./design-system/design-system.html",
+          import.meta.url,
+        );
+        const data = await Deno.readFile(filePath);
+        return new Response(data, {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+          },
+        });
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
+    }
+
+    if (path === "/design-system/tokens.css") {
+      try {
+        const filePath = new URL(
+          "./design-system/tokens.css",
+          import.meta.url,
+        );
+        const data = await Deno.readFile(filePath);
+        return new Response(data, {
+          headers: {
+            "Content-Type": "text/css; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
           },
         });
       } catch {
