@@ -44,6 +44,7 @@ import {
   buildAgentPersona,
   buildSandboxClaudeMd,
 } from "./sandbox-claude-md.ts";
+import { getTemplate } from "./agent-templates.ts";
 import { type InboundAttachment } from "./email.ts";
 import {
   AGENT_LOOP_PACKAGE_JSON,
@@ -848,10 +849,14 @@ async function initializeVolume(
   user: UserV2,
   agent: AgentV2,
 ) {
+  // Look up template if the agent has one assigned
+  const template = agent.template ? getTemplate(agent.template) : undefined;
+
   const claudeMd = buildSandboxClaudeMd({
     userName: user.name || undefined,
     agentName: agent.agent_name,
     agentAddress: agent.agent_address,
+    templateSections: template?.claudeMdSections,
   });
   await sandbox.fs.writeTextFile(`${USER_HOME}/CLAUDE.md`, claudeMd);
 
@@ -859,13 +864,28 @@ async function initializeVolume(
     userName: user.name || undefined,
     agentName: agent.agent_name,
     agentAddress: agent.agent_address,
+    personaOverride: template?.personaOverride,
   });
   await sandbox.fs.writeTextFile(`${USER_HOME}/agents.md`, persona);
 
-  await sandbox.fs.writeTextFile(
-    `${USER_HOME}/TODO.md`,
-    "# TODO\n\n## Active\n_No tasks yet._\n\n## Completed\n\n## Someday\n",
-  );
+  const todoContent = template?.todoMd ||
+    "# TODO\n\n## Active\n_No tasks yet._\n\n## Completed\n\n## Someday\n";
+  await sandbox.fs.writeTextFile(`${USER_HOME}/TODO.md`, todoContent);
+
+  // Write template-specific initial files
+  if (template?.initialFiles) {
+    for (const file of template.initialFiles) {
+      // Ensure parent directory exists
+      const dir = file.path.substring(0, file.path.lastIndexOf("/"));
+      if (dir) {
+        await sandbox.sh`mkdir -p ${USER_HOME}/${dir}`;
+      }
+      await sandbox.fs.writeTextFile(`${USER_HOME}/${file.path}`, file.content);
+    }
+    console.log(
+      `📋 Applied template "${template.slug}" — wrote ${template.initialFiles.length} initial file(s)`,
+    );
+  }
 
   await sandbox.fs.writeTextFile(
     `${AGENT_DIR}/agent-loop.mjs`,
@@ -878,7 +898,9 @@ async function initializeVolume(
   await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
 
   console.log(
-    `📦 Initialized workspace for agent ${agent.id} (${agent.agent_name}) of user ${user.id} (${user.email})`,
+    `📦 Initialized workspace for agent ${agent.id} (${agent.agent_name}) of user ${user.id} (${user.email})${
+      template ? ` [template: ${template.slug}]` : ""
+    }`,
   );
 }
 

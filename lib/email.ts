@@ -86,6 +86,195 @@ export async function sendEmail(
   return { id: result.id };
 }
 
+// ============ ERROR EMAIL BUILDER ============
+
+/** Escape dynamic strings before interpolating into HTML email content. */
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export interface ErrorEmailOptions {
+  headline: string;
+  taskTitle: string;
+  errorType:
+    | "timeout"
+    | "failure"
+    | "rate_limit"
+    | "spend_limit"
+    | "agent_limit"
+    | "dispatch_error";
+  details?: string;
+  executionId?: number;
+  metrics?: {
+    turns?: number;
+    costUsd?: number;
+    elapsedMs?: number;
+  };
+  nextSteps: string[];
+  isRecurring?: boolean;
+  dashboardUrl?: string;
+}
+
+const ERROR_ICONS: Record<ErrorEmailOptions["errorType"], string> = {
+  timeout: "\u23f1\ufe0f",
+  failure: "\u274c",
+  rate_limit: "\u26a0\ufe0f",
+  spend_limit: "\ud83d\udcb0",
+  agent_limit: "\ud83d\udecf\ufe0f",
+  dispatch_error: "\u26a0\ufe0f",
+};
+
+const ERROR_COLORS: Record<ErrorEmailOptions["errorType"], string> = {
+  timeout: "#f59e0b",
+  failure: "#ef4444",
+  rate_limit: "#f59e0b",
+  spend_limit: "#f59e0b",
+  agent_limit: "#6366f1",
+  dispatch_error: "#ef4444",
+};
+
+function formatElapsed(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainSec = seconds % 60;
+  return remainSec > 0 ? `${minutes}m ${remainSec}s` : `${minutes}m`;
+}
+
+/**
+ * Build a structured error notification email with consistent formatting.
+ * Returns both text and HTML versions for use with sendEmail.
+ */
+export function buildErrorEmail(
+  opts: ErrorEmailOptions,
+): { text: string; html: string } {
+  const icon = ERROR_ICONS[opts.errorType];
+  const color = ERROR_COLORS[opts.errorType];
+
+  // --- Plain text version ---
+  const textParts: string[] = [];
+  textParts.push(`${opts.headline}\n`);
+  if (opts.details) {
+    textParts.push(opts.details);
+  }
+
+  if (opts.metrics || opts.executionId != null) {
+    textParts.push("");
+    textParts.push("Details:");
+    if (opts.executionId != null) {
+      textParts.push(`  Execution #${opts.executionId}`);
+    }
+    if (opts.metrics?.turns != null) {
+      const costPart = opts.metrics.costUsd != null
+        ? ` ($${opts.metrics.costUsd.toFixed(2)})`
+        : "";
+      textParts.push(`  Completed ${opts.metrics.turns} turn(s)${costPart}`);
+    }
+    if (opts.metrics?.elapsedMs != null) {
+      textParts.push(`  Ran for ${formatElapsed(opts.metrics.elapsedMs)}`);
+    }
+  }
+
+  if (opts.isRecurring) {
+    textParts.push("");
+    textParts.push(
+      "This is a recurring task and will be retried automatically.",
+    );
+  }
+
+  if (opts.nextSteps.length > 0) {
+    textParts.push("");
+    textParts.push("What you can do:");
+    for (const step of opts.nextSteps) {
+      textParts.push(`  \u2022 ${step}`);
+    }
+  }
+
+  if (opts.dashboardUrl) {
+    textParts.push("");
+    textParts.push(`View on dashboard: ${opts.dashboardUrl}`);
+  }
+
+  // --- HTML version ---
+  let detailsHtml = "";
+  if (opts.metrics || opts.executionId != null) {
+    const items: string[] = [];
+    if (opts.executionId != null) {
+      items.push(`Execution #${opts.executionId}`);
+    }
+    if (opts.metrics?.turns != null) {
+      const costPart = opts.metrics.costUsd != null
+        ? ` ($${opts.metrics.costUsd.toFixed(2)})`
+        : "";
+      items.push(`Completed ${opts.metrics.turns} turn(s)${costPart}`);
+    }
+    if (opts.metrics?.elapsedMs != null) {
+      items.push(`Ran for ${formatElapsed(opts.metrics.elapsedMs)}`);
+    }
+    const listItems = items.map((i) =>
+      `<li style="padding: 2px 0; color: #555;">${i}</li>`
+    ).join("");
+    detailsHtml =
+      `<div style="background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 16px; margin: 16px 0;">
+      <ul style="margin: 0; padding-left: 18px; list-style: disc;">${listItems}</ul>
+    </div>`;
+  }
+
+  let recurringHtml = "";
+  if (opts.isRecurring) {
+    recurringHtml =
+      `<p style="color: #666; font-style: italic;">This is a recurring task and will be retried automatically.</p>`;
+  }
+
+  let nextStepsHtml = "";
+  if (opts.nextSteps.length > 0) {
+    const stepsLis = opts.nextSteps.map((s) =>
+      `<li style="padding: 3px 0;">${escapeHtml(s)}</li>`
+    ).join("");
+    nextStepsHtml = `<div style="margin: 16px 0;">
+      <strong>What you can do:</strong>
+      <ul style="margin: 8px 0; padding-left: 20px;">${stepsLis}</ul>
+    </div>`;
+  }
+
+  let buttonHtml = "";
+  if (opts.dashboardUrl) {
+    buttonHtml = `<div style="text-align: center; margin: 20px 0;">
+      <a href="${
+      escapeHtml(opts.dashboardUrl)
+    }" style="display: inline-block; background: #2563eb; color: white; padding: 10px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 0.9em;">View on Dashboard</a>
+    </div>`;
+  }
+
+  const detailsText = opts.details
+    ? `<p style="margin: 12px 0;">${
+      escapeHtml(opts.details).replace(/\n/g, "<br>")
+    }</p>`
+    : "";
+
+  const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 560px; margin: 0 auto; padding: 24px;">
+  <div style="border-left: 4px solid ${color}; padding-left: 16px; margin-bottom: 16px;">
+    <h2 style="margin: 0 0 4px 0; font-size: 1.1em;">${icon} ${
+    escapeHtml(opts.headline)
+  }</h2>
+  </div>
+  ${detailsText}
+  ${detailsHtml}
+  ${recurringHtml}
+  ${nextStepsHtml}
+  ${buttonHtml}
+</body></html>`;
+
+  return { text: textParts.join("\n"), html };
+}
+
 // ============ INBOUND EMAIL (WEBHOOK) ============
 
 /**

@@ -151,7 +151,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 11)
+    schema.ts                  — Tables, migrations, query helpers (schema version 12)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -163,6 +163,7 @@ emaila.gent/
     file-browser-viewer.ts     — (Legacy) Server-side file browser, replaced by sandbox proxy
     sandbox-wiki-server.ts     — Source code for wiki-server.mjs (knowledge base viewer, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
+    agent-templates.ts         — Pre-configured agent templates (GTD, researcher, code reviewer, journal)
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
 ```
 
@@ -223,6 +224,13 @@ agent:
 The default agent (`agent@emaila.gent`) is always exempt from the agent limit.
 Agents are created automatically on first email to a new address, with names
 derived from the local part (e.g., `my-assistant@emaila.gent` → "My Assistant").
+
+Agents can optionally be created from a **template** — a pre-configured setup
+for common use cases. Available templates: `gtd` (Getting Things Done),
+`researcher` (deep research), `code-reviewer` (code review and development),
+`journal` (daily journaling). Templates customize the agent's CLAUDE.md
+instructions, persona traits, and initial files. Templates are defined in
+`lib/agent-templates.ts`.
 
 Legacy users (pre-multi-agent) are automatically migrated: their existing volume
 is wrapped in a default agent record in the `agents` table.
@@ -364,6 +372,7 @@ agents (
   agent_address TEXT NOT NULL,    -- e.g. 'agent@emaila.gent', 'research@emaila.gent'
   agent_name TEXT NOT NULL,       -- derived from address, e.g. 'Agent', 'Research'
   is_default BOOLEAN DEFAULT FALSE,
+  template TEXT,                  -- optional template slug (e.g. 'gtd', 'researcher', 'code-reviewer', 'journal')
   volume_slug TEXT UNIQUE,
   volume_id TEXT,
   volume_region TEXT DEFAULT 'ord',
@@ -707,12 +716,16 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 ### Authenticated
 
 - `GET /dashboard` — User dashboard (agents, executions, scheduled tasks)
+- `GET /spending` — Spending analytics (daily trends, per-agent/trigger
+  breakdown)
 - `GET /execution/:id` — Execution detail page with live log streaming
 - `DELETE /api/scheduled-tasks/:id` — Delete a scheduled task
 - `POST /api/scheduled-tasks/:id/retry` — Retry a failed/completed scheduled
   task
 - `POST /api/execution/:id/retry` — Retry a failed/timed-out execution (admins
   can retry any)
+- `GET /api/templates` — List available agent templates
+- `POST /api/agents` — Create a new agent (with optional template)
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox

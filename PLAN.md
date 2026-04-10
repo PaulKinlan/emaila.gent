@@ -122,7 +122,7 @@ users:
 - [ ] **Webhook integrations** — Agents can register webhooks to react to
       external events (GitHub commits, calendar changes, RSS feeds). Users could
       have their agent react to GitHub PRs, calendar invites, RSS updates, etc.
-- [ ] **Agent templates** — Pre-configured agent setups for common use cases
+- [x] **Agent templates** — Pre-configured agent setups for common use cases
       (GTD system, research assistant, code reviewer, journal).
 - [ ] **Shared agents** — Teams or families share an agent with appropriate
       access controls.
@@ -172,8 +172,10 @@ dropped.
   etc. into agent volume structure.
 - **Email forwarding rules** — "Forward all emails from my-boss@company.com to
   my tasks agent."
-- **Spending analytics** — Show users a breakdown of what their agent costs go
-  toward (which emails were expensive, which were cheap).
+- [x] **Spending analytics** — Show users a breakdown of what their agent costs
+      go toward (which emails were expensive, which were cheap). Implemented as
+      `/spending` page with daily trends, per-agent/trigger breakdown, budget
+      usage, and top expensive executions.
 - **Agent health dashboard** — Volume usage, memory count, task completion rate,
   average response time.
 - **Sandbox snapshots** — Let users save and restore agent state (like VM

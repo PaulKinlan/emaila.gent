@@ -17,7 +17,7 @@ import {
   getStaleWorkerAgents,
   updateAgentSandboxId,
 } from "./db/schema.ts";
-import { sendEmail } from "./lib/email.ts";
+import { buildErrorEmail, sendEmail } from "./lib/email.ts";
 
 const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
 const DEFAULT_AGENT_EMAIL = `agent@${INBOUND_DOMAIN}`;
@@ -406,16 +406,23 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     // Batch-fetch execution details to avoid N+1 queries.
     const execIds = timedOutExecutions.map((e) => e.id as number);
     const execDetails = await sql`
-      SELECT se.id, se.trigger_type, se.task_title,
-             a.agent_name, a.agent_address, u.email as user_email
+      SELECT se.id, se.trigger_type, se.task_title, se.trigger_id,
+             a.agent_name, a.agent_address, u.email as user_email,
+             st.is_recurring as task_is_recurring
       FROM sandbox_executions se
       LEFT JOIN agents a ON se.agent_id = a.id
       JOIN users u ON se.user_id = u.id
+      LEFT JOIN scheduled_tasks st ON se.trigger_type = 'scheduled_task'
+        AND se.trigger_id IS NOT NULL
+        AND se.trigger_id ~ '^\d+$'
+        AND st.id = CAST(se.trigger_id AS INTEGER)
       WHERE se.id = ANY(${execIds})
     `;
     const execMap = new Map(
       execDetails.map((r) => [r.id as number, r]),
     );
+
+    const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
 
     for (const exec of timedOutExecutions) {
       try {
@@ -434,19 +441,35 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
           DEFAULT_AGENT_EMAIL;
         const agentName = (execution.agent_name as string) || "Agent";
         const taskTitle = (execution.task_title as string) || "Your task";
+        const execId = exec.id as number;
 
-        const suffix = triggerType === "scheduled_task"
-          ? "\n\nI'll try again if this is a recurring task."
-          : "";
-        const body =
-          `My work on "${taskTitle}" timed out before I could finish. The task was queued but the sandbox may have stopped before it could complete.${suffix}`;
+        const nextSteps: string[] = [];
+        if (triggerType === "email" || triggerType === "voice") {
+          nextSteps.push("Reply to try again — the task may succeed on retry");
+        }
+        nextSteps.push(
+          "Check the execution log on your dashboard for details",
+        );
+
+        const errorEmail = buildErrorEmail({
+          headline: `Task timed out: ${taskTitle}`,
+          taskTitle,
+          errorType: "timeout",
+          details:
+            `Your task "${taskTitle}" was queued but the sandbox may have stopped before it could complete. This can happen during periods of high load or if the task required more time than expected.`,
+          executionId: execId,
+          nextSteps,
+          isRecurring: !!execution.task_is_recurring,
+          dashboardUrl: `${BASE_URL}/execution/${execId}`,
+        });
 
         await sendEmail({
           from: `${agentName} <${agentAddress}>`,
           to: userEmail,
           subject: `Task timed out: ${taskTitle}`,
           replyTo: agentAddress,
-          text: body,
+          text: errorEmail.text,
+          html: errorEmail.html,
         });
 
         console.log(

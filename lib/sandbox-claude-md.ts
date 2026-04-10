@@ -13,6 +13,7 @@ export function buildSandboxClaudeMd(opts?: {
   userName?: string;
   agentName?: string;
   agentAddress?: string;
+  templateSections?: string;
 }): string {
   const prefs = opts?.userPreferences?.trim();
   const nameSection = opts?.userName
@@ -440,7 +441,7 @@ The goal is that this CLAUDE.md evolves into a deeply personalized operating man
 you increasingly effective for this specific user over time.
 
 ---
-
+${opts?.templateSections ? `\n${opts.templateSections}\n\n---\n` : ""}
 ## User's Personal Instructions
 
 ${
@@ -466,6 +467,7 @@ export function buildAgentPersona(opts?: {
   userName?: string;
   agentName?: string;
   agentAddress?: string;
+  personaOverride?: string;
 }): string {
   const agentName = opts?.agentName || "Agent";
   const agentAddress = opts?.agentAddress || "agent@emaila.gent";
@@ -473,9 +475,12 @@ export function buildAgentPersona(opts?: {
     ? `Your name is **${agentName}** and the user reaches you at **${agentAddress}**. Use your name when introducing yourself.`
     : `The user reaches you at **${agentAddress}**.`;
 
+  const personaDescription = opts?.personaOverride ||
+    "You are a helpful, efficient personal assistant. You communicate via email with your user.";
+
   return `## Persona
 
-You are a helpful, efficient personal assistant. You communicate via email with your user.
+${personaDescription}
 ${nameIntro}
 
 ### Core traits:
