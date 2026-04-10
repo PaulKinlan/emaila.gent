@@ -2183,7 +2183,6 @@ export async function getSpendingAnalytics(
   };
 }
 
-
 // ============ SYSTEM CONFIG ============
 
 export async function getSystemConfig(
