@@ -9,6 +9,7 @@ import {
   type AgentV2,
   MAX_AGENTS_PER_USER,
   type SandboxSnapshot,
+  type SpendingAnalytics,
   type UserV2,
 } from "../db/schema.ts";
 
@@ -182,6 +183,7 @@ function buildNav(user?: UserV2 | null): string {
         <div class="nav-right">
           <span class="nav-user">${escapeHtml(user.email)}</span>
           <a href="/dashboard">Dashboard</a>
+          <a href="/spending">Spending</a>
           <a href="/voice">Voice</a>
           ${adminLink}
           <a href="/auth/logout">Sign out</a>
@@ -639,10 +641,10 @@ export function dashboardContent(data: DashboardData): string {
         <div class="stat-value">${pendingTasks}</div>
         <div class="stat-label">Pending Tasks</div>
       </div>
-      <div class="card stat">
+      <a href="/spending" class="card stat" style="text-decoration:none;color:inherit;">
         <div class="stat-value">$${totalCost.toFixed(2)}</div>
-        <div class="stat-label">Total Cost</div>
-      </div>
+        <div class="stat-label">Total Cost &rarr;</div>
+      </a>
       <div class="card stat">
         <div class="stat-value">${successRate}%</div>
         <div class="stat-label">Success Rate (recent)</div>
@@ -1029,6 +1031,208 @@ export function dashboardContent(data: DashboardData): string {
 
 export function dashboardPage(data: DashboardData): string {
   return baseLayout("Dashboard", dashboardContent(data), data.user);
+}
+
+// ============ SPENDING ANALYTICS ============
+
+/** Spending analytics content only — for use with streamingHtmlResponse. */
+export function spendingContent(
+  data: SpendingAnalytics,
+  user: UserV2,
+): string {
+  const limitDisplay = data.todayLimit === null
+    ? "No limit"
+    : `$${data.todayLimit.toFixed(2)}`;
+  const todayPct = data.todayLimit === null
+    ? 0
+    : data.todayLimit <= 0
+    ? data.todaySpend > 0 ? 100 : 0
+    : Math.min(100, (data.todaySpend / data.todayLimit) * 100);
+  const todayBarColor = todayPct >= 95
+    ? "var(--red)"
+    : todayPct >= 80
+    ? "var(--amber)"
+    : "var(--green)";
+
+  // Build the daily cost chart (last 30 days, text-based bar chart)
+  const maxDailyCost = Math.max(
+    ...data.dailyCosts.map((d) => d.cost),
+    0.001,
+  );
+
+  const dailyChartRows = data.dailyCosts.map((d) => {
+    const barWidth = Math.max(1, Math.round((d.cost / maxDailyCost) * 100));
+    const dateLabel = new Date(d.date + "T00:00:00").toLocaleDateString(
+      "en-US",
+      { month: "short", day: "numeric" },
+    );
+    return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:2px;">
+      <span class="mono text-sm" style="min-width:60px;text-align:right;">${dateLabel}</span>
+      <div style="flex:1;background:var(--border);border-radius:3px;height:20px;overflow:hidden;">
+        <div style="width:${barWidth}%;height:100%;background:var(--primary);border-radius:3px;transition:width 0.3s;" title="$${
+      d.cost.toFixed(4)
+    } (${d.executions} executions)"></div>
+      </div>
+      <span class="mono text-sm text-muted" style="min-width:70px;">$${
+      d.cost.toFixed(4)
+    }</span>
+    </div>`;
+  }).join("");
+
+  // Per-agent breakdown
+  const totalAgentCost = data.perAgent.reduce((s, a) => s + a.cost, 0) ||
+    0.001;
+  const agentRows = data.perAgent.map((a) => {
+    const pct = ((a.cost / totalAgentCost) * 100).toFixed(1);
+    const avgCost = a.executions > 0 ? a.cost / a.executions : 0;
+    return `<tr>
+      <td>${escapeHtml(a.agent_name)}<div class="text-sm text-muted">${
+      escapeHtml(a.agent_address)
+    }</div></td>
+      <td class="mono">${a.executions}</td>
+      <td class="mono">$${a.cost.toFixed(4)}</td>
+      <td class="mono">$${avgCost.toFixed(4)}</td>
+      <td class="mono text-muted">${pct}%</td>
+    </tr>`;
+  }).join("");
+
+  // Per-trigger breakdown
+  const triggerRows = data.perTrigger.map((t) => {
+    const avgCost = t.executions > 0 ? t.cost / t.executions : 0;
+    return `<tr>
+      <td>${triggerBadge(t.trigger_type)}</td>
+      <td class="mono">${t.executions}</td>
+      <td class="mono">$${t.cost.toFixed(4)}</td>
+      <td class="mono">$${avgCost.toFixed(4)}</td>
+    </tr>`;
+  }).join("");
+
+  // Top expensive executions
+  const topRows = data.topExecutions.map((e) => {
+    const cost = e.cost_usd ? `$${(e.cost_usd as number).toFixed(4)}` : "—";
+    const turns = e.turns ?? "—";
+    const elapsed = e.elapsed_ms
+      ? `${((e.elapsed_ms as number) / 1000).toFixed(1)}s`
+      : "—";
+    const createdAt = String(e.created_at || "");
+    const titleHint = e.task_title
+      ? `<div class="text-sm text-muted truncate" title="${
+        escapeHtml(e.task_title as string)
+      }">${escapeHtml((e.task_title as string).slice(0, 60))}</div>`
+      : "";
+    return `<tr>
+      <td>${triggerBadge(e.trigger_type as string)}${
+      agentBadge(e.agent_name as string | null)
+    }${titleHint}</td>
+      <td>${statusBadge(e.status as string)}</td>
+      <td class="mono">${turns}</td>
+      <td class="mono">${elapsed}</td>
+      <td class="mono" style="font-weight:600;">${cost}</td>
+      <td class="text-muted text-sm"><a href="/execution/${e.id}" class="exec-link">${
+      timeAgo(createdAt)
+    }</a></td>
+    </tr>`;
+  }).join("");
+
+  return `
+    <h1>Spending Analytics</h1>
+    <p class="subtitle">Cost breakdown and usage trends for your agents</p>
+
+    <div class="stat-grid">
+      <div class="card stat">
+        <div class="stat-value" style="color:${todayBarColor}">$${
+    data.todaySpend.toFixed(4)
+  }</div>
+        <div class="stat-label">Today (24h) / ${limitDisplay}</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">$${data.weekSpend.toFixed(4)}</div>
+        <div class="stat-label">Last 7 Days</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">$${data.monthSpend.toFixed(4)}</div>
+        <div class="stat-label">Last 30 Days</div>
+      </div>
+      <div class="card stat">
+        <div class="stat-value">$${data.totalSpend.toFixed(2)}</div>
+        <div class="stat-label">All Time (${data.totalExecutions} runs)</div>
+      </div>
+    </div>
+
+    ${
+    data.todayLimit !== null
+      ? `<div class="card" style="margin-bottom:24px;">
+      <h3>Daily Budget Usage</h3>
+      <div style="background:var(--border);border-radius:6px;height:24px;overflow:hidden;margin:12px 0 8px;">
+        <div style="width:${todayPct}%;height:100%;background:${todayBarColor};border-radius:6px;transition:width 0.3s;"></div>
+      </div>
+      <div class="text-sm text-muted">$${data.todaySpend.toFixed(4)} of $${
+        data.todayLimit.toFixed(2)
+      } used (${todayPct.toFixed(1)}%)</div>
+    </div>`
+      : ""
+  }
+
+    <div class="card">
+      <div class="card-header"><h2>Daily Costs (Last 30 Days)</h2></div>
+      ${
+    data.dailyCosts.length > 0
+      ? `<div style="padding:8px 0;">${dailyChartRows}</div>`
+      : `<div class="empty-state"><p>No execution data yet.</p></div>`
+  }
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px;">
+      <div class="card">
+        <div class="card-header"><h2>Cost by Agent</h2></div>
+        ${
+    data.perAgent.length > 0
+      ? `<div style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>Agent</th><th>Runs</th><th>Total</th><th>Avg</th><th>Share</th></tr></thead>
+            <tbody>${agentRows}</tbody>
+          </table>
+        </div>`
+      : `<div class="empty-state"><p>No data yet.</p></div>`
+  }
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>Cost by Trigger</h2></div>
+        ${
+    data.perTrigger.length > 0
+      ? `<div style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>Type</th><th>Runs</th><th>Total</th><th>Avg</th></tr></thead>
+            <tbody>${triggerRows}</tbody>
+          </table>
+        </div>`
+      : `<div class="empty-state"><p>No data yet.</p></div>`
+  }
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+      <div class="card-header"><h2>Most Expensive Executions</h2></div>
+      ${
+    data.topExecutions.length > 0
+      ? `<div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Task</th><th>Status</th><th>Turns</th><th>Duration</th><th>Cost</th><th>When</th></tr></thead>
+          <tbody>${topRows}</tbody>
+        </table>
+      </div>`
+      : `<div class="empty-state"><p>No execution data yet.</p></div>`
+  }
+    </div>
+
+    <style>
+      @media (max-width: 768px) {
+        div[style*="grid-template-columns:1fr 1fr"] {
+          grid-template-columns: 1fr !important;
+        }
+      }
+    </style>
+  `;
 }
 
 // ============ ADMIN DASHBOARD ============

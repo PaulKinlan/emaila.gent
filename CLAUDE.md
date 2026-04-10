@@ -704,6 +704,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 ### Authenticated
 
 - `GET /dashboard` — User dashboard (agents, executions, scheduled tasks)
+- `GET /spending` — Spending analytics (daily trends, per-agent/trigger
+  breakdown)
 - `GET /execution/:id` — Execution detail page with live log streaming
 - `DELETE /api/scheduled-tasks/:id` — Delete a scheduled task
 - `POST /api/scheduled-tasks/:id/retry` — Retry a failed/completed scheduled
