@@ -13,6 +13,7 @@ export function buildSandboxClaudeMd(opts?: {
   userName?: string;
   agentName?: string;
   agentAddress?: string;
+  siblingAgents?: Array<{ agentName: string; agentAddress: string }>;
 }): string {
   const prefs = opts?.userPreferences?.trim();
   const nameSection = opts?.userName
@@ -20,6 +21,7 @@ export function buildSandboxClaudeMd(opts?: {
     : "";
   const agentName = opts?.agentName || "Agent";
   const agentAddress = opts?.agentAddress || "agent@emaila.gent";
+  const siblings = opts?.siblingAgents ?? [];
   const agentIdentity = agentName !== "Agent"
     ? `Your name is **${agentName}**. Introduce yourself by this name. `
     : "";
@@ -310,7 +312,38 @@ Each entry needs:
 - \`schedule\`: Natural language time — "tomorrow at 9am", "every Monday at 8am", "in 2 hours"
 - \`is_recurring\`: true for repeating tasks, false for one-time
 
-## Managing Existing Scheduled Tasks
+${
+    siblings.length > 0
+      ? `## Communicating with Sibling Agents
+
+You are part of a team of agents owned by the same user. You can send messages
+to your siblings when you discover information relevant to their domain.
+
+| Agent | Address |
+| --- | --- |
+${siblings.map((s) => `| ${s.agentName} | ${s.agentAddress} |`).join("\n")}
+
+To send a message, write \`.mail/outbox/agent-messages.json\`:
+\`\`\`json
+[
+  {
+    "to": "address@emaila.gent",
+    "subject": "Short description of what you're sharing",
+    "message": "Detailed message in markdown format"
+  }
+]
+\`\`\`
+
+**Guidelines**:
+- Only send messages when you have genuinely useful information for a sibling
+- Keep messages concise and actionable
+- The sibling's response will be emailed to the user, not back to you
+- You can send up to 3 inter-agent messages per execution
+- These count toward the user's rate limit, so use them judiciously
+
+`
+      : ""
+  }## Managing Existing Scheduled Tasks
 
 To cancel or reschedule existing tasks (including the daily review), write to \`.mail/outbox/schedule-manage.json\`:
 \`\`\`json

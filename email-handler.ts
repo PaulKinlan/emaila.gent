@@ -79,6 +79,11 @@ export interface SandboxCallbackPayload {
   }>;
   scheduleRequests?: ScheduleRequest[];
   scheduleManages?: ScheduleManageRequest[];
+  agentMessages?: Array<{
+    to: string;
+    subject: string;
+    message: string;
+  }>;
   fileAttachments?: FileAttachment[];
   reason?: string;
   // Diagnostic fields from execution_started (optional for backward compat)
@@ -1193,13 +1198,117 @@ export async function handleSandboxCallback(
     }
   }
 
+  // --- Process inter-agent messages ---
+
+  if (payload.agentMessages && payload.agentMessages.length > 0) {
+    const sourceAgent = await (async () => {
+      try {
+        const agents = await getUserAgents(userId);
+        return agents.find((a) => a.id === agentId);
+      } catch {
+        return null;
+      }
+    })();
+    const sourceAgentName = sourceAgent?.agent_name || "Agent";
+    const sourceAgentAddress = sourceAgent?.agent_address || AGENT_EMAIL;
+
+    console.log(
+      `🔗 Processing ${payload.agentMessages.length} inter-agent message(s) from ${sourceAgentAddress} (execution ${executionId})`,
+    );
+
+    for (const agentMsg of payload.agentMessages) {
+      try {
+        // Validate target address is on our domain
+        if (
+          !agentMsg.to ||
+          !agentMsg.to.endsWith(`@${INBOUND_DOMAIN}`)
+        ) {
+          console.error(
+            `🔗 Skipping agent message: invalid target address "${agentMsg.to}"`,
+          );
+          continue;
+        }
+
+        // Don't allow sending to self
+        if (agentMsg.to === sourceAgentAddress) {
+          console.error(
+            `🔗 Skipping agent message: cannot send to self (${agentMsg.to})`,
+          );
+          continue;
+        }
+
+        // Look up target agent (must belong to same user)
+        const { agent: targetAgent } = await getOrCreateAgent(
+          userId,
+          agentMsg.to,
+        );
+
+        // Check rate limit before dispatching
+        const rateLimitResult = await checkUserRateLimit(userId);
+        if (!rateLimitResult.allowed) {
+          console.error(
+            `🔗 Skipping agent message to ${agentMsg.to}: rate limit exceeded`,
+          );
+          continue;
+        }
+
+        // Check daily spend limit
+        const spendResult = await checkDailySpendLimit(userId);
+        if (!spendResult.allowed) {
+          console.error(
+            `🔗 Skipping agent message to ${agentMsg.to}: daily spend limit exceeded`,
+          );
+          continue;
+        }
+
+        // Build the task description for the target agent
+        const taskDescription =
+          `## Message from: ${sourceAgentName} (${sourceAgentAddress})\n\n${agentMsg.message}\n\n---\n\nThis message was sent by your sibling agent. Your response will be emailed to the user.`;
+
+        // Dispatch to target agent
+        const user = await getUserV2(userId);
+        if (!user) {
+          console.error(
+            `🔗 Skipping agent message: user ${userId} not found`,
+          );
+          continue;
+        }
+
+        await dispatchSandboxTask(
+          user,
+          targetAgent,
+          {
+            title: agentMsg.subject,
+            description: taskDescription,
+            context: user.email,
+          },
+          {
+            type: "agent_message",
+            triggerId: `agent:${agentId}:${executionId}`,
+          },
+          BASE_URL,
+        );
+
+        console.log(
+          `🔗 Dispatched agent message from ${sourceAgentAddress} to ${agentMsg.to}: "${agentMsg.subject}"`,
+        );
+      } catch (err) {
+        console.error(
+          `🔗 Failed to dispatch agent message to "${agentMsg.to}":`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+  }
+
   // --- Send failure/timeout notification emails ---
 
   if (finalStatus !== "success") {
-    // Send failure notification for email, voice, admin (retries), and scheduled_task triggers
+    // Send failure notification for email, voice, admin (retries), scheduled_task, and agent_message triggers
     if (
       triggerType === "scheduled_task" || triggerType === "email" ||
-      triggerType === "voice" || triggerType === "admin"
+      triggerType === "voice" || triggerType === "admin" ||
+      triggerType === "agent_message"
     ) {
       const userEmail = execution.user_email as string;
       const agentAddress = (execution.agent_address as string) ||
