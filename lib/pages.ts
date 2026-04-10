@@ -1608,6 +1608,30 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
           </form>
           <div class="text-sm text-muted" style="margin-top:4px;">Leave empty for default (100 turns). Range: 5–500.</div>
         </td></tr>
+        <tr><td class="text-muted">Anthropic API key</td><td>
+          <form method="POST" action="/admin/user/${
+    encodeURIComponent(email)
+  }/api-key" style="display:flex;align-items:center;gap:8px;margin:0;">
+            <input type="password" name="api_key"
+              placeholder="${
+    targetUser.custom_anthropic_api_key ? "Custom key set (enter new to replace)" : "Using system default"
+  }"
+              style="width:260px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font-size:0.9em;">
+            <button type="submit" style="padding:4px 12px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Save</button>
+            ${
+    targetUser.custom_anthropic_api_key
+      ? `<button type="button" onclick="clearApiKey(this)" data-email="${
+        escapeHtml(email)
+      }" style="padding:4px 12px;background:#dc3545;color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Clear</button>`
+      : ""
+  }
+          </form>
+          <div class="text-sm text-muted" style="margin-top:4px;">${
+    targetUser.custom_anthropic_api_key
+      ? "Custom key is set. Enter a new key to replace, or click Clear to revert to system default."
+      : "Leave empty to use system default. Paste a key to override for this user."
+  }</div>
+        </td></tr>
       </table>
     </div>
     <div class="card"><div class="card-header"><h2>Agents (${agents.length})</h2></div>${agentsHtml}</div>
@@ -1626,6 +1650,20 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
         } catch (err) {
           alert(err.message || 'Failed to delete task');
           btn.textContent = 'Delete';
+          btn.disabled = false;
+        }
+      }
+      async function clearApiKey(btn) {
+        if (!confirm('Clear custom API key and revert to system default?')) return;
+        btn.disabled = true;
+        btn.textContent = 'Clearing\u2026';
+        try {
+          var res = await fetch('/admin/user/' + encodeURIComponent(btn.dataset.email) + '/api-key', { method: 'DELETE' });
+          if (!res.ok) { var d = await res.json(); throw new Error(d.error || 'Failed'); }
+          location.reload();
+        } catch (err) {
+          alert(err.message || 'Failed to clear API key');
+          btn.textContent = 'Clear';
           btn.disabled = false;
         }
       }

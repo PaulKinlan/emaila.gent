@@ -151,7 +151,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 10)
+    schema.ts                  — Tables, migrations, query helpers (schema version 11)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -322,7 +322,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v10).
+Schema migrations are tracked in the `schema_version` table (current: v11).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -343,6 +343,7 @@ users (
   daily_spend_limit_usd REAL DEFAULT 5.0, -- per-user daily spend limit (NULL = no limit)
   execution_timeout_seconds INTEGER,     -- per-user execution timeout override (NULL = default 1200s/20min)
   max_turns_per_execution INTEGER,       -- per-user max turns override (NULL = default 100)
+  custom_anthropic_api_key TEXT,         -- per-user API key override (NULL = system ANTHROPIC_API_KEY env var)
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 )
@@ -514,7 +515,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 10. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 11. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 ## Email Flow (Detailed)
@@ -691,6 +692,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `POST /admin/user/:email/execution-timeout` — Update a user's execution
   timeout
 - `POST /admin/user/:email/max-turns` — Update a user's max turns per execution
+- `POST /admin/user/:email/api-key` — Set a custom Anthropic API key for a user
+- `DELETE /admin/user/:email/api-key` — Clear a user's custom API key (revert to system default)
 - `GET /admin/execution/:id` — Admin execution detail page
 
 ### API & Infrastructure

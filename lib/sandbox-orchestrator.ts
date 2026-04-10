@@ -21,6 +21,7 @@ import {
   completeSandboxExecution,
   failOrphanedExecutionsForAgent,
   getAgentById,
+  getEffectiveApiKey,
   hasActiveExecutionsForAgent,
   logSandboxExecution,
   logSandboxExecutionWithStatus,
@@ -787,7 +788,7 @@ export async function getOrCreateSandbox(
         secrets: {
           ANTHROPIC_API_KEY: {
             hosts: ["api.anthropic.com"],
-            value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+            value: getEffectiveApiKey(user),
           },
         },
         volumes: {
@@ -802,6 +803,7 @@ export async function getOrCreateSandbox(
         attempt,
         maxAttempts: 3,
         durationMs: Date.now() - t0,
+        customApiKey: !!user.custom_anthropic_api_key,
       }, `Created new sandbox (timeout: ${sandboxLifetime})`);
       await updateAgentSandboxId(agent.id, sandbox.id);
       return { sandbox, isNew: true };
@@ -1601,6 +1603,10 @@ export interface QueueTaskItem {
   enqueuedAt: string;
   scheduledTaskId: number | null;
   attachments: Array<{ filename: string; content: string }>;
+  /** Custom Anthropic API key override. If set, the worker uses this instead of the sandbox secret. */
+  customAnthropicApiKey?: string | null;
+  /** Effective API key to use for this execution (custom or system default). Always set. */
+  effectiveAnthropicApiKey?: string;
 }
 
 /** Result returned from dispatchSandboxTask. */
@@ -1665,6 +1671,8 @@ function buildQueueItem(
       ? Number(trigger.triggerId)
       : null,
     attachments: [],
+    customAnthropicApiKey: user.custom_anthropic_api_key || null,
+    effectiveAnthropicApiKey: getEffectiveApiKey(user),
   };
 }
 
@@ -1883,7 +1891,7 @@ async function connectOrCreateWorkerSandbox(
         secrets: {
           ANTHROPIC_API_KEY: {
             hosts: ["api.anthropic.com"],
-            value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+            value: getEffectiveApiKey(user),
           },
         },
         volumes: {
@@ -1898,6 +1906,7 @@ async function connectOrCreateWorkerSandbox(
         attempt,
         maxAttempts: 3,
         durationMs: Date.now() - t0,
+        customApiKey: !!user.custom_anthropic_api_key,
       }, `Created new worker sandbox (timeout: ${sandboxLifetime})`);
       await updateAgentSandboxId(agent.id, sandbox.id);
       return { sandbox, reused: false };
