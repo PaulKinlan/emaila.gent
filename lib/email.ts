@@ -88,6 +88,15 @@ export async function sendEmail(
 
 // ============ ERROR EMAIL BUILDER ============
 
+/** Escape dynamic strings before interpolating into HTML email content. */
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 export interface ErrorEmailOptions {
   headline: string;
   taskTitle: string;
@@ -225,7 +234,7 @@ export function buildErrorEmail(
   let nextStepsHtml = "";
   if (opts.nextSteps.length > 0) {
     const stepsLis = opts.nextSteps.map((s) =>
-      `<li style="padding: 3px 0;">${s}</li>`
+      `<li style="padding: 3px 0;">${escapeHtml(s)}</li>`
     ).join("");
     nextStepsHtml = `<div style="margin: 16px 0;">
       <strong>What you can do:</strong>
@@ -236,19 +245,19 @@ export function buildErrorEmail(
   let buttonHtml = "";
   if (opts.dashboardUrl) {
     buttonHtml = `<div style="text-align: center; margin: 20px 0;">
-      <a href="${opts.dashboardUrl}" style="display: inline-block; background: #2563eb; color: white; padding: 10px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 0.9em;">View on Dashboard</a>
+      <a href="${escapeHtml(opts.dashboardUrl)}" style="display: inline-block; background: #2563eb; color: white; padding: 10px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 0.9em;">View on Dashboard</a>
     </div>`;
   }
 
   const detailsText = opts.details
-    ? `<p style="margin: 12px 0;">${opts.details.replace(/\n/g, "<br>")}</p>`
+    ? `<p style="margin: 12px 0;">${escapeHtml(opts.details).replace(/\n/g, "<br>")}</p>`
     : "";
 
   const html = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 560px; margin: 0 auto; padding: 24px;">
   <div style="border-left: 4px solid ${color}; padding-left: 16px; margin-bottom: 16px;">
-    <h2 style="margin: 0 0 4px 0; font-size: 1.1em;">${icon} ${opts.headline}</h2>
+    <h2 style="margin: 0 0 4px 0; font-size: 1.1em;">${icon} ${escapeHtml(opts.headline)}</h2>
   </div>
   ${detailsText}
   ${detailsHtml}

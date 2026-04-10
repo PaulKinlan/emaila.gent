@@ -1117,6 +1117,7 @@ export async function handleSandboxCallback(
 
   const triggerType = (execution.trigger_type as string) ?? payload.triggerType;
   const triggerId = (execution.trigger_id as string) ?? payload.triggerId;
+  let isScheduledRecurring = false;
 
   if (triggerType === "scheduled_task" && triggerId) {
     const scheduledTaskId = /^\d+$/.test(triggerId)
@@ -1126,6 +1127,7 @@ export async function handleSandboxCallback(
       try {
         const task = await getScheduledTaskById(scheduledTaskId);
         if (task) {
+          isScheduledRecurring = !!task.is_recurring;
           if (finalStatus === "success") {
             await updateScheduledTaskStatus(scheduledTaskId, "completed");
           } else {
@@ -1210,7 +1212,6 @@ export async function handleSandboxCallback(
       const taskTitle = (execution.task_title as string) || "Your task";
       const statusLabel = finalStatus === "timeout" ? "timed out" : "failed";
 
-      const isScheduledRecurring = triggerType === "scheduled_task";
       const nextSteps: string[] = [];
       if (triggerType === "email" || triggerType === "voice") {
         nextSteps.push(
