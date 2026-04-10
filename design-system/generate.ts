@@ -165,7 +165,7 @@ const scaleNames = Object.keys(colors) as (keyof typeof colors)[];
 
 function colorRow(scale: keyof typeof colors) {
   const steps = Object.entries(colors[scale]);
-  return steps.map(([step, hex]) => {
+  return steps.map(([step, _hex]) => {
     const isDark = Number(step) >= 9;
     return `          <div class="color-chip ${
       isDark ? "on-dark" : "on-light"

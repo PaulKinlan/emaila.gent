@@ -46,9 +46,9 @@ Email daily thoughts. The agent organizes them, spots patterns in your
 mood/themes over weeks and months, writes weekly summaries, and proactively
 surfaces insights. "Your journal that reads itself and talks back."
 
-**Why emaila.gent wins:** Scheduled tasks + activity journal enable cross-session
-pattern detection. No journaling app has an agent that reads your entries and
-proactively surfaces insights.
+**Why emaila.gent wins:** Scheduled tasks + activity journal enable
+cross-session pattern detection. No journaling app has an agent that reads your
+entries and proactively surfaces insights.
 
 ### 5. Job Search Agent
 
@@ -121,11 +121,11 @@ competitors can't easily replicate with stateless AI.
 
 ## Differentiators (across all use cases)
 
-| Feature | What it enables |
-| --- | --- |
-| Persistent Linux sandbox | Real code execution, git, scripts that persist |
-| Self-modifying instructions | Agent gets better at your specific patterns |
-| Multi-agent architecture | Separate agents for separate concerns |
-| Pure email interface | Zero friction, any device, async by nature |
-| Scheduled tasks | Proactive work without prompting |
-| Activity journal | Cross-session pattern detection |
+| Feature                     | What it enables                                |
+| --------------------------- | ---------------------------------------------- |
+| Persistent Linux sandbox    | Real code execution, git, scripts that persist |
+| Self-modifying instructions | Agent gets better at your specific patterns    |
+| Multi-agent architecture    | Separate agents for separate concerns          |
+| Pure email interface        | Zero friction, any device, async by nature     |
+| Scheduled tasks             | Proactive work without prompting               |
+| Activity journal            | Cross-session pattern detection                |

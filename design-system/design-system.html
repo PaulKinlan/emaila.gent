@@ -1,635 +1,1735 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>emaila.gent — Design System</title>
-<link rel="preconnect" href="https://cdn.vercel.com">
-<style>
-  @font-face { font-family: 'Geist'; src: url('https://cdn.vercel.com/geist/font/sans/GeistVF.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
-  @font-face { font-family: 'Geist Mono'; src: url('https://cdn.vercel.com/geist/font/mono/GeistMonoVF.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>emaila.gent — Design System</title>
+    <link rel="preconnect" href="https://cdn.vercel.com">
+    <style>
+      @font-face {
+        font-family: "Geist";
+        src: url("https://cdn.vercel.com/geist/font/sans/GeistVF.woff2")
+          format("woff2");
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: "Geist Mono";
+        src: url("https://cdn.vercel.com/geist/font/mono/GeistMonoVF.woff2")
+          format("woff2");
+        font-weight: 100 900;
+        font-display: swap;
+      }
 
-  :root {
-    --font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', sans-serif;
-    --font-family-mono: 'Geist Mono', 'SF Mono', 'Fira Code', 'Consolas', monospace;
-    --gray-1: #fcfcfc;
-    --gray-2: #f9f9f9;
-    --gray-3: #f0f0f0;
-    --gray-4: #e8e8e8;
-    --gray-5: #e0e0e0;
-    --gray-6: #d9d9d9;
-    --gray-7: #cecece;
-    --gray-8: #bbbbbb;
-    --gray-9: #8d8d8d;
-    --gray-10: #838383;
-    --gray-11: #646464;
-    --gray-12: #202020;
-    --green-1: #fbfefc;
-    --green-2: #f4fbf6;
-    --green-3: #e6f6eb;
-    --green-4: #d6f1df;
-    --green-5: #c4e8d1;
-    --green-6: #adddc0;
-    --green-7: #8eceaa;
-    --green-8: #5bb98b;
-    --green-9: #30a46c;
-    --green-10: #2b9a66;
-    --green-11: #218358;
-    --green-12: #193b2d;
-    --orange-1: #fefcfb;
-    --orange-2: #fff7ed;
-    --orange-3: #ffefd6;
-    --orange-4: #ffdfb5;
-    --orange-5: #ffd19a;
-    --orange-6: #ffc182;
-    --orange-7: #f5ae73;
-    --orange-8: #ec9455;
-    --orange-9: #f76b15;
-    --orange-10: #ef5f00;
-    --orange-11: #cc4e00;
-    --orange-12: #582d1d;
-    --red-1: #fffcfc;
-    --red-2: #fff7f7;
-    --red-3: #feebec;
-    --red-4: #ffdbdc;
-    --red-5: #ffcdce;
-    --red-6: #fdbdbe;
-    --red-7: #f4a9aa;
-    --red-8: #eb8e90;
-    --red-9: #e5484d;
-    --red-10: #dc3e42;
-    --red-11: #ce2c31;
-    --red-12: #641723;
-    --blue-1: #fbfdff;
-    --blue-2: #f4faff;
-    --blue-3: #e6f4fe;
-    --blue-4: #d5efff;
-    --blue-5: #c2e5ff;
-    --blue-6: #acd8fc;
-    --blue-7: #8ec8f6;
-    --blue-8: #5eb1ef;
-    --blue-9: #0090ff;
-    --blue-10: #0588f0;
-    --blue-11: #0d74ce;
-    --blue-12: #113264;
-    --bg-page: var(--gray-1); --bg-nav: rgba(252,252,252,0.8); --bg-card: var(--gray-1);
-    --bg-subtle: var(--gray-2); --bg-code: var(--gray-3);
-    --text-primary: var(--gray-12); --text-secondary: var(--gray-11); --text-tertiary: var(--gray-9);
-    --border-light: var(--gray-4); --border-medium: var(--gray-6);
-    --nav-width: 220px; --accent: var(--gray-12);
-  }
-  .dark {
-    --gray-1: #111111;
-    --gray-2: #191919;
-    --gray-3: #222222;
-    --gray-4: #2a2a2a;
-    --gray-5: #313131;
-    --gray-6: #3a3a3a;
-    --gray-7: #484848;
-    --gray-8: #606060;
-    --gray-9: #6e6e6e;
-    --gray-10: #7b7b7b;
-    --gray-11: #b4b4b4;
-    --gray-12: #eeeeee;
-    --green-1: #0e1512;
-    --green-2: #121b17;
-    --green-3: #132d21;
-    --green-4: #113b29;
-    --green-5: #174933;
-    --green-6: #20573e;
-    --green-7: #28684a;
-    --green-8: #2f7c57;
-    --green-9: #30a46c;
-    --green-10: #33b074;
-    --green-11: #3dd68c;
-    --green-12: #b1f1cb;
-    --orange-1: #17120e;
-    --orange-2: #1e160f;
-    --orange-3: #331e0b;
-    --orange-4: #462100;
-    --orange-5: #562800;
-    --orange-6: #66350c;
-    --orange-7: #7e451d;
-    --orange-8: #a35829;
-    --orange-9: #f76b15;
-    --orange-10: #ff801f;
-    --orange-11: #ffa057;
-    --orange-12: #ffe0c2;
-    --red-1: #191111;
-    --red-2: #201314;
-    --red-3: #3b1219;
-    --red-4: #500f1c;
-    --red-5: #611623;
-    --red-6: #72232d;
-    --red-7: #8c333a;
-    --red-8: #b54548;
-    --red-9: #e5484d;
-    --red-10: #ec5d5e;
-    --red-11: #ff9592;
-    --red-12: #ffd1d9;
-    --blue-1: #0d1520;
-    --blue-2: #111927;
-    --blue-3: #0d2847;
-    --blue-4: #003362;
-    --blue-5: #004074;
-    --blue-6: #104d87;
-    --blue-7: #205d9e;
-    --blue-8: #2870bd;
-    --blue-9: #0090ff;
-    --blue-10: #3b9eff;
-    --blue-11: #70b8ff;
-    --blue-12: #c2e6ff;
-    --bg-page: var(--gray-1); --bg-nav: rgba(17,17,17,0.85); --bg-card: var(--gray-2);
-    --bg-subtle: var(--gray-2); --bg-code: var(--gray-3);
-    --text-primary: var(--gray-12); --text-secondary: var(--gray-11); --text-tertiary: var(--gray-9);
-    --border-light: var(--gray-4); --border-medium: var(--gray-6);
-    --accent: var(--gray-12);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not(.light) {
-      --gray-1: #111111;
-      --gray-2: #191919;
-      --gray-3: #222222;
-      --gray-4: #2a2a2a;
-      --gray-5: #313131;
-      --gray-6: #3a3a3a;
-      --gray-7: #484848;
-      --gray-8: #606060;
-      --gray-9: #6e6e6e;
-      --gray-10: #7b7b7b;
-      --gray-11: #b4b4b4;
-      --gray-12: #eeeeee;
-      --green-1: #0e1512;
-      --green-2: #121b17;
-      --green-3: #132d21;
-      --green-4: #113b29;
-      --green-5: #174933;
-      --green-6: #20573e;
-      --green-7: #28684a;
-      --green-8: #2f7c57;
-      --green-9: #30a46c;
-      --green-10: #33b074;
-      --green-11: #3dd68c;
-      --green-12: #b1f1cb;
-      --orange-1: #17120e;
-      --orange-2: #1e160f;
-      --orange-3: #331e0b;
-      --orange-4: #462100;
-      --orange-5: #562800;
-      --orange-6: #66350c;
-      --orange-7: #7e451d;
-      --orange-8: #a35829;
-      --orange-9: #f76b15;
-      --orange-10: #ff801f;
-      --orange-11: #ffa057;
-      --orange-12: #ffe0c2;
-      --red-1: #191111;
-      --red-2: #201314;
-      --red-3: #3b1219;
-      --red-4: #500f1c;
-      --red-5: #611623;
-      --red-6: #72232d;
-      --red-7: #8c333a;
-      --red-8: #b54548;
-      --red-9: #e5484d;
-      --red-10: #ec5d5e;
-      --red-11: #ff9592;
-      --red-12: #ffd1d9;
-      --blue-1: #0d1520;
-      --blue-2: #111927;
-      --blue-3: #0d2847;
-      --blue-4: #003362;
-      --blue-5: #004074;
-      --blue-6: #104d87;
-      --blue-7: #205d9e;
-      --blue-8: #2870bd;
-      --blue-9: #0090ff;
-      --blue-10: #3b9eff;
-      --blue-11: #70b8ff;
-      --blue-12: #c2e6ff;
-      --bg-page: var(--gray-1); --bg-nav: rgba(17,17,17,0.85); --bg-card: var(--gray-2);
-      --bg-subtle: var(--gray-2); --bg-code: var(--gray-3);
-      --text-primary: var(--gray-12); --text-secondary: var(--gray-11); --text-tertiary: var(--gray-9);
-      --border-light: var(--gray-4); --border-medium: var(--gray-6);
-      --accent: var(--gray-12);
-    }
-  }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body { font-family: var(--font-family); background: var(--bg-page); color: var(--text-primary); line-height: 1.5; -webkit-font-smoothing: antialiased; transition: background 0.3s, color 0.3s; }
-  .layout { display: flex; min-height: 100vh; }
-  nav { position: fixed; top: 0; left: 0; bottom: 0; width: var(--nav-width); background: var(--bg-nav); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-right: 1px solid var(--border-light); padding: 32px 0 20px; display: flex; flex-direction: column; z-index: 100; transition: background 0.3s, border-color 0.3s; }
-  .nav-brand { padding: 0 24px; margin-bottom: 40px; }
-  .nav-brand a { text-decoration: none; color: inherit; }
-  .nav-brand h1 { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
-  .nav-brand p { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; letter-spacing: 0.02em; }
-  .nav-section-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-tertiary); padding: 0 24px; margin: 20px 0 6px; }
-  .nav-links { flex: 1; overflow-y: auto; }
-  .nav-links a { display: block; padding: 7px 24px; margin: 1px 8px; border-radius: 6px; font-size: 13px; color: var(--text-secondary); text-decoration: none; transition: all 0.15s; }
-  .nav-links a:hover { color: var(--text-primary); background: var(--bg-subtle); }
-  .nav-links a.active { color: var(--text-primary); font-weight: 500; background: var(--bg-subtle); }
-  .nav-footer { padding: 16px 16px 0; border-top: 1px solid var(--border-light); }
-  .theme-btn { width: 100%; padding: 8px 0; border-radius: 8px; border: 1px solid var(--border-medium); background: transparent; cursor: pointer; font-family: var(--font-family); font-size: 12px; font-weight: 500; transition: all 0.15s; display: flex; align-items: center; justify-content: center; color: var(--text-secondary); }
-  .theme-btn:hover { color: var(--text-primary); border-color: var(--gray-8); }
-  .theme-btn svg { width: 16px; height: 16px; }
-  .theme-btn .icon-sun { display: none; }
-  .theme-btn .icon-moon { display: block; }
-  .dark .theme-btn .icon-sun { display: block; }
-  .dark .theme-btn .icon-moon { display: none; }
-  @media (prefers-color-scheme: dark) {
-    :root:not(.light) .theme-btn .icon-sun { display: block; }
-    :root:not(.light) .theme-btn .icon-moon { display: none; }
-  }
-  main { margin-left: var(--nav-width); flex: 1; padding: 48px 64px 120px; max-width: 1040px; }
-  section { margin-bottom: 72px; scroll-margin-top: 32px; }
-  .section-header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 28px; padding-bottom: 16px; border-bottom: 1px solid var(--border-light); }
-  .section-header h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
-  .section-header .badge { font-size: 11px; font-weight: 500; color: var(--text-tertiary); background: var(--bg-subtle); padding: 2px 8px; border-radius: 4px; font-family: var(--font-family-mono); }
+      :root {
+        --font-family:
+          "Geist",
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          "Roboto",
+          "Helvetica Neue",
+          sans-serif;
+        --font-family-mono:
+          "Geist Mono",
+          "SF Mono",
+          "Fira Code",
+          "Consolas",
+          monospace;
+        --gray-1: #fcfcfc;
+        --gray-2: #f9f9f9;
+        --gray-3: #f0f0f0;
+        --gray-4: #e8e8e8;
+        --gray-5: #e0e0e0;
+        --gray-6: #d9d9d9;
+        --gray-7: #cecece;
+        --gray-8: #bbbbbb;
+        --gray-9: #8d8d8d;
+        --gray-10: #838383;
+        --gray-11: #646464;
+        --gray-12: #202020;
+        --green-1: #fbfefc;
+        --green-2: #f4fbf6;
+        --green-3: #e6f6eb;
+        --green-4: #d6f1df;
+        --green-5: #c4e8d1;
+        --green-6: #adddc0;
+        --green-7: #8eceaa;
+        --green-8: #5bb98b;
+        --green-9: #30a46c;
+        --green-10: #2b9a66;
+        --green-11: #218358;
+        --green-12: #193b2d;
+        --orange-1: #fefcfb;
+        --orange-2: #fff7ed;
+        --orange-3: #ffefd6;
+        --orange-4: #ffdfb5;
+        --orange-5: #ffd19a;
+        --orange-6: #ffc182;
+        --orange-7: #f5ae73;
+        --orange-8: #ec9455;
+        --orange-9: #f76b15;
+        --orange-10: #ef5f00;
+        --orange-11: #cc4e00;
+        --orange-12: #582d1d;
+        --red-1: #fffcfc;
+        --red-2: #fff7f7;
+        --red-3: #feebec;
+        --red-4: #ffdbdc;
+        --red-5: #ffcdce;
+        --red-6: #fdbdbe;
+        --red-7: #f4a9aa;
+        --red-8: #eb8e90;
+        --red-9: #e5484d;
+        --red-10: #dc3e42;
+        --red-11: #ce2c31;
+        --red-12: #641723;
+        --blue-1: #fbfdff;
+        --blue-2: #f4faff;
+        --blue-3: #e6f4fe;
+        --blue-4: #d5efff;
+        --blue-5: #c2e5ff;
+        --blue-6: #acd8fc;
+        --blue-7: #8ec8f6;
+        --blue-8: #5eb1ef;
+        --blue-9: #0090ff;
+        --blue-10: #0588f0;
+        --blue-11: #0d74ce;
+        --blue-12: #113264;
+        --bg-page: var(--gray-1);
+        --bg-nav: rgba(252, 252, 252, 0.8);
+        --bg-card: var(--gray-1);
+        --bg-subtle: var(--gray-2);
+        --bg-code: var(--gray-3);
+        --text-primary: var(--gray-12);
+        --text-secondary: var(--gray-11);
+        --text-tertiary: var(--gray-9);
+        --border-light: var(--gray-4);
+        --border-medium: var(--gray-6);
+        --nav-width: 220px;
+        --accent: var(--gray-12);
+      }
+      .dark {
+        --gray-1: #111111;
+        --gray-2: #191919;
+        --gray-3: #222222;
+        --gray-4: #2a2a2a;
+        --gray-5: #313131;
+        --gray-6: #3a3a3a;
+        --gray-7: #484848;
+        --gray-8: #606060;
+        --gray-9: #6e6e6e;
+        --gray-10: #7b7b7b;
+        --gray-11: #b4b4b4;
+        --gray-12: #eeeeee;
+        --green-1: #0e1512;
+        --green-2: #121b17;
+        --green-3: #132d21;
+        --green-4: #113b29;
+        --green-5: #174933;
+        --green-6: #20573e;
+        --green-7: #28684a;
+        --green-8: #2f7c57;
+        --green-9: #30a46c;
+        --green-10: #33b074;
+        --green-11: #3dd68c;
+        --green-12: #b1f1cb;
+        --orange-1: #17120e;
+        --orange-2: #1e160f;
+        --orange-3: #331e0b;
+        --orange-4: #462100;
+        --orange-5: #562800;
+        --orange-6: #66350c;
+        --orange-7: #7e451d;
+        --orange-8: #a35829;
+        --orange-9: #f76b15;
+        --orange-10: #ff801f;
+        --orange-11: #ffa057;
+        --orange-12: #ffe0c2;
+        --red-1: #191111;
+        --red-2: #201314;
+        --red-3: #3b1219;
+        --red-4: #500f1c;
+        --red-5: #611623;
+        --red-6: #72232d;
+        --red-7: #8c333a;
+        --red-8: #b54548;
+        --red-9: #e5484d;
+        --red-10: #ec5d5e;
+        --red-11: #ff9592;
+        --red-12: #ffd1d9;
+        --blue-1: #0d1520;
+        --blue-2: #111927;
+        --blue-3: #0d2847;
+        --blue-4: #003362;
+        --blue-5: #004074;
+        --blue-6: #104d87;
+        --blue-7: #205d9e;
+        --blue-8: #2870bd;
+        --blue-9: #0090ff;
+        --blue-10: #3b9eff;
+        --blue-11: #70b8ff;
+        --blue-12: #c2e6ff;
+        --bg-page: var(--gray-1);
+        --bg-nav: rgba(17, 17, 17, 0.85);
+        --bg-card: var(--gray-2);
+        --bg-subtle: var(--gray-2);
+        --bg-code: var(--gray-3);
+        --text-primary: var(--gray-12);
+        --text-secondary: var(--gray-11);
+        --text-tertiary: var(--gray-9);
+        --border-light: var(--gray-4);
+        --border-medium: var(--gray-6);
+        --accent: var(--gray-12);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not(.light) {
+          --gray-1: #111111;
+          --gray-2: #191919;
+          --gray-3: #222222;
+          --gray-4: #2a2a2a;
+          --gray-5: #313131;
+          --gray-6: #3a3a3a;
+          --gray-7: #484848;
+          --gray-8: #606060;
+          --gray-9: #6e6e6e;
+          --gray-10: #7b7b7b;
+          --gray-11: #b4b4b4;
+          --gray-12: #eeeeee;
+          --green-1: #0e1512;
+          --green-2: #121b17;
+          --green-3: #132d21;
+          --green-4: #113b29;
+          --green-5: #174933;
+          --green-6: #20573e;
+          --green-7: #28684a;
+          --green-8: #2f7c57;
+          --green-9: #30a46c;
+          --green-10: #33b074;
+          --green-11: #3dd68c;
+          --green-12: #b1f1cb;
+          --orange-1: #17120e;
+          --orange-2: #1e160f;
+          --orange-3: #331e0b;
+          --orange-4: #462100;
+          --orange-5: #562800;
+          --orange-6: #66350c;
+          --orange-7: #7e451d;
+          --orange-8: #a35829;
+          --orange-9: #f76b15;
+          --orange-10: #ff801f;
+          --orange-11: #ffa057;
+          --orange-12: #ffe0c2;
+          --red-1: #191111;
+          --red-2: #201314;
+          --red-3: #3b1219;
+          --red-4: #500f1c;
+          --red-5: #611623;
+          --red-6: #72232d;
+          --red-7: #8c333a;
+          --red-8: #b54548;
+          --red-9: #e5484d;
+          --red-10: #ec5d5e;
+          --red-11: #ff9592;
+          --red-12: #ffd1d9;
+          --blue-1: #0d1520;
+          --blue-2: #111927;
+          --blue-3: #0d2847;
+          --blue-4: #003362;
+          --blue-5: #004074;
+          --blue-6: #104d87;
+          --blue-7: #205d9e;
+          --blue-8: #2870bd;
+          --blue-9: #0090ff;
+          --blue-10: #3b9eff;
+          --blue-11: #70b8ff;
+          --blue-12: #c2e6ff;
+          --bg-page: var(--gray-1);
+          --bg-nav: rgba(17, 17, 17, 0.85);
+          --bg-card: var(--gray-2);
+          --bg-subtle: var(--gray-2);
+          --bg-code: var(--gray-3);
+          --text-primary: var(--gray-12);
+          --text-secondary: var(--gray-11);
+          --text-tertiary: var(--gray-9);
+          --border-light: var(--gray-4);
+          --border-medium: var(--gray-6);
+          --accent: var(--gray-12);
+        }
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        font-family: var(--font-family);
+        background: var(--bg-page);
+        color: var(--text-primary);
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+        transition: background 0.3s, color 0.3s;
+      }
+      .layout {
+        display: flex;
+        min-height: 100vh;
+      }
+      nav {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: var(--nav-width);
+        background: var(--bg-nav);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border-right: 1px solid var(--border-light);
+        padding: 32px 0 20px;
+        display: flex;
+        flex-direction: column;
+        z-index: 100;
+        transition: background 0.3s, border-color 0.3s;
+      }
+      .nav-brand {
+        padding: 0 24px;
+        margin-bottom: 40px;
+      }
+      .nav-brand a {
+        text-decoration: none;
+        color: inherit;
+      }
+      .nav-brand h1 {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .nav-brand p {
+        font-size: 11px;
+        color: var(--text-tertiary);
+        margin-top: 2px;
+        letter-spacing: 0.02em;
+      }
+      .nav-section-label {
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        color: var(--text-tertiary);
+        padding: 0 24px;
+        margin: 20px 0 6px;
+      }
+      .nav-links {
+        flex: 1;
+        overflow-y: auto;
+      }
+      .nav-links a {
+        display: block;
+        padding: 7px 24px;
+        margin: 1px 8px;
+        border-radius: 6px;
+        font-size: 13px;
+        color: var(--text-secondary);
+        text-decoration: none;
+        transition: all 0.15s;
+      }
+      .nav-links a:hover {
+        color: var(--text-primary);
+        background: var(--bg-subtle);
+      }
+      .nav-links a.active {
+        color: var(--text-primary);
+        font-weight: 500;
+        background: var(--bg-subtle);
+      }
+      .nav-footer {
+        padding: 16px 16px 0;
+        border-top: 1px solid var(--border-light);
+      }
+      .theme-btn {
+        width: 100%;
+        padding: 8px 0;
+        border-radius: 8px;
+        border: 1px solid var(--border-medium);
+        background: transparent;
+        cursor: pointer;
+        font-family: var(--font-family);
+        font-size: 12px;
+        font-weight: 500;
+        transition: all 0.15s;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-secondary);
+      }
+      .theme-btn:hover {
+        color: var(--text-primary);
+        border-color: var(--gray-8);
+      }
+      .theme-btn svg {
+        width: 16px;
+        height: 16px;
+      }
+      .theme-btn .icon-sun {
+        display: none;
+      }
+      .theme-btn .icon-moon {
+        display: block;
+      }
+      .dark .theme-btn .icon-sun {
+        display: block;
+      }
+      .dark .theme-btn .icon-moon {
+        display: none;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not(.light) .theme-btn .icon-sun {
+          display: block;
+        }
+        :root:not(.light) .theme-btn .icon-moon {
+          display: none;
+        }
+      }
+      main {
+        margin-left: var(--nav-width);
+        flex: 1;
+        padding: 48px 64px 120px;
+        max-width: 1040px;
+      }
+      section {
+        margin-bottom: 72px;
+        scroll-margin-top: 32px;
+      }
+      .section-header {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        margin-bottom: 28px;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--border-light);
+      }
+      .section-header h2 {
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+      .section-header .badge {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--text-tertiary);
+        background: var(--bg-subtle);
+        padding: 2px 8px;
+        border-radius: 4px;
+        font-family: var(--font-family-mono);
+      }
 
-  /* Color scales — Radix style */
-  .scale-row { display: flex; align-items: center; gap: 0; margin-bottom: 16px; }
-  .scale-label { min-width: 80px; font-size: 13px; font-weight: 600; color: var(--text-secondary); flex-shrink: 0; }
-  .scale-chips { display: flex; gap: 3px; flex: 1; }
-  .color-chip { flex: 1; height: 44px; border-radius: 6px; display: flex; align-items: center; justify-content: center; transition: transform 0.15s, box-shadow 0.15s; cursor: default; }
-  .color-chip:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,0.1); z-index: 1; }
-  .color-chip .label { font-size: 10px; font-family: var(--font-family-mono); font-weight: 500; opacity: 0.7; }
-  .color-chip.on-dark { color: #fff; } .color-chip.on-light { color: var(--gray-12); }
+      /* Color scales — Radix style */
+      .scale-row {
+        display: flex;
+        align-items: center;
+        gap: 0;
+        margin-bottom: 16px;
+      }
+      .scale-label {
+        min-width: 80px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-secondary);
+        flex-shrink: 0;
+      }
+      .scale-chips {
+        display: flex;
+        gap: 3px;
+        flex: 1;
+      }
+      .color-chip {
+        flex: 1;
+        height: 44px;
+        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: transform 0.15s, box-shadow 0.15s;
+        cursor: default;
+      }
+      .color-chip:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+        z-index: 1;
+      }
+      .color-chip .label {
+        font-size: 10px;
+        font-family: var(--font-family-mono);
+        font-weight: 500;
+        opacity: 0.7;
+      }
+      .color-chip.on-dark {
+        color: #fff;
+      }
+      .color-chip.on-light {
+        color: var(--gray-12);
+      }
 
-  .type-specimen { margin-bottom: 24px; }
-  .type-specimen-row { display: flex; align-items: baseline; gap: 20px; padding: 12px 0; border-bottom: 1px solid var(--border-light); }
-  .type-specimen-row:last-child { border-bottom: none; }
-  .type-spec { min-width: 180px; flex-shrink: 0; font-size: 11px; font-family: var(--font-family-mono); font-weight: 500; color: var(--text-tertiary); }
-  .type-preview { flex: 1; }
-  .code-block { background: var(--bg-code); border-radius: 10px; padding: 20px 24px; font-family: var(--font-family-mono); font-size: 13px; line-height: 1.7; color: var(--text-secondary); border: 1px solid var(--border-light); }
-  .spacing-item { display: flex; align-items: center; gap: 16px; padding: 6px 0; }
-  .spacing-name { min-width: 40px; font-size: 12px; font-family: var(--font-family-mono); font-weight: 500; color: var(--text-tertiary); text-align: right; }
-  .spacing-viz { height: 28px; border-radius: 6px; background: var(--accent); opacity: 0.15; position: relative; }
-  .spacing-viz::after { content: ''; position: absolute; inset: 0; border-radius: 6px; background: var(--accent); opacity: 0.9; }
-  .spacing-px { font-size: 11px; font-family: var(--font-family-mono); color: var(--text-tertiary); }
-  .radius-grid { display: flex; gap: 12px; flex-wrap: wrap; }
-  .radius-card { width: 88px; height: 88px; border: 1.5px solid var(--accent); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; transition: transform 0.15s; }
-  .radius-card:hover { transform: scale(1.05); }
-  .radius-card .name { font-size: 11px; font-family: var(--font-family-mono); font-weight: 600; }
-  .radius-card .val { font-size: 10px; font-family: var(--font-family-mono); color: var(--text-tertiary); }
-  .shadow-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-  .shadow-card { height: 100px; border-radius: 14px; background: var(--bg-card); display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-light); transition: transform 0.2s; }
-  .shadow-card:hover { transform: translateY(-2px); }
-  .shadow-card .name { font-size: 12px; font-family: var(--font-family-mono); font-weight: 600; }
-  .opacity-grid { display: flex; gap: 6px; flex-wrap: wrap; }
-  .opacity-chip { width: 64px; height: 64px; border-radius: 10px; background: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 11px; font-family: var(--font-family-mono); font-weight: 600; color: var(--bg-page); transition: transform 0.15s; }
-  .opacity-chip:hover { transform: scale(1.08); }
-  .semantic-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .semantic-table th { text-align: left; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-tertiary); padding: 8px 12px; border-bottom: 1px solid var(--border-medium); }
-  .semantic-table td { padding: 12px; border-bottom: 1px solid var(--border-light); vertical-align: middle; }
-  .token-name { font-family: var(--font-family-mono); font-size: 12px; font-weight: 500; }
-  .swatch-sm { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border-medium); display: inline-block; vertical-align: middle; }
-  .role { color: var(--text-secondary); font-size: 12px; }
+      .type-specimen {
+        margin-bottom: 24px;
+      }
+      .type-specimen-row {
+        display: flex;
+        align-items: baseline;
+        gap: 20px;
+        padding: 12px 0;
+        border-bottom: 1px solid var(--border-light);
+      }
+      .type-specimen-row:last-child {
+        border-bottom: none;
+      }
+      .type-spec {
+        min-width: 180px;
+        flex-shrink: 0;
+        font-size: 11px;
+        font-family: var(--font-family-mono);
+        font-weight: 500;
+        color: var(--text-tertiary);
+      }
+      .type-preview {
+        flex: 1;
+      }
+      .code-block {
+        background: var(--bg-code);
+        border-radius: 10px;
+        padding: 20px 24px;
+        font-family: var(--font-family-mono);
+        font-size: 13px;
+        line-height: 1.7;
+        color: var(--text-secondary);
+        border: 1px solid var(--border-light);
+      }
+      .spacing-item {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 6px 0;
+      }
+      .spacing-name {
+        min-width: 40px;
+        font-size: 12px;
+        font-family: var(--font-family-mono);
+        font-weight: 500;
+        color: var(--text-tertiary);
+        text-align: right;
+      }
+      .spacing-viz {
+        height: 28px;
+        border-radius: 6px;
+        background: var(--accent);
+        opacity: 0.15;
+        position: relative;
+      }
+      .spacing-viz::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: 6px;
+        background: var(--accent);
+        opacity: 0.9;
+      }
+      .spacing-px {
+        font-size: 11px;
+        font-family: var(--font-family-mono);
+        color: var(--text-tertiary);
+      }
+      .radius-grid {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .radius-card {
+        width: 88px;
+        height: 88px;
+        border: 1.5px solid var(--accent);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        transition: transform 0.15s;
+      }
+      .radius-card:hover {
+        transform: scale(1.05);
+      }
+      .radius-card .name {
+        font-size: 11px;
+        font-family: var(--font-family-mono);
+        font-weight: 600;
+      }
+      .radius-card .val {
+        font-size: 10px;
+        font-family: var(--font-family-mono);
+        color: var(--text-tertiary);
+      }
+      .shadow-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+      }
+      .shadow-card {
+        height: 100px;
+        border-radius: 14px;
+        background: var(--bg-card);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--border-light);
+        transition: transform 0.2s;
+      }
+      .shadow-card:hover {
+        transform: translateY(-2px);
+      }
+      .shadow-card .name {
+        font-size: 12px;
+        font-family: var(--font-family-mono);
+        font-weight: 600;
+      }
+      .opacity-grid {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .opacity-chip {
+        width: 64px;
+        height: 64px;
+        border-radius: 10px;
+        background: var(--accent);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        font-family: var(--font-family-mono);
+        font-weight: 600;
+        color: var(--bg-page);
+        transition: transform 0.15s;
+      }
+      .opacity-chip:hover {
+        transform: scale(1.08);
+      }
+      .semantic-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+      .semantic-table th {
+        text-align: left;
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--text-tertiary);
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--border-medium);
+      }
+      .semantic-table td {
+        padding: 12px;
+        border-bottom: 1px solid var(--border-light);
+        vertical-align: middle;
+      }
+      .token-name {
+        font-family: var(--font-family-mono);
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .swatch-sm {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+        border: 1px solid var(--border-medium);
+        display: inline-block;
+        vertical-align: middle;
+      }
+      .role {
+        color: var(--text-secondary);
+        font-size: 12px;
+      }
 
-  /* Step reference */
-  .step-ref { display: grid; grid-template-columns: 48px 1fr 1fr; gap: 0; margin-bottom: 32px; border: 1px solid var(--border-light); border-radius: 12px; overflow: hidden; font-size: 12px; }
-  .step-ref-header { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-tertiary); padding: 10px 12px; background: var(--bg-subtle); border-bottom: 1px solid var(--border-light); }
-  .step-ref-row { display: contents; }
-  .step-ref-row > div { padding: 8px 12px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; }
-  .step-ref-row:last-child > div { border-bottom: none; }
-  .step-num { font-family: var(--font-family-mono); font-weight: 600; font-size: 13px; color: var(--text-primary); }
-  .step-name { font-weight: 500; color: var(--text-primary); }
-  .step-use { color: var(--text-secondary); font-size: 12px; }
-  .step-group { grid-column: 1 / -1; padding: 6px 12px; background: var(--bg-subtle); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-tertiary); border-bottom: 1px solid var(--border-light); }
+      /* Step reference */
+      .step-ref {
+        display: grid;
+        grid-template-columns: 48px 1fr 1fr;
+        gap: 0;
+        margin-bottom: 32px;
+        border: 1px solid var(--border-light);
+        border-radius: 12px;
+        overflow: hidden;
+        font-size: 12px;
+      }
+      .step-ref-header {
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--text-tertiary);
+        padding: 10px 12px;
+        background: var(--bg-subtle);
+        border-bottom: 1px solid var(--border-light);
+      }
+      .step-ref-row {
+        display: contents;
+      }
+      .step-ref-row > div {
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--border-light);
+        display: flex;
+        align-items: center;
+      }
+      .step-ref-row:last-child > div {
+        border-bottom: none;
+      }
+      .step-num {
+        font-family: var(--font-family-mono);
+        font-weight: 600;
+        font-size: 13px;
+        color: var(--text-primary);
+      }
+      .step-name {
+        font-weight: 500;
+        color: var(--text-primary);
+      }
+      .step-use {
+        color: var(--text-secondary);
+        font-size: 12px;
+      }
+      .step-group {
+        grid-column: 1 / -1;
+        padding: 6px 12px;
+        background: var(--bg-subtle);
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--text-tertiary);
+        border-bottom: 1px solid var(--border-light);
+      }
 
-  /* Usage examples */
-  .usage-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; }
-  .usage-card { border: 1px solid var(--border-light); border-radius: 12px; overflow: hidden; }
-  .usage-card-header { padding: 12px 16px; background: var(--bg-subtle); font-size: 12px; font-weight: 600; color: var(--text-secondary); border-bottom: 1px solid var(--border-light); }
-  .usage-card-body { padding: 20px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .pill { padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
-  .pill-dot { width: 6px; height: 6px; border-radius: 50%; }
-  .badge-example { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
-  .btn-example { padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 500; border: none; cursor: default; }
-  .alert-example { padding: 12px 16px; border-radius: 8px; font-size: 13px; width: 100%; border-left: 3px solid; }
-</style>
-</head>
-<body>
-<div class="layout">
-  <nav>
-    <div class="nav-brand">
-      <a href="#"><h1>emaila.gent</h1>
-      <p>Design Tokens v1</p></a>
+      /* Usage examples */
+      .usage-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        margin-bottom: 24px;
+      }
+      .usage-card {
+        border: 1px solid var(--border-light);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+      .usage-card-header {
+        padding: 12px 16px;
+        background: var(--bg-subtle);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-secondary);
+        border-bottom: 1px solid var(--border-light);
+      }
+      .usage-card-body {
+        padding: 20px 16px;
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .pill {
+        padding: 4px 12px;
+        border-radius: 9999px;
+        font-size: 12px;
+        font-weight: 500;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .pill-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+      }
+      .badge-example {
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .btn-example {
+        padding: 8px 16px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 500;
+        border: none;
+        cursor: default;
+      }
+      .alert-example {
+        padding: 12px 16px;
+        border-radius: 8px;
+        font-size: 13px;
+        width: 100%;
+        border-left: 3px solid;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="layout">
+      <nav>
+        <div class="nav-brand">
+          <a href="#"><h1>emaila.gent</h1>
+            <p>Design Tokens v1</p></a>
+        </div>
+        <div class="nav-links">
+          <div class="nav-section-label">Foundations</div>
+          <a href="#colors">Color Scales</a>
+          <a href="#typography">Typography</a>
+          <a href="#spacing">Spacing</a>
+          <div class="nav-section-label">Attributes</div>
+          <a href="#radius">Radius</a>
+          <a href="#shadows">Shadows</a>
+          <a href="#opacity">Opacity</a>
+          <div class="nav-section-label">System</div>
+          <a href="#usage">Usage Guide</a>
+        </div>
+        <div class="nav-footer">
+          <button
+            class="theme-btn"
+            onclick="toggleTheme()"
+            aria-label="Toggle theme"
+          >
+            <svg
+              class="icon-sun"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            >
+              <circle cx="12" cy="12" r="5" />
+              <path
+                d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"
+              />
+            </svg>
+            <svg
+              class="icon-moon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            >
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          </button>
+        </div>
+      </nav>
+      <main>
+        <section id="colors">
+          <div class="section-header">
+            <h2>Color Scales</h2><span class="badge">Radix · 12 steps</span>
+          </div>
+          <div class="scale-row">
+            <div class="scale-label">Gray</div>
+            <div class="scale-chips">
+              <div
+                class="color-chip on-light"
+                style="background: var(--gray-1)"
+              >
+                <span class="label">1</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--gray-2)"
+              >
+                <span class="label">2</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--gray-3)"
+              >
+                <span class="label">3</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--gray-4)"
+              >
+                <span class="label">4</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--gray-5)"
+              >
+                <span class="label">5</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--gray-6)"
+              >
+                <span class="label">6</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--gray-7)"
+              >
+                <span class="label">7</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--gray-8)"
+              >
+                <span class="label">8</span>
+              </div>
+              <div class="color-chip on-dark" style="background: var(--gray-9)">
+                <span class="label">9</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--gray-10)"
+              >
+                <span class="label">10</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--gray-11)"
+              >
+                <span class="label">11</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--gray-12)"
+              >
+                <span class="label">12</span>
+              </div>
+            </div>
+          </div>
+          <div class="scale-row">
+            <div class="scale-label">Green</div>
+            <div class="scale-chips">
+              <div
+                class="color-chip on-light"
+                style="background: var(--green-1)"
+              >
+                <span class="label">1</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--green-2)"
+              >
+                <span class="label">2</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--green-3)"
+              >
+                <span class="label">3</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--green-4)"
+              >
+                <span class="label">4</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--green-5)"
+              >
+                <span class="label">5</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--green-6)"
+              >
+                <span class="label">6</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--green-7)"
+              >
+                <span class="label">7</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--green-8)"
+              >
+                <span class="label">8</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--green-9)"
+              >
+                <span class="label">9</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--green-10)"
+              >
+                <span class="label">10</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--green-11)"
+              >
+                <span class="label">11</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--green-12)"
+              >
+                <span class="label">12</span>
+              </div>
+            </div>
+          </div>
+          <div class="scale-row">
+            <div class="scale-label">Orange</div>
+            <div class="scale-chips">
+              <div
+                class="color-chip on-light"
+                style="background: var(--orange-1)"
+              >
+                <span class="label">1</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--orange-2)"
+              >
+                <span class="label">2</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--orange-3)"
+              >
+                <span class="label">3</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--orange-4)"
+              >
+                <span class="label">4</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--orange-5)"
+              >
+                <span class="label">5</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--orange-6)"
+              >
+                <span class="label">6</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--orange-7)"
+              >
+                <span class="label">7</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--orange-8)"
+              >
+                <span class="label">8</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--orange-9)"
+              >
+                <span class="label">9</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--orange-10)"
+              >
+                <span class="label">10</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--orange-11)"
+              >
+                <span class="label">11</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--orange-12)"
+              >
+                <span class="label">12</span>
+              </div>
+            </div>
+          </div>
+          <div class="scale-row">
+            <div class="scale-label">Red</div>
+            <div class="scale-chips">
+              <div class="color-chip on-light" style="background: var(--red-1)">
+                <span class="label">1</span>
+              </div>
+              <div class="color-chip on-light" style="background: var(--red-2)">
+                <span class="label">2</span>
+              </div>
+              <div class="color-chip on-light" style="background: var(--red-3)">
+                <span class="label">3</span>
+              </div>
+              <div class="color-chip on-light" style="background: var(--red-4)">
+                <span class="label">4</span>
+              </div>
+              <div class="color-chip on-light" style="background: var(--red-5)">
+                <span class="label">5</span>
+              </div>
+              <div class="color-chip on-light" style="background: var(--red-6)">
+                <span class="label">6</span>
+              </div>
+              <div class="color-chip on-light" style="background: var(--red-7)">
+                <span class="label">7</span>
+              </div>
+              <div class="color-chip on-light" style="background: var(--red-8)">
+                <span class="label">8</span>
+              </div>
+              <div class="color-chip on-dark" style="background: var(--red-9)">
+                <span class="label">9</span>
+              </div>
+              <div class="color-chip on-dark" style="background: var(--red-10)">
+                <span class="label">10</span>
+              </div>
+              <div class="color-chip on-dark" style="background: var(--red-11)">
+                <span class="label">11</span>
+              </div>
+              <div class="color-chip on-dark" style="background: var(--red-12)">
+                <span class="label">12</span>
+              </div>
+            </div>
+          </div>
+          <div class="scale-row">
+            <div class="scale-label">Blue</div>
+            <div class="scale-chips">
+              <div
+                class="color-chip on-light"
+                style="background: var(--blue-1)"
+              >
+                <span class="label">1</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--blue-2)"
+              >
+                <span class="label">2</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--blue-3)"
+              >
+                <span class="label">3</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--blue-4)"
+              >
+                <span class="label">4</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--blue-5)"
+              >
+                <span class="label">5</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--blue-6)"
+              >
+                <span class="label">6</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--blue-7)"
+              >
+                <span class="label">7</span>
+              </div>
+              <div
+                class="color-chip on-light"
+                style="background: var(--blue-8)"
+              >
+                <span class="label">8</span>
+              </div>
+              <div class="color-chip on-dark" style="background: var(--blue-9)">
+                <span class="label">9</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--blue-10)"
+              >
+                <span class="label">10</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--blue-11)"
+              >
+                <span class="label">11</span>
+              </div>
+              <div
+                class="color-chip on-dark"
+                style="background: var(--blue-12)"
+              >
+                <span class="label">12</span>
+              </div>
+            </div>
+          </div>
+          <div class="step-ref" style="margin-top: 32px">
+            <div class="step-ref-header">Step</div>
+            <div class="step-ref-header">Role</div>
+            <div class="step-ref-header">Use for</div>
+            <div class="step-group">Backgrounds</div>
+            <div class="step-ref-row">
+              <div><span class="step-num">1</span></div>
+              <div><span class="step-name">App background</span></div>
+              <div><span class="step-use">Page bg, body</span></div>
+            </div>
+            <div class="step-ref-row">
+              <div><span class="step-num">2</span></div>
+              <div><span class="step-name">Subtle background</span></div>
+              <div><span class="step-use">Cards, panels, sidebar</span></div>
+            </div>
+            <div class="step-group">Component backgrounds</div>
+            <div class="step-ref-row">
+              <div><span class="step-num">3</span></div>
+              <div><span class="step-name">UI element bg</span></div>
+              <div>
+                <span class="step-use">Badge bg, input bg, subtle pill</span>
+              </div>
+            </div>
+            <div class="step-ref-row">
+              <div><span class="step-num">4</span></div>
+              <div><span class="step-name">Hovered bg</span></div>
+              <div><span class="step-use">Hover state of step 3</span></div>
+            </div>
+            <div class="step-ref-row">
+              <div><span class="step-num">5</span></div>
+              <div><span class="step-name">Active / Selected bg</span></div>
+              <div>
+                <span class="step-use">Active state, selected row</span>
+              </div>
+            </div>
+            <div class="step-group">Borders</div>
+            <div class="step-ref-row">
+              <div><span class="step-num">6</span></div>
+              <div><span class="step-name">Subtle border</span></div>
+              <div><span class="step-use">Dividers, card borders</span></div>
+            </div>
+            <div class="step-ref-row">
+              <div><span class="step-num">7</span></div>
+              <div><span class="step-name">Element border</span></div>
+              <div>
+                <span class="step-use">Input borders, focus rings</span>
+              </div>
+            </div>
+            <div class="step-ref-row">
+              <div><span class="step-num">8</span></div>
+              <div><span class="step-name">Hovered border</span></div>
+              <div><span class="step-use">Hover state of step 7</span></div>
+            </div>
+            <div class="step-group">Solid colors</div>
+            <div class="step-ref-row">
+              <div><span class="step-num">9</span></div>
+              <div><span class="step-name">Solid bg</span></div>
+              <div>
+                <span class="step-use">Primary buttons, solid pills</span>
+              </div>
+            </div>
+            <div class="step-ref-row">
+              <div><span class="step-num">10</span></div>
+              <div><span class="step-name">Hovered solid</span></div>
+              <div><span class="step-use">Hover state of step 9</span></div>
+            </div>
+            <div class="step-group">Text</div>
+            <div class="step-ref-row">
+              <div><span class="step-num">11</span></div>
+              <div><span class="step-name">Low-contrast text</span></div>
+              <div>
+                <span class="step-use">Secondary text, labels, icons</span>
+              </div>
+            </div>
+            <div class="step-ref-row">
+              <div><span class="step-num">12</span></div>
+              <div><span class="step-name">High-contrast text</span></div>
+              <div><span class="step-use">Headings, primary text</span></div>
+            </div>
+          </div>
+        </section>
+        <section id="typography">
+          <div class="section-header">
+            <h2>Typography</h2><span class="badge">Geist + Geist Mono</span>
+          </div>
+          <div class="type-specimen">
+            <div class="type-specimen-row">
+              <div class="type-spec">h1 · 32/44 · -0.02em</div>
+              <div
+                class="type-preview"
+                style="font-size: 32px; line-height: 44px; letter-spacing: -0.02em"
+              >
+                The quick brown fox jumps
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">h2 · 28/36 · -0.02em</div>
+              <div
+                class="type-preview"
+                style="font-size: 28px; line-height: 36px; letter-spacing: -0.02em"
+              >
+                The quick brown fox jumps
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">h3 · 24/32 · -0.02em</div>
+              <div
+                class="type-preview"
+                style="font-size: 24px; line-height: 32px; letter-spacing: -0.02em"
+              >
+                The quick brown fox jumps
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">h4 · 20/28</div>
+              <div
+                class="type-preview"
+                style="font-size: 20px; line-height: 28px; letter-spacing: 0em"
+              >
+                The quick brown fox jumps
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">h5 · 18/24</div>
+              <div
+                class="type-preview"
+                style="font-size: 18px; line-height: 24px; letter-spacing: 0em"
+              >
+                The quick brown fox jumps
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">h6 · 16/24</div>
+              <div
+                class="type-preview"
+                style="font-size: 16px; line-height: 24px; letter-spacing: 0em"
+              >
+                The quick brown fox jumps
+              </div>
+            </div>
+          </div>
+          <div class="type-specimen">
+            <div class="type-specimen-row">
+              <div class="type-spec">p-lg · 18/28</div>
+              <div
+                class="type-preview"
+                style="font-size: 18px; line-height: 28px; color: var(--text-secondary)"
+              >
+                Body text at lg size for content and interfaces.
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">p-md · 16/24</div>
+              <div
+                class="type-preview"
+                style="font-size: 16px; line-height: 24px; color: var(--text-secondary)"
+              >
+                Body text at md size for content and interfaces.
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">p-sm · 14/20</div>
+              <div
+                class="type-preview"
+                style="font-size: 14px; line-height: 20px; color: var(--text-secondary)"
+              >
+                Body text at sm size for content and interfaces.
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">p-xs · 12/16</div>
+              <div
+                class="type-preview"
+                style="font-size: 12px; line-height: 16px; color: var(--text-secondary)"
+              >
+                Body text at xs size for content and interfaces.
+              </div>
+            </div>
+          </div>
+          <div class="type-specimen">
+            <div class="type-specimen-row">
+              <div class="type-spec">label-lg · 16/18 · 500</div>
+              <div
+                class="type-preview"
+                style="font-size: 16px; line-height: 18px; font-weight: 500"
+              >
+                Label Lg
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">label-md · 14/16 · 500</div>
+              <div
+                class="type-preview"
+                style="font-size: 14px; line-height: 16px; font-weight: 500"
+              >
+                Label Md
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">label-sm · 12/16 · 500</div>
+              <div
+                class="type-preview"
+                style="font-size: 12px; line-height: 16px; font-weight: 500"
+              >
+                Label Sm
+              </div>
+            </div>
+            <div class="type-specimen-row">
+              <div class="type-spec">label-xs · 10/14 · 500</div>
+              <div
+                class="type-preview"
+                style="font-size: 10px; line-height: 14px; font-weight: 500"
+              >
+                Label Xs
+              </div>
+            </div>
+          </div>
+          <div class="code-block">
+            <span style="color: var(--text-tertiary)"
+            >// Monospace — Geist Mono</span>
+            const agent = await sandbox.connect({ id }); const result = await
+            agent.execute(task); console.log(`Completed in
+            ${result.elapsed_ms}ms`);
+          </div>
+        </section>
+        <section id="spacing">
+          <div class="section-header">
+            <h2>Spacing</h2><span class="badge">4px base</span>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">xxs</div>
+            <div class="spacing-viz" style="width: 4px"></div>
+            <div class="spacing-px">4</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">xs</div>
+            <div class="spacing-viz" style="width: 8px"></div>
+            <div class="spacing-px">8</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">sm</div>
+            <div class="spacing-viz" style="width: 12px"></div>
+            <div class="spacing-px">12</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">md</div>
+            <div class="spacing-viz" style="width: 16px"></div>
+            <div class="spacing-px">16</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">lg</div>
+            <div class="spacing-viz" style="width: 20px"></div>
+            <div class="spacing-px">20</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">xl</div>
+            <div class="spacing-viz" style="width: 24px"></div>
+            <div class="spacing-px">24</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">2xl</div>
+            <div class="spacing-viz" style="width: 32px"></div>
+            <div class="spacing-px">32</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">3xl</div>
+            <div class="spacing-viz" style="width: 40px"></div>
+            <div class="spacing-px">40</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">4xl</div>
+            <div class="spacing-viz" style="width: 48px"></div>
+            <div class="spacing-px">48</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">5xl</div>
+            <div class="spacing-viz" style="width: 64px"></div>
+            <div class="spacing-px">64</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">6xl</div>
+            <div class="spacing-viz" style="width: 80px"></div>
+            <div class="spacing-px">80</div>
+          </div>
+          <div class="spacing-item">
+            <div class="spacing-name">7xl</div>
+            <div class="spacing-viz" style="width: 96px"></div>
+            <div class="spacing-px">96</div>
+          </div>
+        </section>
+        <section id="radius">
+          <div class="section-header">
+            <h2>Border Radius</h2><span class="badge">7 values</span>
+          </div>
+          <div class="radius-grid">
+            <div class="radius-card" style="border-radius: 4px">
+              <span class="name">sm</span><span class="val">4px</span>
+            </div>
+            <div class="radius-card" style="border-radius: 8px">
+              <span class="name">md</span><span class="val">8px</span>
+            </div>
+            <div class="radius-card" style="border-radius: 12px">
+              <span class="name">lg</span><span class="val">12px</span>
+            </div>
+            <div class="radius-card" style="border-radius: 16px">
+              <span class="name">xl</span><span class="val">16px</span>
+            </div>
+            <div class="radius-card" style="border-radius: 20px">
+              <span class="name">2xl</span><span class="val">20px</span>
+            </div>
+            <div class="radius-card" style="border-radius: 24px">
+              <span class="name">3xl</span><span class="val">24px</span>
+            </div>
+            <div class="radius-card" style="border-radius: 9999px">
+              <span class="name">full</span><span class="val">pill</span>
+            </div>
+          </div>
+        </section>
+        <section id="shadows">
+          <div class="section-header">
+            <h2>Shadows</h2><span class="badge">6 levels</span>
+          </div>
+          <div class="shadow-grid">
+            <div
+              class="shadow-card"
+              style="box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05)"
+            >
+              <span class="name">xs</span>
+            </div>
+            <div
+              class="shadow-card"
+              style="box-shadow: 0 2px 4px rgba(0, 0, 0, 0.06)"
+            >
+              <span class="name">sm</span>
+            </div>
+            <div
+              class="shadow-card"
+              style="box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08)"
+            >
+              <span class="name">md</span>
+            </div>
+            <div
+              class="shadow-card"
+              style="box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1)"
+            >
+              <span class="name">lg</span>
+            </div>
+            <div
+              class="shadow-card"
+              style="box-shadow: 0 16px 40px rgba(0, 0, 0, 0.12)"
+            >
+              <span class="name">xl</span>
+            </div>
+            <div
+              class="shadow-card"
+              style="box-shadow: 0 24px 56px rgba(0, 0, 0, 0.16)"
+            >
+              <span class="name">2xl</span>
+            </div>
+          </div>
+        </section>
+        <section id="opacity">
+          <div class="section-header">
+            <h2>Opacity</h2><span class="badge">11 steps</span>
+          </div>
+          <div class="opacity-grid">
+            <div class="opacity-chip" style="opacity: 0.05">5</div>
+            <div class="opacity-chip" style="opacity: 0.1">10</div>
+            <div class="opacity-chip" style="opacity: 0.15">15</div>
+            <div class="opacity-chip" style="opacity: 0.2">20</div>
+            <div class="opacity-chip" style="opacity: 0.25">25</div>
+            <div class="opacity-chip" style="opacity: 0.3">30</div>
+            <div class="opacity-chip" style="opacity: 0.4">40</div>
+            <div class="opacity-chip" style="opacity: 0.5">50</div>
+            <div class="opacity-chip" style="opacity: 0.6">60</div>
+            <div class="opacity-chip" style="opacity: 0.75">75</div>
+            <div class="opacity-chip" style="opacity: 0.9">90</div>
+          </div>
+        </section>
+        <section id="usage">
+          <div class="section-header">
+            <h2>Usage Guide</h2><span class="badge">recipes</span>
+          </div>
+          <div class="usage-grid">
+            <div class="usage-card">
+              <div class="usage-card-header">Solid Pills</div>
+              <div class="usage-card-body">
+                <span
+                  class="pill"
+                  style="background: var(--green-9); color: white"
+                >Active</span>
+                <span
+                  class="pill"
+                  style="background: var(--red-9); color: white"
+                >Failed</span>
+                <span
+                  class="pill"
+                  style="background: var(--orange-9); color: white"
+                >Pending</span>
+                <span
+                  class="pill"
+                  style="background: var(--blue-9); color: white"
+                >Running</span>
+                <span
+                  class="pill"
+                  style="background: var(--gray-9); color: white"
+                >Idle</span>
+              </div>
+            </div>
+            <div class="usage-card">
+              <div class="usage-card-header">Subtle Pills</div>
+              <div class="usage-card-body">
+                <span
+                  class="pill"
+                  style="background: var(--green-3); color: var(--green-11)"
+                >Active</span>
+                <span
+                  class="pill"
+                  style="background: var(--red-3); color: var(--red-11)"
+                >Failed</span>
+                <span
+                  class="pill"
+                  style="background: var(--orange-3); color: var(--orange-11)"
+                >Pending</span>
+                <span
+                  class="pill"
+                  style="background: var(--blue-3); color: var(--blue-11)"
+                >Running</span>
+                <span
+                  class="pill"
+                  style="background: var(--gray-3); color: var(--gray-11)"
+                >Idle</span>
+              </div>
+            </div>
+            <div class="usage-card">
+              <div class="usage-card-header">Outline Pills</div>
+              <div class="usage-card-body">
+                <span
+                  class="pill"
+                  style="border: 1px solid var(--green-7); color: var(--green-11)"
+                ><span
+                    class="pill-dot"
+                    style="background: var(--green-9)"
+                  ></span>Active</span>
+                <span
+                  class="pill"
+                  style="border: 1px solid var(--red-7); color: var(--red-11)"
+                ><span
+                    class="pill-dot"
+                    style="background: var(--red-9)"
+                  ></span>Failed</span>
+                <span
+                  class="pill"
+                  style="border: 1px solid var(--orange-7); color: var(--orange-11)"
+                ><span
+                    class="pill-dot"
+                    style="background: var(--orange-9)"
+                  ></span>Pending</span>
+                <span
+                  class="pill"
+                  style="border: 1px solid var(--blue-7); color: var(--blue-11)"
+                ><span
+                    class="pill-dot"
+                    style="background: var(--blue-9)"
+                  ></span>Running</span>
+              </div>
+            </div>
+            <div class="usage-card">
+              <div class="usage-card-header">Buttons</div>
+              <div class="usage-card-body">
+                <span
+                  class="btn-example"
+                  style="background: var(--gray-12); color: var(--gray-1)"
+                >Primary</span>
+                <span
+                  class="btn-example"
+                  style="background: var(--gray-3); color: var(--gray-12)"
+                >Secondary</span>
+                <span
+                  class="btn-example"
+                  style="background: var(--red-9); color: white"
+                >Delete</span>
+              </div>
+            </div>
+            <div class="usage-card" style="grid-column: 1 / -1">
+              <div class="usage-card-header">Alerts</div>
+              <div
+                class="usage-card-body"
+                style="flex-direction: column; gap: 12px"
+              >
+                <div
+                  class="alert-example"
+                  style="background: var(--green-3); color: var(--green-11); border-color: var(--green-9)"
+                >
+                  Execution completed successfully in 4.2s.
+                </div>
+                <div
+                  class="alert-example"
+                  style="background: var(--red-3); color: var(--red-11); border-color: var(--red-9)"
+                >
+                  Sandbox timed out after 20 minutes.
+                </div>
+                <div
+                  class="alert-example"
+                  style="background: var(--orange-3); color: var(--orange-11); border-color: var(--orange-9)"
+                >
+                  Daily spend limit approaching ($4.50 / $5.00).
+                </div>
+                <div
+                  class="alert-example"
+                  style="background: var(--blue-3); color: var(--blue-11); border-color: var(--blue-9)"
+                >
+                  Agent is processing your request.
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="code-block" style="margin-top: 16px">
+            <span style="color: var(--text-tertiary)"
+            >/* Recipe: step 3 bg + step 11 text for subtle, step 9 bg + white
+              text for solid */</span>
+            .pill-success { background: var(--green-3); color: var(--green-11);
+            } .pill-error { background: var(--red-3); color: var(--red-11); }
+            .pill-warning { background: var(--orange-3); color:
+            var(--orange-11); } .pill-info { background: var(--blue-3); color:
+            var(--blue-11); } .alert-success { background: var(--green-3);
+            color: var(--green-11); border-left: 3px solid var(--green-9); }
+          </div>
+        </section>
+      </main>
     </div>
-    <div class="nav-links">
-      <div class="nav-section-label">Foundations</div>
-      <a href="#colors">Color Scales</a>
-      <a href="#typography">Typography</a>
-      <a href="#spacing">Spacing</a>
-      <div class="nav-section-label">Attributes</div>
-      <a href="#radius">Radius</a>
-      <a href="#shadows">Shadows</a>
-      <a href="#opacity">Opacity</a>
-      <div class="nav-section-label">System</div>
-      <a href="#usage">Usage Guide</a>
-    </div>
-    <div class="nav-footer">
-      <button class="theme-btn" onclick="toggleTheme()" aria-label="Toggle theme">
-        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
-        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-      </button>
-    </div>
-  </nav>
-  <main>
-    <section id="colors">
-      <div class="section-header"><h2>Color Scales</h2><span class="badge">Radix · 12 steps</span></div>
-      <div class="scale-row">
-        <div class="scale-label">Gray</div>
-        <div class="scale-chips">
-          <div class="color-chip on-light" style="background:var(--gray-1)"><span class="label">1</span></div>
-          <div class="color-chip on-light" style="background:var(--gray-2)"><span class="label">2</span></div>
-          <div class="color-chip on-light" style="background:var(--gray-3)"><span class="label">3</span></div>
-          <div class="color-chip on-light" style="background:var(--gray-4)"><span class="label">4</span></div>
-          <div class="color-chip on-light" style="background:var(--gray-5)"><span class="label">5</span></div>
-          <div class="color-chip on-light" style="background:var(--gray-6)"><span class="label">6</span></div>
-          <div class="color-chip on-light" style="background:var(--gray-7)"><span class="label">7</span></div>
-          <div class="color-chip on-light" style="background:var(--gray-8)"><span class="label">8</span></div>
-          <div class="color-chip on-dark" style="background:var(--gray-9)"><span class="label">9</span></div>
-          <div class="color-chip on-dark" style="background:var(--gray-10)"><span class="label">10</span></div>
-          <div class="color-chip on-dark" style="background:var(--gray-11)"><span class="label">11</span></div>
-          <div class="color-chip on-dark" style="background:var(--gray-12)"><span class="label">12</span></div>
-        </div>
-      </div>
-      <div class="scale-row">
-        <div class="scale-label">Green</div>
-        <div class="scale-chips">
-          <div class="color-chip on-light" style="background:var(--green-1)"><span class="label">1</span></div>
-          <div class="color-chip on-light" style="background:var(--green-2)"><span class="label">2</span></div>
-          <div class="color-chip on-light" style="background:var(--green-3)"><span class="label">3</span></div>
-          <div class="color-chip on-light" style="background:var(--green-4)"><span class="label">4</span></div>
-          <div class="color-chip on-light" style="background:var(--green-5)"><span class="label">5</span></div>
-          <div class="color-chip on-light" style="background:var(--green-6)"><span class="label">6</span></div>
-          <div class="color-chip on-light" style="background:var(--green-7)"><span class="label">7</span></div>
-          <div class="color-chip on-light" style="background:var(--green-8)"><span class="label">8</span></div>
-          <div class="color-chip on-dark" style="background:var(--green-9)"><span class="label">9</span></div>
-          <div class="color-chip on-dark" style="background:var(--green-10)"><span class="label">10</span></div>
-          <div class="color-chip on-dark" style="background:var(--green-11)"><span class="label">11</span></div>
-          <div class="color-chip on-dark" style="background:var(--green-12)"><span class="label">12</span></div>
-        </div>
-      </div>
-      <div class="scale-row">
-        <div class="scale-label">Orange</div>
-        <div class="scale-chips">
-          <div class="color-chip on-light" style="background:var(--orange-1)"><span class="label">1</span></div>
-          <div class="color-chip on-light" style="background:var(--orange-2)"><span class="label">2</span></div>
-          <div class="color-chip on-light" style="background:var(--orange-3)"><span class="label">3</span></div>
-          <div class="color-chip on-light" style="background:var(--orange-4)"><span class="label">4</span></div>
-          <div class="color-chip on-light" style="background:var(--orange-5)"><span class="label">5</span></div>
-          <div class="color-chip on-light" style="background:var(--orange-6)"><span class="label">6</span></div>
-          <div class="color-chip on-light" style="background:var(--orange-7)"><span class="label">7</span></div>
-          <div class="color-chip on-light" style="background:var(--orange-8)"><span class="label">8</span></div>
-          <div class="color-chip on-dark" style="background:var(--orange-9)"><span class="label">9</span></div>
-          <div class="color-chip on-dark" style="background:var(--orange-10)"><span class="label">10</span></div>
-          <div class="color-chip on-dark" style="background:var(--orange-11)"><span class="label">11</span></div>
-          <div class="color-chip on-dark" style="background:var(--orange-12)"><span class="label">12</span></div>
-        </div>
-      </div>
-      <div class="scale-row">
-        <div class="scale-label">Red</div>
-        <div class="scale-chips">
-          <div class="color-chip on-light" style="background:var(--red-1)"><span class="label">1</span></div>
-          <div class="color-chip on-light" style="background:var(--red-2)"><span class="label">2</span></div>
-          <div class="color-chip on-light" style="background:var(--red-3)"><span class="label">3</span></div>
-          <div class="color-chip on-light" style="background:var(--red-4)"><span class="label">4</span></div>
-          <div class="color-chip on-light" style="background:var(--red-5)"><span class="label">5</span></div>
-          <div class="color-chip on-light" style="background:var(--red-6)"><span class="label">6</span></div>
-          <div class="color-chip on-light" style="background:var(--red-7)"><span class="label">7</span></div>
-          <div class="color-chip on-light" style="background:var(--red-8)"><span class="label">8</span></div>
-          <div class="color-chip on-dark" style="background:var(--red-9)"><span class="label">9</span></div>
-          <div class="color-chip on-dark" style="background:var(--red-10)"><span class="label">10</span></div>
-          <div class="color-chip on-dark" style="background:var(--red-11)"><span class="label">11</span></div>
-          <div class="color-chip on-dark" style="background:var(--red-12)"><span class="label">12</span></div>
-        </div>
-      </div>
-      <div class="scale-row">
-        <div class="scale-label">Blue</div>
-        <div class="scale-chips">
-          <div class="color-chip on-light" style="background:var(--blue-1)"><span class="label">1</span></div>
-          <div class="color-chip on-light" style="background:var(--blue-2)"><span class="label">2</span></div>
-          <div class="color-chip on-light" style="background:var(--blue-3)"><span class="label">3</span></div>
-          <div class="color-chip on-light" style="background:var(--blue-4)"><span class="label">4</span></div>
-          <div class="color-chip on-light" style="background:var(--blue-5)"><span class="label">5</span></div>
-          <div class="color-chip on-light" style="background:var(--blue-6)"><span class="label">6</span></div>
-          <div class="color-chip on-light" style="background:var(--blue-7)"><span class="label">7</span></div>
-          <div class="color-chip on-light" style="background:var(--blue-8)"><span class="label">8</span></div>
-          <div class="color-chip on-dark" style="background:var(--blue-9)"><span class="label">9</span></div>
-          <div class="color-chip on-dark" style="background:var(--blue-10)"><span class="label">10</span></div>
-          <div class="color-chip on-dark" style="background:var(--blue-11)"><span class="label">11</span></div>
-          <div class="color-chip on-dark" style="background:var(--blue-12)"><span class="label">12</span></div>
-        </div>
-      </div>
-      <div class="step-ref" style="margin-top:32px">
-        <div class="step-ref-header">Step</div><div class="step-ref-header">Role</div><div class="step-ref-header">Use for</div>
-        <div class="step-group">Backgrounds</div>
-        <div class="step-ref-row"><div><span class="step-num">1</span></div><div><span class="step-name">App background</span></div><div><span class="step-use">Page bg, body</span></div></div>
-        <div class="step-ref-row"><div><span class="step-num">2</span></div><div><span class="step-name">Subtle background</span></div><div><span class="step-use">Cards, panels, sidebar</span></div></div>
-        <div class="step-group">Component backgrounds</div>
-        <div class="step-ref-row"><div><span class="step-num">3</span></div><div><span class="step-name">UI element bg</span></div><div><span class="step-use">Badge bg, input bg, subtle pill</span></div></div>
-        <div class="step-ref-row"><div><span class="step-num">4</span></div><div><span class="step-name">Hovered bg</span></div><div><span class="step-use">Hover state of step 3</span></div></div>
-        <div class="step-ref-row"><div><span class="step-num">5</span></div><div><span class="step-name">Active / Selected bg</span></div><div><span class="step-use">Active state, selected row</span></div></div>
-        <div class="step-group">Borders</div>
-        <div class="step-ref-row"><div><span class="step-num">6</span></div><div><span class="step-name">Subtle border</span></div><div><span class="step-use">Dividers, card borders</span></div></div>
-        <div class="step-ref-row"><div><span class="step-num">7</span></div><div><span class="step-name">Element border</span></div><div><span class="step-use">Input borders, focus rings</span></div></div>
-        <div class="step-ref-row"><div><span class="step-num">8</span></div><div><span class="step-name">Hovered border</span></div><div><span class="step-use">Hover state of step 7</span></div></div>
-        <div class="step-group">Solid colors</div>
-        <div class="step-ref-row"><div><span class="step-num">9</span></div><div><span class="step-name">Solid bg</span></div><div><span class="step-use">Primary buttons, solid pills</span></div></div>
-        <div class="step-ref-row"><div><span class="step-num">10</span></div><div><span class="step-name">Hovered solid</span></div><div><span class="step-use">Hover state of step 9</span></div></div>
-        <div class="step-group">Text</div>
-        <div class="step-ref-row"><div><span class="step-num">11</span></div><div><span class="step-name">Low-contrast text</span></div><div><span class="step-use">Secondary text, labels, icons</span></div></div>
-        <div class="step-ref-row"><div><span class="step-num">12</span></div><div><span class="step-name">High-contrast text</span></div><div><span class="step-use">Headings, primary text</span></div></div>
-      </div>
-    </section>
-    <section id="typography">
-      <div class="section-header"><h2>Typography</h2><span class="badge">Geist + Geist Mono</span></div>
-      <div class="type-specimen">
-        <div class="type-specimen-row">
-          <div class="type-spec">h1 · 32/44 · -0.02em</div>
-          <div class="type-preview" style="font-size:32px;line-height:44px;letter-spacing:-0.02em">The quick brown fox jumps</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">h2 · 28/36 · -0.02em</div>
-          <div class="type-preview" style="font-size:28px;line-height:36px;letter-spacing:-0.02em">The quick brown fox jumps</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">h3 · 24/32 · -0.02em</div>
-          <div class="type-preview" style="font-size:24px;line-height:32px;letter-spacing:-0.02em">The quick brown fox jumps</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">h4 · 20/28</div>
-          <div class="type-preview" style="font-size:20px;line-height:28px;letter-spacing:0em">The quick brown fox jumps</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">h5 · 18/24</div>
-          <div class="type-preview" style="font-size:18px;line-height:24px;letter-spacing:0em">The quick brown fox jumps</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">h6 · 16/24</div>
-          <div class="type-preview" style="font-size:16px;line-height:24px;letter-spacing:0em">The quick brown fox jumps</div>
-        </div>
-      </div>
-      <div class="type-specimen">
-        <div class="type-specimen-row">
-          <div class="type-spec">p-lg · 18/28</div>
-          <div class="type-preview" style="font-size:18px;line-height:28px;color:var(--text-secondary)">Body text at lg size for content and interfaces.</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">p-md · 16/24</div>
-          <div class="type-preview" style="font-size:16px;line-height:24px;color:var(--text-secondary)">Body text at md size for content and interfaces.</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">p-sm · 14/20</div>
-          <div class="type-preview" style="font-size:14px;line-height:20px;color:var(--text-secondary)">Body text at sm size for content and interfaces.</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">p-xs · 12/16</div>
-          <div class="type-preview" style="font-size:12px;line-height:16px;color:var(--text-secondary)">Body text at xs size for content and interfaces.</div>
-        </div>
-      </div>
-      <div class="type-specimen">
-        <div class="type-specimen-row">
-          <div class="type-spec">label-lg · 16/18 · 500</div>
-          <div class="type-preview" style="font-size:16px;line-height:18px;font-weight:500">Label Lg</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">label-md · 14/16 · 500</div>
-          <div class="type-preview" style="font-size:14px;line-height:16px;font-weight:500">Label Md</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">label-sm · 12/16 · 500</div>
-          <div class="type-preview" style="font-size:12px;line-height:16px;font-weight:500">Label Sm</div>
-        </div>
-        <div class="type-specimen-row">
-          <div class="type-spec">label-xs · 10/14 · 500</div>
-          <div class="type-preview" style="font-size:10px;line-height:14px;font-weight:500">Label Xs</div>
-        </div>
-      </div>
-      <div class="code-block"><span style="color:var(--text-tertiary)">// Monospace — Geist Mono</span>
-const agent = await sandbox.connect({ id });
-const result = await agent.execute(task);
-console.log(`Completed in ${result.elapsed_ms}ms`);</div>
-    </section>
-    <section id="spacing">
-      <div class="section-header"><h2>Spacing</h2><span class="badge">4px base</span></div>
-        <div class="spacing-item"><div class="spacing-name">xxs</div><div class="spacing-viz" style="width:4px"></div><div class="spacing-px">4</div></div>
-        <div class="spacing-item"><div class="spacing-name">xs</div><div class="spacing-viz" style="width:8px"></div><div class="spacing-px">8</div></div>
-        <div class="spacing-item"><div class="spacing-name">sm</div><div class="spacing-viz" style="width:12px"></div><div class="spacing-px">12</div></div>
-        <div class="spacing-item"><div class="spacing-name">md</div><div class="spacing-viz" style="width:16px"></div><div class="spacing-px">16</div></div>
-        <div class="spacing-item"><div class="spacing-name">lg</div><div class="spacing-viz" style="width:20px"></div><div class="spacing-px">20</div></div>
-        <div class="spacing-item"><div class="spacing-name">xl</div><div class="spacing-viz" style="width:24px"></div><div class="spacing-px">24</div></div>
-        <div class="spacing-item"><div class="spacing-name">2xl</div><div class="spacing-viz" style="width:32px"></div><div class="spacing-px">32</div></div>
-        <div class="spacing-item"><div class="spacing-name">3xl</div><div class="spacing-viz" style="width:40px"></div><div class="spacing-px">40</div></div>
-        <div class="spacing-item"><div class="spacing-name">4xl</div><div class="spacing-viz" style="width:48px"></div><div class="spacing-px">48</div></div>
-        <div class="spacing-item"><div class="spacing-name">5xl</div><div class="spacing-viz" style="width:64px"></div><div class="spacing-px">64</div></div>
-        <div class="spacing-item"><div class="spacing-name">6xl</div><div class="spacing-viz" style="width:80px"></div><div class="spacing-px">80</div></div>
-        <div class="spacing-item"><div class="spacing-name">7xl</div><div class="spacing-viz" style="width:96px"></div><div class="spacing-px">96</div></div>
-    </section>
-    <section id="radius">
-      <div class="section-header"><h2>Border Radius</h2><span class="badge">7 values</span></div>
-      <div class="radius-grid">
-        <div class="radius-card" style="border-radius:4px"><span class="name">sm</span><span class="val">4px</span></div>
-        <div class="radius-card" style="border-radius:8px"><span class="name">md</span><span class="val">8px</span></div>
-        <div class="radius-card" style="border-radius:12px"><span class="name">lg</span><span class="val">12px</span></div>
-        <div class="radius-card" style="border-radius:16px"><span class="name">xl</span><span class="val">16px</span></div>
-        <div class="radius-card" style="border-radius:20px"><span class="name">2xl</span><span class="val">20px</span></div>
-        <div class="radius-card" style="border-radius:24px"><span class="name">3xl</span><span class="val">24px</span></div>
-        <div class="radius-card" style="border-radius:9999px"><span class="name">full</span><span class="val">pill</span></div>
-      </div>
-    </section>
-    <section id="shadows">
-      <div class="section-header"><h2>Shadows</h2><span class="badge">6 levels</span></div>
-      <div class="shadow-grid">
-        <div class="shadow-card" style="box-shadow:0 1px 2px rgba(0, 0, 0, 0.05)"><span class="name">xs</span></div>
-        <div class="shadow-card" style="box-shadow:0 2px 4px rgba(0, 0, 0, 0.06)"><span class="name">sm</span></div>
-        <div class="shadow-card" style="box-shadow:0 4px 12px rgba(0, 0, 0, 0.08)"><span class="name">md</span></div>
-        <div class="shadow-card" style="box-shadow:0 8px 24px rgba(0, 0, 0, 0.1)"><span class="name">lg</span></div>
-        <div class="shadow-card" style="box-shadow:0 16px 40px rgba(0, 0, 0, 0.12)"><span class="name">xl</span></div>
-        <div class="shadow-card" style="box-shadow:0 24px 56px rgba(0, 0, 0, 0.16)"><span class="name">2xl</span></div>
-      </div>
-    </section>
-    <section id="opacity">
-      <div class="section-header"><h2>Opacity</h2><span class="badge">11 steps</span></div>
-      <div class="opacity-grid">
-        <div class="opacity-chip" style="opacity:0.05">5</div>
-        <div class="opacity-chip" style="opacity:0.1">10</div>
-        <div class="opacity-chip" style="opacity:0.15">15</div>
-        <div class="opacity-chip" style="opacity:0.2">20</div>
-        <div class="opacity-chip" style="opacity:0.25">25</div>
-        <div class="opacity-chip" style="opacity:0.3">30</div>
-        <div class="opacity-chip" style="opacity:0.4">40</div>
-        <div class="opacity-chip" style="opacity:0.5">50</div>
-        <div class="opacity-chip" style="opacity:0.6">60</div>
-        <div class="opacity-chip" style="opacity:0.75">75</div>
-        <div class="opacity-chip" style="opacity:0.9">90</div>
-      </div>
-    </section>
-    <section id="usage">
-      <div class="section-header"><h2>Usage Guide</h2><span class="badge">recipes</span></div>
-      <div class="usage-grid">
-        <div class="usage-card">
-          <div class="usage-card-header">Solid Pills</div>
-          <div class="usage-card-body">
-            <span class="pill" style="background:var(--green-9);color:white">Active</span>
-            <span class="pill" style="background:var(--red-9);color:white">Failed</span>
-            <span class="pill" style="background:var(--orange-9);color:white">Pending</span>
-            <span class="pill" style="background:var(--blue-9);color:white">Running</span>
-            <span class="pill" style="background:var(--gray-9);color:white">Idle</span>
-          </div>
-        </div>
-        <div class="usage-card">
-          <div class="usage-card-header">Subtle Pills</div>
-          <div class="usage-card-body">
-            <span class="pill" style="background:var(--green-3);color:var(--green-11)">Active</span>
-            <span class="pill" style="background:var(--red-3);color:var(--red-11)">Failed</span>
-            <span class="pill" style="background:var(--orange-3);color:var(--orange-11)">Pending</span>
-            <span class="pill" style="background:var(--blue-3);color:var(--blue-11)">Running</span>
-            <span class="pill" style="background:var(--gray-3);color:var(--gray-11)">Idle</span>
-          </div>
-        </div>
-        <div class="usage-card">
-          <div class="usage-card-header">Outline Pills</div>
-          <div class="usage-card-body">
-            <span class="pill" style="border:1px solid var(--green-7);color:var(--green-11)"><span class="pill-dot" style="background:var(--green-9)"></span>Active</span>
-            <span class="pill" style="border:1px solid var(--red-7);color:var(--red-11)"><span class="pill-dot" style="background:var(--red-9)"></span>Failed</span>
-            <span class="pill" style="border:1px solid var(--orange-7);color:var(--orange-11)"><span class="pill-dot" style="background:var(--orange-9)"></span>Pending</span>
-            <span class="pill" style="border:1px solid var(--blue-7);color:var(--blue-11)"><span class="pill-dot" style="background:var(--blue-9)"></span>Running</span>
-          </div>
-        </div>
-        <div class="usage-card">
-          <div class="usage-card-header">Buttons</div>
-          <div class="usage-card-body">
-            <span class="btn-example" style="background:var(--gray-12);color:var(--gray-1)">Primary</span>
-            <span class="btn-example" style="background:var(--gray-3);color:var(--gray-12)">Secondary</span>
-            <span class="btn-example" style="background:var(--red-9);color:white">Delete</span>
-          </div>
-        </div>
-        <div class="usage-card" style="grid-column: 1 / -1">
-          <div class="usage-card-header">Alerts</div>
-          <div class="usage-card-body" style="flex-direction:column;gap:12px">
-            <div class="alert-example" style="background:var(--green-3);color:var(--green-11);border-color:var(--green-9)">Execution completed successfully in 4.2s.</div>
-            <div class="alert-example" style="background:var(--red-3);color:var(--red-11);border-color:var(--red-9)">Sandbox timed out after 20 minutes.</div>
-            <div class="alert-example" style="background:var(--orange-3);color:var(--orange-11);border-color:var(--orange-9)">Daily spend limit approaching ($4.50 / $5.00).</div>
-            <div class="alert-example" style="background:var(--blue-3);color:var(--blue-11);border-color:var(--blue-9)">Agent is processing your request.</div>
-          </div>
-        </div>
-      </div>
-      <div class="code-block" style="margin-top:16px"><span style="color:var(--text-tertiary)">/* Recipe: step 3 bg + step 11 text for subtle, step 9 bg + white text for solid */</span>
-.pill-success  { background: var(--green-3);  color: var(--green-11); }
-.pill-error    { background: var(--red-3);    color: var(--red-11); }
-.pill-warning  { background: var(--orange-3); color: var(--orange-11); }
-.pill-info     { background: var(--blue-3);   color: var(--blue-11); }
-.alert-success { background: var(--green-3);  color: var(--green-11); border-left: 3px solid var(--green-9); }</div>
-    </section>
-  </main>
-</div>
-<script>
-function toggleTheme(){const r=document.documentElement;if(r.classList.contains('dark')){r.classList.remove('dark');r.classList.add('light')}else if(r.classList.contains('light')){r.classList.remove('light');r.classList.add('dark')}else{r.classList.add('dark')}}
-const sections=document.querySelectorAll('section[id]'),navLinks=document.querySelectorAll('.nav-links a');
-const observer=new IntersectionObserver(e=>{e.forEach(entry=>{if(entry.isIntersecting){navLinks.forEach(l=>l.classList.remove('active'));const a=document.querySelector('.nav-links a[href="#'+entry.target.id+'"]');if(a)a.classList.add('active')}})},{rootMargin:'-20% 0px -70% 0px'});
-sections.forEach(s=>observer.observe(s));
-</script>
-</body>
+    <script>
+      function toggleTheme() {
+        const r = document.documentElement;
+        if (r.classList.contains("dark")) {
+          r.classList.remove("dark");
+          r.classList.add("light");
+        } else if (r.classList.contains("light")) {
+          r.classList.remove("light");
+          r.classList.add("dark");
+        } else r.classList.add("dark");
+      }
+      const sections = document.querySelectorAll("section[id]"),
+        navLinks = document.querySelectorAll(".nav-links a");
+      const observer = new IntersectionObserver((e) => {
+        e.forEach((entry) => {
+          if (entry.isIntersecting) {
+            navLinks.forEach((l) => l.classList.remove("active"));
+            const a = document.querySelector(
+              '.nav-links a[href="#' + entry.target.id + '"]',
+            );
+            if (a) a.classList.add("active");
+          }
+        });
+      }, { rootMargin: "-20% 0px -70% 0px" });
+      sections.forEach((s) => observer.observe(s));
+    </script>
+  </body>
 </html>

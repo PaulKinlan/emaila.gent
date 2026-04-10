@@ -30,9 +30,9 @@ remember none of them."
 
 - [Karpathy's LLM Knowledge Bases](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)
   — two-tier `raw/` + compiled wiki architecture, no RAG, just markdown
-- [Farza's Farzapedia](https://x.com/FarzaTV/status/2040563939797504467) —
-  2,500 diary entries compiled into 400-article personal Wikipedia with
-  backlinks. "This Wiki was not built for me! I built it for my agent!"
+- [Farza's Farzapedia](https://x.com/FarzaTV/status/2040563939797504467) — 2,500
+  diary entries compiled into 400-article personal Wikipedia with backlinks.
+  "This Wiki was not built for me! I built it for my agent!"
 
 ## 2. Core Interaction Loop
 
@@ -162,8 +162,8 @@ compilation pattern.
 
 - `raw/` is append-only. Agent never modifies source files.
 - `wiki/` is agent-maintained. User reads, agent writes.
-- `index.md` is the master catalog — title, one-line summary, category, date
-  for each article.
+- `index.md` is the master catalog — title, one-line summary, category, date for
+  each article.
 - Every wiki page includes a `## Backlinks` section listing pages that reference
   it.
 - Every wiki page includes a `## Sources` section linking to the `raw/` files it

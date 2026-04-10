@@ -189,54 +189,54 @@ END → queue-worker reads outbox, sends callback
 A typical execution — Claude reading, thinking, and using tools.
 
 ```
-    Claude receives:
-    ┌────────────────────────────────────────────┐
-    │ System: CLAUDE.md (identity, instructions) │
-    │ User: "Research quantum computing"         │
-    │       + TODO.md + workspace snapshot        │
-    └──────────────────────┬─────────────────────┘
-                           │
-                           ▼
-    ┌──── TURN 1 ──────────────────────────────────────────┐
-    │ Claude thinks: "Let me search for recent papers"      │
-    │ Tool call: WebSearch("quantum computing 2026")        │
-    │ Result: [list of search results]                      │
-    └──────────────────────┬───────────────────────────────┘
-                           │
-    ┌──── TURN 2 ──────────▼───────────────────────────────┐
-    │ Claude thinks: "Let me read these top results"        │
-    │ Tool call: WebFetch("https://arxiv.org/...")           │
-    │ Result: [article content as markdown]                  │
-    └──────────────────────┬───────────────────────────────┘
-                           │
-    ┌──── TURN 3 ──────────▼───────────────────────────────┐
-    │ Claude thinks: "Save key findings to memories"        │
-    │ Tool call: Write("memories/quantum-computing.md")     │
-    │ Result: ok                                            │
-    └──────────────────────┬───────────────────────────────┘
-                           │
-    ┌──── TURN 4 ──────────▼───────────────────────────────┐
-    │ Claude thinks: "Update TODO with follow-ups"          │
-    │ Tool call: Edit("TODO.md")                            │
-    │ Result: ok                                            │
-    └──────────────────────┬───────────────────────────────┘
-                           │
-    ┌──── TURN 5 ──────────▼───────────────────────────────┐
-    │ Claude thinks: "Write the reply email"                │
-    │ Tool call: Write(".mail/outbox/response-42.md")       │
-    │ Result: ok                                            │
-    └──────────────────────┬───────────────────────────────┘
-                           │
-    ┌──── TURN 6 ──────────▼───────────────────────────────┐
-    │ Claude thinks: "Log this session in journal"          │
-    │ Tool call: Bash("echo '{...}' >> .agent-journal/      │
-    │                      activity-log.jsonl")             │
-    │ Result: ok                                            │
-    └──────────────────────┬───────────────────────────────┘
-                           │
-                           ▼
-                     ✓ EXECUTION COMPLETE
-                     (6 turns, ~$0.04)
+Claude receives:
+┌────────────────────────────────────────────┐
+│ System: CLAUDE.md (identity, instructions) │
+│ User: "Research quantum computing"         │
+│       + TODO.md + workspace snapshot        │
+└──────────────────────┬─────────────────────┘
+                       │
+                       ▼
+┌──── TURN 1 ──────────────────────────────────────────┐
+│ Claude thinks: "Let me search for recent papers"      │
+│ Tool call: WebSearch("quantum computing 2026")        │
+│ Result: [list of search results]                      │
+└──────────────────────┬───────────────────────────────┘
+                       │
+┌──── TURN 2 ──────────▼───────────────────────────────┐
+│ Claude thinks: "Let me read these top results"        │
+│ Tool call: WebFetch("https://arxiv.org/...")           │
+│ Result: [article content as markdown]                  │
+└──────────────────────┬───────────────────────────────┘
+                       │
+┌──── TURN 3 ──────────▼───────────────────────────────┐
+│ Claude thinks: "Save key findings to memories"        │
+│ Tool call: Write("memories/quantum-computing.md")     │
+│ Result: ok                                            │
+└──────────────────────┬───────────────────────────────┘
+                       │
+┌──── TURN 4 ──────────▼───────────────────────────────┐
+│ Claude thinks: "Update TODO with follow-ups"          │
+│ Tool call: Edit("TODO.md")                            │
+│ Result: ok                                            │
+└──────────────────────┬───────────────────────────────┘
+                       │
+┌──── TURN 5 ──────────▼───────────────────────────────┐
+│ Claude thinks: "Write the reply email"                │
+│ Tool call: Write(".mail/outbox/response-42.md")       │
+│ Result: ok                                            │
+└──────────────────────┬───────────────────────────────┘
+                       │
+┌──── TURN 6 ──────────▼───────────────────────────────┐
+│ Claude thinks: "Log this session in journal"          │
+│ Tool call: Bash("echo '{...}' >> .agent-journal/      │
+│                      activity-log.jsonl")             │
+│ Result: ok                                            │
+└──────────────────────┬───────────────────────────────┘
+                       │
+                       ▼
+                 ✓ EXECUTION COMPLETE
+                 (6 turns, ~$0.04)
 ```
 
 ---
@@ -299,55 +299,55 @@ Everything the agent reads and writes lives on a persistent volume.
 What happens when the Claude API call fails mid-execution.
 
 ```
-                    ┌──────────────┐
-                    │  Start query │
-                    │  (attempt 1) │
-                    └──────┬───────┘
-                           │
-              ┌────────────┼────────────┐
-              │            │            │
-              ▼            ▼            ▼
-         ┌────────┐  ┌──────────┐  ┌────────────┐
-         │Success │  │Premature │  │Idle timeout│
-         │        │  │  exit    │  │(no message │
-         │  Done! │  │(no result│  │ for 5 min) │
-         └────────┘  │ message) │  └─────┬──────┘
-                     └────┬─────┘        │
-                          │              │ abort HTTP
-                          │              │ connection
-                          ▼              ▼
-                    ┌──────────────────────┐
-                    │  Wait 5s             │
-                    │  Captured session?   │
-                    │  ├── Yes: resume it  │
-                    │  └── No: fresh start │
-                    └──────────┬───────────┘
-                               │
-                    ┌──────────┴───────────┐
-                    │  Attempt 2 (resume)   │
-                    │  "Continue where you  │
-                    │   left off..."        │
-                    └──────────┬───────────┘
-                               │
-              ┌────────────────┼────────────┐
-              │                │            │
-              ▼                ▼            ▼
-         ┌────────┐      ┌─────────┐  ┌─────────┐
-         │Success │      │  Error  │  │ Timeout │
-         │  Done! │      └────┬────┘  └────┬────┘
-         └────────┘           │            │
-                              ▼            ▼
-                    ┌──────────────────────┐
-                    │  Wait 15s            │
-                    │  Attempt 3 (resume)  │
-                    └──────────┬───────────┘
-                               │
-                    ┌──────────┴───────────┐
-                    │                      │
-                    ▼                      ▼
-               ┌────────┐           ┌──────────┐
-               │Success │           │  Failed  │
-               │  Done! │           │  Report  │
-               └────────┘           │  error   │
-                                    └──────────┘
+           ┌──────────────┐
+           │  Start query │
+           │  (attempt 1) │
+           └──────┬───────┘
+                  │
+     ┌────────────┼────────────┐
+     │            │            │
+     ▼            ▼            ▼
+┌────────┐  ┌──────────┐  ┌────────────┐
+│Success │  │Premature │  │Idle timeout│
+│        │  │  exit    │  │(no message │
+│  Done! │  │(no result│  │ for 5 min) │
+└────────┘  │ message) │  └─────┬──────┘
+            └────┬─────┘        │
+                 │              │ abort HTTP
+                 │              │ connection
+                 ▼              ▼
+           ┌──────────────────────┐
+           │  Wait 5s             │
+           │  Captured session?   │
+           │  ├── Yes: resume it  │
+           │  └── No: fresh start │
+           └──────────┬───────────┘
+                      │
+           ┌──────────┴───────────┐
+           │  Attempt 2 (resume)   │
+           │  "Continue where you  │
+           │   left off..."        │
+           └──────────┬───────────┘
+                      │
+     ┌────────────────┼────────────┐
+     │                │            │
+     ▼                ▼            ▼
+┌────────┐      ┌─────────┐  ┌─────────┐
+│Success │      │  Error  │  │ Timeout │
+│  Done! │      └────┬────┘  └────┬────┘
+└────────┘           │            │
+                     ▼            ▼
+           ┌──────────────────────┐
+           │  Wait 15s            │
+           │  Attempt 3 (resume)  │
+           └──────────┬───────────┘
+                      │
+           ┌──────────┴───────────┐
+           │                      │
+           ▼                      ▼
+      ┌────────┐           ┌──────────┐
+      │Success │           │  Failed  │
+      │  Done! │           │  Report  │
+      └────────┘           │  error   │
+                           └──────────┘
 ```

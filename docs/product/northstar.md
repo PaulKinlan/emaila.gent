@@ -25,14 +25,14 @@ to ideas. The agent weaves it all together.
 
 ## Core Differentiators
 
-| Feature | What it enables |
-| --- | --- |
-| Persistent Linux sandbox | Real code execution, git, scripts that persist |
-| Self-modifying instructions | Agent gets better at your specific patterns |
-| Multi-agent architecture | Separate agents for separate concerns |
-| Pure email interface | Zero friction, any device, async by nature |
-| Scheduled tasks | Proactive work without prompting |
-| Activity journal | Cross-session pattern detection |
+| Feature                     | What it enables                                |
+| --------------------------- | ---------------------------------------------- |
+| Persistent Linux sandbox    | Real code execution, git, scripts that persist |
+| Self-modifying instructions | Agent gets better at your specific patterns    |
+| Multi-agent architecture    | Separate agents for separate concerns          |
+| Pure email interface        | Zero friction, any device, async by nature     |
+| Scheduled tasks             | Proactive work without prompting               |
+| Activity journal            | Cross-session pattern detection                |
 
 ## What emaila.gent is NOT
 
