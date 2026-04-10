@@ -63,14 +63,13 @@ import {
   checkDailySpendLimit,
   checkUserRateLimit,
   checkVoiceIntakeRateLimit,
-  cleanupExpiredBrowseSessions,
-  createBrowseSession,
   deleteAgent,
   deleteScheduledTask,
   deleteScheduledTaskAdmin,
+  ensureAgentBrowseToken,
   forceStopExecution,
+  getAgentByBrowseToken,
   getAgentById,
-  getBrowseSession,
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
@@ -82,6 +81,7 @@ import {
   logVoiceIntakeTurn,
   purgeOldExecutionContent,
   retryScheduledTask,
+  setAgentFileBrowserUrl,
   setSystemConfig,
   updateAgentName,
   updateUserCustomApiKey,
@@ -127,6 +127,7 @@ import {
   deleteSnapshotFull,
   dispatchSandboxTask,
   downloadAgentVolume,
+  exposeSandboxFileBrowser,
   exposeSandboxSsh,
   exposeStagingSnapshotSsh,
   finalizeSnapshot,
@@ -148,7 +149,6 @@ import {
   renderKnowledgeSearch,
   renderKnowledgeSources,
 } from "./lib/knowledge-viewer.ts";
-import { handleBrowseRequest } from "./lib/file-browser-viewer.ts";
 
 import {
   handleInboundEmail,
@@ -212,14 +212,6 @@ Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
   } catch (err) {
     console.error("❌ Auth cleanup error:", err);
   }
-  try {
-    const deleted = await cleanupExpiredBrowseSessions();
-    if (deleted > 0) {
-      console.log(`🗑️ Cleaned up ${deleted} expired browse sessions`);
-    }
-  } catch (err) {
-    console.error("❌ Browse session cleanup error:", err);
-  }
 });
 
 // ============ CRON: Purge old execution content (30-day retention) ============
@@ -275,18 +267,18 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     if (hostname.endsWith(domainSuffix) && hostname !== APP_DOMAIN) {
       const subdomain = hostname.slice(0, -domainSuffix.length);
 
-      // File browser: fb-{token}.emaila.gent
+      // File browser: fb-{browse_token}.emaila.gent → proxy to exposeHttp URL
       if (subdomain.startsWith("fb-")) {
-        const token = subdomain.slice(3); // strip "fb-" prefix
-        if (!token) {
+        const browseToken = subdomain.slice(3); // strip "fb-" prefix
+        if (!browseToken) {
           return new Response("Not found", { status: 404 });
         }
 
-        const session = await getBrowseSession(token);
-        if (!session) {
+        const agent = await getAgentByBrowseToken(browseToken);
+        if (!agent) {
           responseStatus = 404;
           return new Response(
-            `<!DOCTYPE html><html><body><h1>Session expired or invalid</h1><p>Please go back to your <a href='https://${APP_DOMAIN}/dashboard'>dashboard</a> and click Browse again.</p></body></html>`,
+            `<!DOCTYPE html><html><body><h1>Not found</h1><p>No agent matches this URL. Go to your <a href='https://${APP_DOMAIN}/dashboard'>dashboard</a>.</p></body></html>`,
             {
               status: 404,
               headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -294,13 +286,52 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           );
         }
 
+        if (!agent.file_browser_url) {
+          responseStatus = 503;
+          return new Response(
+            `<!DOCTYPE html><html><body><h1>File browser not running</h1><p>Click <strong>Browse</strong> on your <a href='https://${APP_DOMAIN}/dashboard'>dashboard</a> to start it.</p></body></html>`,
+            {
+              status: 503,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            },
+          );
+        }
+
+        // Proxy request to the sandbox's file server (exposeHttp URL)
         try {
-          return await handleBrowseRequest(req, url, session, token);
+          const targetUrl = new URL(
+            url.pathname + url.search,
+            agent.file_browser_url,
+          );
+          const proxyRes = await fetch(targetUrl.toString(), {
+            method: req.method,
+            headers: req.headers,
+            body: req.body,
+            redirect: "manual",
+          });
+          // Forward the response, stripping hop-by-hop headers
+          const responseHeaders = new Headers(proxyRes.headers);
+          responseHeaders.delete("transfer-encoding");
+          responseStatus = proxyRes.status;
+          return new Response(proxyRes.body, {
+            status: proxyRes.status,
+            headers: responseHeaders,
+          });
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
-          console.error(`\u274C Browse subdomain error: ${errMsg}`);
-          responseStatus = 500;
-          return new Response("Internal Server Error", { status: 500 });
+          console.error(
+            `\u274C Browse proxy error for agent ${agent.id}: ${errMsg}`,
+          );
+          // Clear stale URL on connection failure
+          await setAgentFileBrowserUrl(agent.id, null).catch(() => {});
+          responseStatus = 502;
+          return new Response(
+            `<!DOCTYPE html><html><body><h1>File browser unavailable</h1><p>The sandbox may have shut down. Click <strong>Browse</strong> on your <a href='https://${APP_DOMAIN}/dashboard'>dashboard</a> to restart it.</p></body></html>`,
+            {
+              status: 502,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            },
+          );
         }
       }
 
@@ -2258,16 +2289,24 @@ Rules:
       }
 
       try {
-        const token = await createBrowseSession(user.id, agentId);
-        const browseUrl = `https://fb-${token}.${APP_DOMAIN}/`;
+        // Boot the sandbox file server and get the exposeHttp URL
+        const { url: fileBrowserUrl } = await exposeSandboxFileBrowser(
+          user,
+          agent,
+        );
+        // Store the active URL on the agent for subdomain proxying
+        await setAgentFileBrowserUrl(agentId, fileBrowserUrl);
+        // Ensure the agent has a persistent browse token
+        const browseToken = await ensureAgentBrowseToken(agentId);
+        const browseUrl = `https://fb-${browseToken}.${APP_DOMAIN}/`;
         console.log(
-          `📁 Browse session created for agent ${agentId}: ${browseUrl}`,
+          `📁 File browser started for agent ${agentId}: ${browseUrl} → ${fileBrowserUrl}`,
         );
         return jsonResponse({ url: browseUrl });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         console.error(
-          `❌ File browser session error for agent ${agentId}:`,
+          `❌ File browser error for agent ${agentId}:`,
           errMsg,
         );
         responseStatus = 500;

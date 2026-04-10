@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -247,6 +247,11 @@ async function migrateSchema(tx: typeof sql) {
   await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS worker_session_id TEXT`;
   await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS worker_started_at TIMESTAMPTZ`;
   await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS worker_last_heartbeat_at TIMESTAMPTZ`;
+
+  // V13: Persistent browse token + active file browser URL on agents table
+  await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS browse_token TEXT UNIQUE`;
+  await tx`ALTER TABLE agents ADD COLUMN IF NOT EXISTS file_browser_url TEXT`;
+  await tx`CREATE INDEX IF NOT EXISTS idx_agents_browse_token ON agents(browse_token) WHERE browse_token IS NOT NULL`;
   // V8: Execution tracking columns
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS sandbox_id TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS stop_reason TEXT`;
@@ -284,16 +289,15 @@ async function migrateSchema(tx: typeof sql) {
     )
   `;
 
-  // V12: Browse sessions for file browser subdomain proxy
+  // V12: browse_sessions — replaced in V13 by persistent browse_token on agents table.
+  // Drop the table if it exists (was only created in V12, no longer used).
+  await tx`DROP TABLE IF EXISTS browse_sessions`;
+
+  // V13: Backfill browse_token for existing agents that don't have one.
+  // Use gen_random_uuid() for unique tokens (PostgreSQL 13+).
   await tx`
-    CREATE TABLE IF NOT EXISTS browse_sessions (
-      id SERIAL PRIMARY KEY,
-      token TEXT UNIQUE NOT NULL,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      agent_id INTEGER NOT NULL REFERENCES agents(id),
-      created_at TIMESTAMPTZ DEFAULT NOW(),
-      expires_at TIMESTAMPTZ NOT NULL
-    )
+    UPDATE agents SET browse_token = replace(gen_random_uuid()::text, '-', '')
+    WHERE browse_token IS NULL
   `;
 
   // V7: Update all verified accounts with new default timeout (1200s/20min) and max turns (100)
@@ -339,8 +343,6 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_completed ON sandbox_executions(completed_at) WHERE completed_at IS NOT NULL`,
     // V11: Ensure only one default snapshot (partial unique index)
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_sandbox_snapshots_default ON sandbox_snapshots (is_default) WHERE is_default = TRUE`,
-    // V12: Browse sessions token lookup
-    `CREATE INDEX IF NOT EXISTS idx_browse_sessions_token ON browse_sessions(token)`,
   ];
 
   for (const idx of indexes) {
@@ -1155,6 +1157,8 @@ export interface AgentV2 {
   worker_session_id: string | null;
   worker_started_at: string | null;
   worker_last_heartbeat_at: string | null;
+  browse_token: string | null;
+  file_browser_url: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1180,6 +1184,8 @@ export function rowToAgent(row: Record<string, unknown>): AgentV2 {
     worker_last_heartbeat_at: row.worker_last_heartbeat_at
       ? String(row.worker_last_heartbeat_at)
       : null,
+    browse_token: (row.browse_token as string) || null,
+    file_browser_url: (row.file_browser_url as string) || null,
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
@@ -1996,67 +2002,60 @@ export async function markSnapshotDeleted(id: number): Promise<void> {
   `;
 }
 
-// ============ BROWSE SESSION QUERIES ============
-
-export interface BrowseSession {
-  id: number;
-  token: string;
-  user_id: number;
-  agent_id: number;
-  created_at: string;
-  expires_at: string;
-}
+// ============ BROWSE TOKEN QUERIES ============
 
 /**
- * Create a browse session for the file browser subdomain.
- * Returns a 32-byte hex token (64 chars) with 1-hour expiry.
+ * Look up an agent by its persistent browse_token.
+ * Returns the agent (with user_id, file_browser_url) or null if not found.
  */
-export async function createBrowseSession(
-  userId: number,
-  agentId: number,
-): Promise<string> {
-  const tokenBytes = new Uint8Array(32);
-  crypto.getRandomValues(tokenBytes);
-  const token = Array.from(tokenBytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-
-  await sql`
-    INSERT INTO browse_sessions (token, user_id, agent_id, expires_at)
-    VALUES (${token}, ${userId}, ${agentId}, NOW() + INTERVAL '1 hour')
-  `;
-
-  return token;
-}
-
-/**
- * Look up a browse session by token. Returns null if not found or expired.
- */
-export async function getBrowseSession(
-  token: string,
-): Promise<BrowseSession | null> {
+export async function getAgentByBrowseToken(
+  browseToken: string,
+): Promise<AgentV2 | null> {
   const rows = await sql`
-    SELECT * FROM browse_sessions
-    WHERE token = ${token} AND expires_at > NOW()
+    SELECT * FROM agents WHERE browse_token = ${browseToken}
   `;
   if (rows.length === 0) return null;
-  const row = rows[0];
-  return {
-    id: row.id as number,
-    token: row.token as string,
-    user_id: row.user_id as number,
-    agent_id: row.agent_id as number,
-    created_at: String(row.created_at),
-    expires_at: String(row.expires_at),
-  };
+  return rowToAgent(rows[0]);
 }
 
 /**
- * Delete expired browse sessions. Called from hourly cleanup cron.
+ * Ensure an agent has a browse_token. Generates one if missing.
+ * Returns the browse_token.
  */
-export async function cleanupExpiredBrowseSessions(): Promise<number> {
-  const result = await sql`
-    DELETE FROM browse_sessions WHERE expires_at <= NOW()
+export async function ensureAgentBrowseToken(
+  agentId: number,
+): Promise<string> {
+  // Check if already has a token
+  const rows = await sql`
+    SELECT browse_token FROM agents WHERE id = ${agentId}
   `;
-  return result.count;
+  if (rows.length > 0 && rows[0].browse_token) {
+    return rows[0].browse_token as string;
+  }
+
+  // Generate and set a new token
+  const token = crypto.randomUUID().replace(/-/g, "");
+  await sql`
+    UPDATE agents SET browse_token = ${token}, updated_at = NOW()
+    WHERE id = ${agentId} AND browse_token IS NULL
+  `;
+
+  // Re-read in case of race (another isolate set it first)
+  const recheck = await sql`
+    SELECT browse_token FROM agents WHERE id = ${agentId}
+  `;
+  return recheck[0].browse_token as string;
+}
+
+/**
+ * Store the active file browser URL (from exposeHttp) for an agent.
+ */
+export async function setAgentFileBrowserUrl(
+  agentId: number,
+  url: string | null,
+): Promise<void> {
+  await sql`
+    UPDATE agents SET file_browser_url = ${url}, updated_at = NOW()
+    WHERE id = ${agentId}
+  `;
 }

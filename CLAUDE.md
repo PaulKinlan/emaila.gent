@@ -160,7 +160,7 @@ emaila.gent/
     sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, worker dispatch, SSH, live log streaming
     sandbox-agent-loop.ts      — Source code for agent-loop.mjs + queue-worker.mjs (run in sandbox)
     sandbox-file-server.ts     — Source code for file-server.mjs (file browser, run in sandbox)
-    file-browser-viewer.ts     — Server-side file browser (served on browse.emaila.gent subdomain)
+    file-browser-viewer.ts     — (Legacy) Server-side file browser, replaced by sandbox proxy
     sandbox-wiki-server.ts     — Source code for wiki-server.mjs (knowledge base viewer, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
@@ -206,7 +206,6 @@ PostgreSQL only stores what the orchestrator needs to operate:
   agent association
 - **auth tables**: magic_tokens, email_verification_tokens, sessions
 - **email_dedup**: short-lived deduplication with processing status
-- **browse_sessions**: file browser subdomain session tokens (1hr expiry)
 - **sandbox_snapshots**: snapshot history, staging state, default selection
 - **system_config**: key-value store for system-wide settings
 - **schema_version**: migration version tracking
@@ -326,7 +325,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v12).
+Schema migrations are tracked in the `schema_version` table (current: v13).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -375,6 +374,8 @@ agents (
   worker_session_id TEXT,              -- unique session ID for the current worker
   worker_started_at TIMESTAMPTZ,       -- when the current worker was spawned
   worker_last_heartbeat_at TIMESTAMPTZ, -- last heartbeat from the worker (stale if >30s)
+  browse_token TEXT UNIQUE,              -- persistent token for fb-{token}.emaila.gent subdomain
+  file_browser_url TEXT,                 -- active exposeHttp() URL for file browser proxy
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
   UNIQUE(user_id, agent_address)
@@ -519,23 +520,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 12. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
-```
-
-#### browse_sessions
-
-```sql
-browse_sessions (
-  id SERIAL PRIMARY KEY,
-  token TEXT UNIQUE NOT NULL,
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  agent_id INTEGER NOT NULL REFERENCES agents(id),
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  expires_at TIMESTAMPTZ NOT NULL
-)
--- Maps unguessable tokens to agent file browser sessions.
--- Served on fb-{token}.emaila.gent wildcard subdomain (separate origin for XSS isolation).
--- 1-hour expiry. Cleaned up hourly by cleanup-expired-auth cron.
+-- Current version: 13. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 #### sandbox_snapshots
@@ -792,7 +777,7 @@ Requires `*.emaila.gent` wildcard DNS + TLS on Deno Deploy.
 | ----------------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
 | `run-scheduled-tasks`         | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming                                                |
 | `monitor-sandboxes`           | `*/5 * * * *`  | Health-checks sandboxes, cleans stale refs, times out stuck executions, cleans stale email data   |
-| `cleanup-expired-auth`        | `0 * * * *`    | Cleans up expired magic tokens, sessions, and browse sessions                                     |
+| `cleanup-expired-auth`        | `0 * * * *`    | Cleans up expired magic tokens and sessions                                                       |
 | `purge-old-execution-content` | `0 3 * * *`    | Purges task_title, task_description, log_output, error_message from executions older than 30 days |
 
 ## Environment Variables
