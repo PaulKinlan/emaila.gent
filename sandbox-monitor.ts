@@ -431,7 +431,9 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
 
         const triggerType = execution.trigger_type as string;
         if (
-          !["email", "voice", "scheduled_task", "admin"].includes(triggerType)
+          !["email", "voice", "scheduled_task", "admin", "webhook"].includes(
+            triggerType,
+          )
         ) {
           continue;
         }

@@ -50,8 +50,13 @@
  *   GET  /design-system        — Design system showcase page
  *   GET  /design-system/tokens.css — Design tokens CSS
  *   GET  /audio/:file          — Static audio assets (beep.wav, boop.wav)
+ *   POST   /api/agents/:agentId/webhooks — Create a webhook for an agent
+ *   GET    /api/agents/:agentId/webhooks — List webhooks for an agent
+ *   DELETE /api/webhooks/:id    — Delete a webhook
+ *   PATCH  /api/webhooks/:id    — Toggle webhook active state
  *   POST /internal/sandbox-callback — Sandbox worker callback
  *   POST /webhook/email       — Resend inbound email webhook
+ *   POST /webhook/agent/:token — External webhook trigger for agent
  *   GET  /healthz             — Health check
  *
  * Cron:
@@ -67,11 +72,14 @@ import {
   checkDailySpendLimit,
   checkUserRateLimit,
   checkVoiceIntakeRateLimit,
+  createAgentWebhook,
   deleteAgent,
+  deleteAgentWebhook,
   deleteScheduledTask,
   deleteScheduledTaskAdmin,
   forceStopExecution,
   getAgentById,
+  getAgentWebhooks,
   getEffectiveMaxAgents,
   getOrCreateAgent,
   getSandboxExecution,
@@ -80,12 +88,15 @@ import {
   getSystemConfig,
   getUserAgents,
   getUserV2,
+  getWebhookByToken,
   initDatabase,
   listSnapshots,
   logVoiceIntakeTurn,
   purgeOldExecutionContent,
+  recordWebhookTrigger,
   retryScheduledTask,
   setSystemConfig,
+  toggleAgentWebhook,
   updateAgentName,
   updateUserCustomApiKey,
   updateUserDailySpendLimit,
@@ -260,6 +271,133 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     if (path === "/healthz") {
       return new Response("ok", { status: 200 });
+    }
+
+    // ============ WEBHOOK: External agent trigger ============
+
+    const webhookAgentMatch = path.match(
+      /^\/webhook\/agent\/([0-9a-f-]{36})$/i,
+    );
+    if (webhookAgentMatch && method === "POST") {
+      const token = webhookAgentMatch[1].toLowerCase();
+      try {
+        const result = await getWebhookByToken(token);
+        if (!result || !result.webhook.is_active) {
+          responseStatus = 404;
+          return jsonResponse({ error: "Not found" }, 404);
+        }
+
+        const { webhook, agent, user } = result;
+
+        if (user.status !== "verified") {
+          responseStatus = 403;
+          return jsonResponse({ error: "User not verified" }, 403);
+        }
+
+        // Rate limit and spend limit checks
+        const rateCheck = await checkUserRateLimit(
+          user.id,
+          user.rate_limit_per_hour,
+        );
+        if (!rateCheck.allowed) {
+          responseStatus = 429;
+          return jsonResponse({
+            error: "Rate limit exceeded",
+            limit: rateCheck.limit,
+            count: rateCheck.count,
+          }, 429);
+        }
+
+        const spendCheck = await checkDailySpendLimit(
+          user.id,
+          user.daily_spend_limit_usd,
+        );
+        if (!spendCheck.allowed) {
+          responseStatus = 403;
+          return jsonResponse({
+            error: "Daily spend limit exceeded",
+            spent: spendCheck.spent,
+            limit: spendCheck.limit,
+          }, 403);
+        }
+
+        // Read request body with a hard 50KB byte limit (streaming)
+        const MAX_WEBHOOK_BODY = 50 * 1024;
+        let body = "";
+        try {
+          const stream = req.body;
+          if (stream) {
+            const reader = stream.getReader();
+            const chunks: Uint8Array[] = [];
+            let total = 0;
+            let exceeded = false;
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value) {
+                  total += value.byteLength;
+                  if (total > MAX_WEBHOOK_BODY) {
+                    exceeded = true;
+                    break;
+                  }
+                  chunks.push(value);
+                }
+              }
+            } finally {
+              reader.releaseLock();
+            }
+            if (exceeded) {
+              responseStatus = 413;
+              return jsonResponse({ error: "Request body too large" }, 413);
+            }
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of chunks) {
+              merged.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
+            body = new TextDecoder().decode(merged);
+          }
+        } catch {
+          // Empty body is fine
+        }
+
+        const contentType = req.headers.get("content-type") || "unknown";
+        const taskDescription =
+          `[Webhook "${webhook.name}" triggered]\nContent-Type: ${contentType}\n\n${body}`;
+
+        const baseUrl = BASE_URL_ENV ||
+          `${url.protocol}//${url.host}`;
+
+        const dispatchResult = await dispatchSandboxTask(
+          user,
+          agent,
+          {
+            title: `Webhook: ${webhook.name}`,
+            description: taskDescription.slice(0, 50000),
+          },
+          { type: "webhook", triggerId: String(webhook.id) },
+          baseUrl,
+        );
+
+        await recordWebhookTrigger(webhook.id);
+
+        console.log(
+          `🔔 Webhook "${webhook.name}" (id=${webhook.id}) triggered for agent ${agent.agent_name} (user=${user.email}), execution=${dispatchResult.executionId}`,
+        );
+
+        responseStatus = 200;
+        return jsonResponse({
+          ok: true,
+          executionId: dispatchResult.executionId,
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Webhook agent trigger error: ${errMsg}`);
+        responseStatus = 500;
+        return jsonResponse({ error: "Internal server error" }, 500);
+      }
     }
 
     // ============ INTERNAL: Sandbox callback ============
@@ -1048,6 +1186,109 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       }
 
       return jsonResponse({ ok: true });
+    }
+
+    // ============ AGENT WEBHOOKS API ============
+
+    const agentWebhooksMatch = path.match(
+      /^\/api\/agents\/(\d+)\/webhooks$/,
+    );
+
+    if (agentWebhooksMatch && method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const agentId = parseInt(agentWebhooksMatch[1], 10);
+      let body: { name?: string };
+      try {
+        body = await req.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON" }, 400);
+      }
+
+      if (typeof body.name !== "string" || !body.name.trim()) {
+        return jsonResponse({ error: "Name is required" }, 400);
+      }
+      const name = body.name.trim();
+      if (name.length > 100) {
+        return jsonResponse(
+          { error: "Name too long (max 100 characters)" },
+          400,
+        );
+      }
+
+      const result = await createAgentWebhook(agentId, user.id, name);
+      if (result.error) {
+        const status = result.error === "Agent not found" ? 404 : 400;
+        return jsonResponse({ error: result.error }, status);
+      }
+
+      const baseUrl = BASE_URL_ENV || `${url.protocol}//${url.host}`;
+      const webhookUrl = `${baseUrl}/webhook/agent/${result.webhook!.token}`;
+
+      console.log(
+        `🔗 User ${user.email} created webhook "${name}" for agent ${agentId}`,
+      );
+      return jsonResponse({
+        ok: true,
+        webhook: result.webhook,
+        url: webhookUrl,
+      });
+    }
+
+    if (agentWebhooksMatch && method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const agentId = parseInt(agentWebhooksMatch[1], 10);
+      const webhooks = await getAgentWebhooks(agentId, user.id);
+
+      const baseUrl = BASE_URL_ENV || `${url.protocol}//${url.host}`;
+      const withUrls = webhooks.map((w) => ({
+        ...w,
+        url: `${baseUrl}/webhook/agent/${w.token}`,
+      }));
+
+      return jsonResponse({ webhooks: withUrls });
+    }
+
+    const webhookApiMatch = path.match(/^\/api\/webhooks\/(\d+)$/);
+
+    if (webhookApiMatch && method === "DELETE") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const webhookId = parseInt(webhookApiMatch[1], 10);
+      const deleted = await deleteAgentWebhook(webhookId, user.id);
+      if (!deleted) return jsonResponse({ error: "Webhook not found" }, 404);
+
+      return jsonResponse({ ok: true });
+    }
+
+    if (webhookApiMatch && method === "PATCH") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      const webhookId = parseInt(webhookApiMatch[1], 10);
+      let body: { is_active?: boolean };
+      try {
+        body = await req.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON" }, 400);
+      }
+
+      if (typeof body.is_active !== "boolean") {
+        return jsonResponse({ error: "is_active must be a boolean" }, 400);
+      }
+
+      const toggled = await toggleAgentWebhook(
+        webhookId,
+        user.id,
+        body.is_active,
+      );
+      if (!toggled) return jsonResponse({ error: "Webhook not found" }, 404);
+
+      return jsonResponse({ ok: true, is_active: body.is_active });
     }
 
     // ============ VOICE TASK INTERFACE ============

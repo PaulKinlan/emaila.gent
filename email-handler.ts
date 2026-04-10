@@ -1220,10 +1220,11 @@ export async function handleSandboxCallback(
   // --- Send failure/timeout notification emails ---
 
   if (finalStatus !== "success") {
-    // Send failure notification for email, voice, admin (retries), and scheduled_task triggers
+    // Send failure notification for email, voice, admin (retries), webhook, and scheduled_task triggers
     if (
       triggerType === "scheduled_task" || triggerType === "email" ||
-      triggerType === "voice" || triggerType === "admin"
+      triggerType === "voice" || triggerType === "admin" ||
+      triggerType === "webhook"
     ) {
       const userEmail = execution.user_email as string;
       const agentAddress = (execution.agent_address as string) ||

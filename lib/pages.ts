@@ -815,6 +815,8 @@ export function dashboardContent(data: DashboardData): string {
       const downloadBtn = a.volume_slug
         ? `<button class="btn-action" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
         : "";
+      const webhooksBtn =
+        `<button class="btn-action" data-agent-id="${a.id}" onclick="toggleWebhooks(${a.id})">Webhooks</button>`;
       const renameBtn =
         `<button class="btn-action" onclick="startRename(${a.id})">Rename</button>`;
       const deleteBtn = !a.is_default
@@ -837,7 +839,21 @@ export function dashboardContent(data: DashboardData): string {
         <td>${volumeInfo}</td>
         <td>${workerStatusBadge(a)}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
-        <td>${browseBtn} ${sshBtn} ${downloadBtn} ${renameBtn} ${deleteBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
+        <td>${browseBtn} ${sshBtn} ${downloadBtn} ${webhooksBtn} ${renameBtn} ${deleteBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
+      </tr>
+      <tr id="webhooks-row-${a.id}" style="display:none">
+        <td colspan="6">
+          <div class="webhooks-panel" style="padding: 12px; background: var(--bg-secondary, #f8f9fa); border-radius: 6px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <strong>Webhooks</strong>
+              <div style="display: flex; gap: 6px; align-items: center;">
+                <input type="text" id="webhook-name-input-${a.id}" placeholder="Webhook name" maxlength="100" class="input-inline" style="width: 200px;">
+                <button class="btn-action" onclick="createWebhook(${a.id})">Add</button>
+              </div>
+            </div>
+            <div id="webhooks-list-${a.id}"><span class="text-muted text-sm">Loading...</span></div>
+          </div>
+        </td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
@@ -1108,6 +1124,127 @@ export function dashboardContent(data: DashboardData): string {
       } catch (err) {
         errDiv.textContent = err.message || 'Failed to create agent';
         errDiv.style.display = 'block';
+      }
+    }
+    function toggleWebhooks(agentId) {
+      var row = document.getElementById('webhooks-row-' + agentId);
+      if (row.style.display === 'none') {
+        row.style.display = '';
+        loadWebhooks(agentId);
+      } else {
+        row.style.display = 'none';
+      }
+    }
+    async function loadWebhooks(agentId) {
+      var listEl = document.getElementById('webhooks-list-' + agentId);
+      listEl.textContent = '';
+      try {
+        var res = await fetch('/api/agents/' + agentId + '/webhooks');
+        if (!res.ok) throw new Error('Failed to load webhooks');
+        var data = await res.json();
+        if (data.webhooks.length === 0) {
+          var emptyMsg = document.createElement('span');
+          emptyMsg.className = 'text-muted text-sm';
+          emptyMsg.textContent = 'No webhooks yet. Add one above.';
+          listEl.appendChild(emptyMsg);
+          return;
+        }
+        var table = document.createElement('table');
+        table.style.cssText = 'width:100%; margin:0;';
+        var thead = document.createElement('thead');
+        var headerRow = document.createElement('tr');
+        ['Name','URL','Active','Triggers','Last Used','Actions'].forEach(function(h) {
+          var th = document.createElement('th'); th.textContent = h; headerRow.appendChild(th);
+        });
+        thead.appendChild(headerRow);
+        table.appendChild(thead);
+        var tbody = document.createElement('tbody');
+        data.webhooks.forEach(function(w) {
+          var tr = document.createElement('tr');
+          var tdName = document.createElement('td'); tdName.textContent = w.name; tr.appendChild(tdName);
+          var tdUrl = document.createElement('td');
+          var code = document.createElement('code');
+          code.className = 'text-sm';
+          code.style.cssText = 'user-select:all; cursor:pointer;';
+          code.title = 'Click to copy';
+          code.textContent = w.url;
+          code.onclick = function() { navigator.clipboard.writeText(w.url); };
+          tdUrl.appendChild(code);
+          tr.appendChild(tdUrl);
+          var tdActive = document.createElement('td');
+          var badge = document.createElement('span');
+          badge.className = w.is_active ? 'badge badge-success' : 'badge badge-pending';
+          badge.textContent = w.is_active ? 'Active' : 'Inactive';
+          tdActive.appendChild(badge);
+          tr.appendChild(tdActive);
+          var tdCount = document.createElement('td'); tdCount.textContent = String(w.trigger_count); tr.appendChild(tdCount);
+          var tdLast = document.createElement('td');
+          tdLast.className = 'text-muted text-sm';
+          tdLast.textContent = w.last_triggered_at ? new Date(w.last_triggered_at).toLocaleDateString() : '\u2014';
+          tr.appendChild(tdLast);
+          var tdActions = document.createElement('td');
+          var toggleBtn = document.createElement('button');
+          toggleBtn.className = 'btn-action';
+          toggleBtn.textContent = w.is_active ? 'Disable' : 'Enable';
+          toggleBtn.onclick = function() { toggleWebhookActive(w.id, agentId, !w.is_active); };
+          tdActions.appendChild(toggleBtn);
+          tdActions.appendChild(document.createTextNode(' '));
+          var delBtn = document.createElement('button');
+          delBtn.className = 'btn-action btn-danger';
+          delBtn.textContent = 'Delete';
+          delBtn.onclick = function() { deleteWebhook(w.id, agentId); };
+          tdActions.appendChild(delBtn);
+          tr.appendChild(tdActions);
+          tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        listEl.appendChild(table);
+      } catch (err) {
+        var errMsg = document.createElement('span');
+        errMsg.className = 'text-muted text-sm';
+        errMsg.style.color = 'red';
+        errMsg.textContent = err.message || 'Error loading webhooks';
+        listEl.appendChild(errMsg);
+      }
+    }
+    async function createWebhook(agentId) {
+      var input = document.getElementById('webhook-name-input-' + agentId);
+      var name = input.value.trim();
+      if (!name) { alert('Please enter a webhook name'); return; }
+      try {
+        var res = await fetch('/api/agents/' + agentId + '/webhooks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: name })
+        });
+        if (!res.ok) { var d = await res.json(); throw new Error(d.error || 'Failed'); }
+        input.value = '';
+        loadWebhooks(agentId);
+      } catch (err) {
+        alert(err.message || 'Failed to create webhook');
+      }
+    }
+    async function deleteWebhook(webhookId, agentId) {
+      if (!confirm('Delete this webhook? External services using it will stop working.')) return;
+      try {
+        var res = await fetch('/api/webhooks/' + webhookId, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Failed to delete webhook');
+        loadWebhooks(agentId);
+      } catch (err) {
+        alert(err.message || 'Failed to delete webhook');
+      }
+    }
+    async function toggleWebhookActive(webhookId, agentId, newState) {
+      try {
+        var res = await fetch('/api/webhooks/' + webhookId, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ is_active: newState })
+        });
+        if (!res.ok) throw new Error('Failed to update webhook');
+        loadWebhooks(agentId);
+      } catch (err) {
+        alert(err.message || 'Failed to update webhook');
       }
     }
     </script>
