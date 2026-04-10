@@ -35,6 +35,8 @@
  *   DELETE /api/scheduled-tasks/:id — Delete a scheduled task
  *   POST   /api/scheduled-tasks/:id/retry — Retry a failed/completed task
  *   POST   /api/execution/:id/retry — Retry a failed/timed-out execution
+ *   GET    /api/templates      — List available agent templates
+ *   POST   /api/agents         — Create a new agent (with optional template)
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
  *   POST /api/ssh/:agentId    — Expose SSH for agent sandbox
@@ -61,6 +63,7 @@
 
 import sql from "./db/client.ts";
 import {
+  AgentLimitError,
   checkDailySpendLimit,
   checkUserRateLimit,
   checkVoiceIntakeRateLimit,
@@ -69,6 +72,7 @@ import {
   deleteScheduledTaskAdmin,
   forceStopExecution,
   getAgentById,
+  getEffectiveMaxAgents,
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
@@ -149,6 +153,7 @@ import {
   renderKnowledgeSearch,
   renderKnowledgeSources,
 } from "./lib/knowledge-viewer.ts";
+import { getTemplate, listTemplates } from "./lib/agent-templates.ts";
 
 import {
   handleInboundEmail,
@@ -894,6 +899,102 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     }
 
     // ============ AGENT MANAGEMENT API ============
+
+    // List available agent templates
+    if (url.pathname === "/api/templates" && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      return jsonResponse({ templates: listTemplates() });
+    }
+
+    // Create a new agent (with optional template)
+    if (url.pathname === "/api/agents" && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+
+      if (user.status !== "verified") {
+        return jsonResponse({ error: "Please verify your email first" }, 403);
+      }
+
+      let body: { address?: string; template?: string };
+      try {
+        body = await req.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON" }, 400);
+      }
+
+      if (typeof body.address !== "string") {
+        return jsonResponse({ error: "Address must be a string" }, 400);
+      }
+      const localPart = body.address.trim().toLowerCase();
+      if (!localPart || localPart.length === 0) {
+        return jsonResponse({ error: "Address cannot be empty" }, 400);
+      }
+      if (localPart.length > 64) {
+        return jsonResponse(
+          { error: "Address too long (max 64 characters)" },
+          400,
+        );
+      }
+      if (!/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/.test(localPart)) {
+        return jsonResponse(
+          {
+            error:
+              "Address must start and end with a letter or number, and can only contain lowercase letters, numbers, dots, hyphens, and underscores",
+          },
+          400,
+        );
+      }
+
+      // Validate template if provided
+      const templateSlug = typeof body.template === "string"
+        ? body.template.trim()
+        : undefined;
+      if (templateSlug && !getTemplate(templateSlug)) {
+        return jsonResponse({ error: "Unknown template" }, 400);
+      }
+
+      const agentAddress = `${localPart}@emaila.gent`;
+      try {
+        const { agent, isNew } = await getOrCreateAgent(
+          user.id,
+          agentAddress,
+          { template: templateSlug },
+        );
+        if (!isNew) {
+          return jsonResponse(
+            { error: "An agent with this address already exists" },
+            409,
+          );
+        }
+        console.log(
+          `🤖 User ${user.email} created agent "${agent.agent_name}" (${agent.agent_address})${
+            templateSlug ? ` [template: ${templateSlug}]` : ""
+          } from dashboard`,
+        );
+        return jsonResponse({
+          ok: true,
+          agent: {
+            id: agent.id,
+            agent_name: agent.agent_name,
+            agent_address: agent.agent_address,
+            template: agent.template,
+          },
+        }, 201);
+      } catch (e) {
+        if (e instanceof AgentLimitError) {
+          return jsonResponse(
+            {
+              error: `You've reached the maximum of ${
+                getEffectiveMaxAgents(user)
+              } agents. Delete an existing agent first.`,
+            },
+            400,
+          );
+        }
+        throw e;
+      }
+    }
 
     const agentApiMatch = url.pathname.match(/^\/api\/agents\/(\d+)$/);
 
