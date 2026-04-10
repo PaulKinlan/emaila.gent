@@ -86,8 +86,6 @@ import {
   initDatabase,
   listSnapshots,
   logVoiceIntakeTurn,
-  MAX_AGENTS_PER_USER,
-  MAX_WEBHOOKS_PER_AGENT,
   purgeOldExecutionContent,
   recordWebhookTrigger,
   retryScheduledTask,
@@ -270,10 +268,10 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
     // ============ WEBHOOK: External agent trigger ============
 
     const webhookAgentMatch = path.match(
-      /^\/webhook\/agent\/([0-9a-f-]{36})$/,
+      /^\/webhook\/agent\/([0-9a-f-]{36})$/i,
     );
     if (webhookAgentMatch && method === "POST") {
-      const token = webhookAgentMatch[1];
+      const token = webhookAgentMatch[1].toLowerCase();
       try {
         const result = await getWebhookByToken(token);
         if (!result || !result.webhook.is_active) {
@@ -315,13 +313,43 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
           }, 403);
         }
 
-        // Read request body (truncate to 50KB)
+        // Read request body with a hard 50KB byte limit (streaming)
         const MAX_WEBHOOK_BODY = 50 * 1024;
         let body = "";
         try {
-          body = await req.text();
-          if (body.length > MAX_WEBHOOK_BODY) {
-            body = body.slice(0, MAX_WEBHOOK_BODY) + "\n[... truncated]";
+          const stream = req.body;
+          if (stream) {
+            const reader = stream.getReader();
+            const chunks: Uint8Array[] = [];
+            let total = 0;
+            let exceeded = false;
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value) {
+                  total += value.byteLength;
+                  if (total > MAX_WEBHOOK_BODY) {
+                    exceeded = true;
+                    break;
+                  }
+                  chunks.push(value);
+                }
+              }
+            } finally {
+              reader.releaseLock();
+            }
+            if (exceeded) {
+              responseStatus = 413;
+              return jsonResponse({ error: "Request body too large" }, 413);
+            }
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of chunks) {
+              merged.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
+            body = new TextDecoder().decode(merged);
           }
         } catch {
           // Empty body is fine

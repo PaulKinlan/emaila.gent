@@ -324,7 +324,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v11).
+Schema migrations are tracked in the `schema_version` table (current: v12).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -517,7 +517,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 11. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 12. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 #### agent_webhooks

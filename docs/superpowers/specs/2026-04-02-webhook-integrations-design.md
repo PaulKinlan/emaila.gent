@@ -39,7 +39,7 @@ Indexes:
 - `idx_agent_webhooks_agent ON agent_webhooks(agent_id)` — list webhooks per
   agent
 
-Schema version bump: v10 → v11.
+Schema version bump: v11 → v12.
 
 ### Routes
 
@@ -75,7 +75,6 @@ When a webhook triggers, the agent receives:
   headers:
   ```
   [Webhook "{name}" triggered]
-  Source IP: {ip}
   Content-Type: {contentType}
 
   {body}

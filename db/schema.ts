@@ -12,7 +12,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -222,7 +222,7 @@ async function migrateSchema(tx: typeof sql) {
   `;
   await tx`CREATE INDEX IF NOT EXISTS idx_voice_intake_user_time ON voice_intake_log (user_id, created_at)`;
 
-  // V11: Agent webhooks — external services POST to trigger agent executions
+  // V12: Agent webhooks — external services POST to trigger agent executions
   await tx`
     CREATE TABLE IF NOT EXISTS agent_webhooks (
       id SERIAL PRIMARY KEY,
@@ -237,7 +237,7 @@ async function migrateSchema(tx: typeof sql) {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
-  await tx`CREATE INDEX IF NOT EXISTS idx_agent_webhooks_token ON agent_webhooks(token)`;
+  // Note: token already has a UNIQUE constraint which creates an implicit index
   await tx`CREATE INDEX IF NOT EXISTS idx_agent_webhooks_agent ON agent_webhooks(agent_id)`;
 
   // Add agent_id columns to existing tables (nullable for backward compat)
@@ -1419,28 +1419,34 @@ export async function createAgentWebhook(
   userId: number,
   name: string,
 ): Promise<{ webhook?: AgentWebhook; error?: string }> {
-  // Check agent belongs to user
-  const [agent] = await sql`
-    SELECT id FROM agents WHERE id = ${agentId} AND user_id = ${userId}
-  `;
-  if (!agent) return { error: "Agent not found" };
+  const token = crypto.randomUUID();
 
-  // Check webhook limit
-  const [{ count }] = await sql`
-    SELECT COUNT(*)::int AS count FROM agent_webhooks WHERE agent_id = ${agentId}
+  // Atomic insert: verify agent ownership AND limit in one statement
+  const result = await sql`
+    INSERT INTO agent_webhooks (user_id, agent_id, name, token)
+    SELECT ${userId}, a.id, ${name}, ${token}
+    FROM agents a
+    WHERE a.id = ${agentId}
+      AND a.user_id = ${userId}
+      AND (
+        SELECT COUNT(*)::int
+        FROM agent_webhooks aw
+        WHERE aw.agent_id = a.id
+      ) < ${MAX_WEBHOOKS_PER_AGENT}
+    RETURNING *
   `;
-  if (count >= MAX_WEBHOOKS_PER_AGENT) {
+
+  if (result.length === 0) {
+    // Distinguish "agent not found" from "limit reached"
+    const [agent] = await sql`
+      SELECT id FROM agents WHERE id = ${agentId} AND user_id = ${userId}
+    `;
+    if (!agent) return { error: "Agent not found" };
     return {
       error: `Maximum ${MAX_WEBHOOKS_PER_AGENT} webhooks per agent reached`,
     };
   }
 
-  const token = crypto.randomUUID();
-  const result = await sql`
-    INSERT INTO agent_webhooks (user_id, agent_id, name, token)
-    VALUES (${userId}, ${agentId}, ${name}, ${token})
-    RETURNING *
-  `;
   return { webhook: rowToWebhook(result[0]) };
 }
 
@@ -1510,7 +1516,7 @@ export async function getWebhookByToken(token: string): Promise<
   const webhook = rowToWebhook(webhookRow);
 
   const [agentRow] =
-    await sql`SELECT * FROM agents WHERE id = ${webhook.agent_id}`;
+    await sql`SELECT * FROM agents WHERE id = ${webhook.agent_id} AND user_id = ${webhook.user_id}`;
   if (!agentRow) return null;
   const agent = rowToAgent(agentRow);
 
@@ -1544,11 +1550,10 @@ const DEFAULT_RATE_LIMIT_PER_HOUR = 50;
  * Check if a verified user has exceeded the email rate limit.
  * Uses per-user rate_limit_per_hour if set, otherwise defaults to 50.
  *
- * Note: This is a non-atomic check (read-then-act), so concurrent webhook
- * deliveries could both pass the check. This is acceptable because:
- * 1. Email dedup prevents duplicate webhook processing of the same email
- * 2. The limit is a soft guardrail, not a hard security boundary
- * 3. Sandbox execution is serialized per-agent (reuses same sandbox)
+ * Note: This is a non-atomic check (read-then-act), so concurrent requests
+ * could both pass the check. This is acceptable because:
+ * 1. The limit is a soft guardrail, not a hard security boundary
+ * 2. Sandbox execution is serialized per-agent (reuses same sandbox)
  */
 export async function checkUserRateLimit(
   userId: number,
