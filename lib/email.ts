@@ -541,8 +541,8 @@ export async function retrieveReceivedEmail(
   // The retrieve-email endpoint returns attachment metadata (id, filename, etc.)
   // but never includes content. Fetch via list-attachments to get download_url.
   let attachmentList = Array.isArray(data.attachments) ? data.attachments : [];
-  // deno-lint-ignore no-explicit-any
   const needsListFetch = attachmentList.length > 0 &&
+    // deno-lint-ignore no-explicit-any
     attachmentList.some((a: any) => !a.content);
 
   if (needsListFetch) {

@@ -1,0 +1,94 @@
+name: Claude Code Fix
+
+on:
+  # Trigger when CI fails on a PR
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches-ignore: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  claude-fix:
+    name: Auto-fix with Claude Code
+    # Only run on same-repo PRs (not forks) to avoid executing untrusted code with write permissions
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.pull_requests[0] && github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Use exact commit SHA that failed, not branch head (which may have advanced)
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      # Capture the failures so Claude has context.
+      # Use set -o pipefail so exit codes reflect the deno command, not head/tail.
+      - name: Capture fmt issues
+        id: fmt
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          deno fmt --check 2>&1 | head -100 > /tmp/fmt-output.txt
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Capture lint issues
+        id: lint
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          deno lint 2>&1 | head -200 > /tmp/lint-output.txt
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Capture test failures
+        id: test
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          deno test --allow-env --allow-read tests/ 2>&1 | tail -100 > /tmp/test-output.txt
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Build failure summary
+        id: summary
+        run: |
+          {
+            echo "CI failures detected. Fix them."
+            echo ""
+            if [ "${{ steps.fmt.outputs.exit_code }}" != "0" ] && [ -s /tmp/fmt-output.txt ]; then
+              echo "## Format issues"
+              echo '```'
+              cat /tmp/fmt-output.txt
+              echo '```'
+              echo ""
+            fi
+            if [ "${{ steps.lint.outputs.exit_code }}" != "0" ] && [ -s /tmp/lint-output.txt ]; then
+              echo "## Lint issues"
+              echo '```'
+              cat /tmp/lint-output.txt
+              echo '```'
+              echo ""
+            fi
+            if [ "${{ steps.test.outputs.exit_code }}" != "0" ] && [ -s /tmp/test-output.txt ]; then
+              echo "## Test failures"
+              echo '```'
+              cat /tmp/test-output.txt
+              echo '```'
+              echo ""
+            fi
+            echo "Fix all the issues above. Run 'deno fmt' for format issues. For lint and test failures, fix the underlying code. Then commit and push."
+          } > /tmp/claude-prompt.txt
+
+      - name: Run Claude Code to fix issues
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt_file: /tmp/claude-prompt.txt
+          allowed_tools: "Edit,Write,Bash(deno fmt:*),Bash(deno lint:*),Bash(deno test:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git diff:*),Bash(git status:*)"
+          timeout_minutes: 10

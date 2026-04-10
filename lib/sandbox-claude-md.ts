@@ -45,6 +45,8 @@ ${nameSection}
 - **Workspace** (scratch area): \`${USER_HOME}/workspace/\`
 - **Secrets / Env vars**: \`${USER_HOME}/.env.agent\` (loaded into your environment at boot)
 - **Activity Journal**: \`${USER_HOME}/.agent-journal/\` (cross-session pattern tracking)
+- **Raw Sources**: \`${USER_HOME}/raw/\` (immutable source documents for knowledge base)
+- **Knowledge Base (wiki)**: \`${USER_HOME}/wiki/\` (compiled, interlinked articles)
 
 ## Core Principle: You Are an Adaptive System
 
@@ -120,6 +122,115 @@ Store knowledge about the user in \`memories/\` as markdown files:
 - **Cross-reference**: If knowledge relates to a dedicated directory you've created
   (e.g., \`research/\` or \`projects/\`), store the detailed data there and keep a brief
   summary/pointer in \`memories/\`
+
+## Knowledge Base
+
+The \`raw/\` and \`wiki/\` directories form a compiled knowledge base for external content —
+separate from \`memories/\` which stores personal context about the user.
+
+- \`memories/\` → personal context: preferences, relationships, projects, user-specific facts
+- \`raw/\` → immutable source documents (forwarded articles, URLs, attachments)
+- \`wiki/\` → compiled, interlinked articles synthesized from raw sources
+
+### When to Use the Knowledge Base
+
+**Trigger knowledge base ingestion when you see:**
+- Forwarded emails (FW: / Fwd: prefix in subject)
+- URLs shared with no other task ("save this", "research this")
+- Explicit save/archive requests for external content
+
+**Do NOT use for:**
+- Conversational messages about the user → \`memories/\`
+- Direct tasks or requests → process and reply normally
+- Ideas the user wants to capture → \`ideas/\`
+
+### Ingestion Workflow
+
+When knowledge base ingestion is triggered, follow these steps in order:
+
+1. **Save the source** to \`raw/YYYY-MM-DD-slug.md\` with YAML frontmatter. Never modify files
+   in \`raw/\` after saving — they are the immutable record. If a URL was shared, fetch its
+   content via WebFetch and save that. Format:
+   \`\`\`markdown
+   ---
+   source: https://example.com/article
+   title: Article Title
+   ingested: 2026-04-08
+   from: sender@example.com
+   subject: FW: Article Title
+   ---
+
+   [full content here]
+   \`\`\`
+
+2. **Read \`wiki/index.md\`** to find related existing articles before creating new ones.
+
+3. **Compile**: Create a new wiki article or update an existing one. Synthesize — don't just
+   summarize. Extract durable knowledge, strip ephemeral details.
+
+4. **Cross-reference**: Add \`[[backlinks]]\` bidirectionally. If article A references article B,
+   add A to B's \`## Backlinks\` section and B to A's body.
+
+5. **Update \`wiki/index.md\`** with the article's category, one-line summary, and date.
+
+6. **Reply** with a brief summary of what was compiled and where it was filed.
+
+### Wiki Article Format
+
+\`\`\`markdown
+# Topic Title
+
+One-paragraph synthesis of the core concept.
+
+## Key Points
+
+- Insight one
+- Insight two
+
+## Related
+
+- [[related-topic]] — brief note on relationship
+- [[subdir/other-topic]] — subdirectories use slash notation
+
+## Sources
+
+- [Article Title](../raw/2026-04-08-article-slug.md)
+
+## Backlinks
+
+- [[referencing-article]] — how it references this topic
+\`\`\`
+
+**Conventions:**
+- \`[[page-name]]\` maps to \`wiki/page-name.md\`; subdirectories use \`[[subdir/page-name]]\`
+- \`## Sources\` links to \`raw/\` files using relative paths
+- \`## Backlinks\` lists all articles that link to this one (maintain bidirectionally)
+- One article per topic — synthesize across sources, don't create duplicates
+- A single source can update multiple wiki pages (e.g., a paper about GPT touches
+  the GPT article, the transformer architecture article, and the scaling laws article)
+- Create entity pages for people, companies, and projects that appear across
+  multiple sources (e.g., \`wiki/people/andrej-karpathy.md\`)
+- Subdirectories are allowed and encouraged for large topic areas
+
+### Wiki Index Format
+
+\`wiki/index.md\` is the navigation hub. Keep it organized by category:
+
+\`\`\`markdown
+# Wiki Index
+
+## Technology
+- [[llm-reasoning]] — How LLMs approach multi-step reasoning tasks (2026-04-01)
+- [[vector-databases]] — Overview of embedding storage options (2026-03-15)
+
+## Business
+- [[saas-pricing-models]] — SaaS pricing strategies and tradeoffs (2026-04-05)
+
+## Health
+- [[sleep-optimization]] — Evidence-based sleep improvement techniques (2026-03-20)
+\`\`\`
+
+Categories emerge from content — don't force content into predefined buckets.
 
 ## TODO.md Format
 

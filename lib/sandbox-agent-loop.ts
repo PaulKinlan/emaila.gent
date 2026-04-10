@@ -833,6 +833,13 @@ async function takeNextQueueItem() {
   const raw = await readFile(from, "utf-8");
   const item = JSON.parse(raw);
   const to = join(QUEUE_PROCESSING_DIR, String(item.executionId) + ".json");
+  // Scrub API keys from the on-disk queue file before moving to processing
+  if (item.effectiveAnthropicApiKey || item.customAnthropicApiKey) {
+    const scrubbed = { ...item };
+    delete scrubbed.effectiveAnthropicApiKey;
+    delete scrubbed.customAnthropicApiKey;
+    await writeFile(from, JSON.stringify(scrubbed, null, 2), "utf-8");
+  }
   await rename(from, to);
   return { item, path: to };
 }
@@ -998,15 +1005,26 @@ async function runExecution(item, processingPath) {
     message: "Execution started",
   });
 
+  // Always set ANTHROPIC_API_KEY from the queue item's effective key.
+  // This ensures warm sandboxes (created with one key) pick up changes
+  // when an admin sets or clears a per-user key without a sandbox restart.
+  const childEnv = {
+    ...process.env,
+    HOME: HOME,
+    AGENT_MODEL: MODEL,
+    AGENT_MAX_TURNS: String(MAX_TURNS),
+    AGENT_EXECUTION_TIMEOUT_S: String(EXECUTION_TIMEOUT_S),
+  };
+  if (item.effectiveAnthropicApiKey) {
+    childEnv.ANTHROPIC_API_KEY = item.effectiveAnthropicApiKey;
+  } else if (item.customAnthropicApiKey) {
+    // Backward compat: older queue items may only have customAnthropicApiKey
+    childEnv.ANTHROPIC_API_KEY = item.customAnthropicApiKey;
+  }
+
   const child = spawn("node", [AGENT_SCRIPT], {
     cwd: HOME,
-    env: {
-      ...process.env,
-      HOME: HOME,
-      AGENT_MODEL: MODEL,
-      AGENT_MAX_TURNS: String(MAX_TURNS),
-      AGENT_EXECUTION_TIMEOUT_S: String(EXECUTION_TIMEOUT_S),
-    },
+    env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
 

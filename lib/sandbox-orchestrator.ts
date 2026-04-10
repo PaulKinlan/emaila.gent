@@ -13,24 +13,31 @@
  * Migrated from Val Town to Deno Deploy. Uses PostgreSQL for state tracking.
  */
 
-import { Client, Sandbox } from "jsr:@deno/sandbox";
+import { Client, Sandbox } from "@deno/sandbox";
 import {
   type AgentV2,
-  appendExecutionLog,
   clearAgentWorkerState,
   completeSandboxExecution,
+  createSnapshotRecord,
   failOrphanedExecutionsForAgent,
   getAgentById,
+  getDefaultSnapshotSlug,
+  getEffectiveApiKey,
+  getSnapshotById,
   hasActiveExecutionsForAgent,
   logSandboxExecution,
   logSandboxExecutionWithStatus,
+  markSnapshotDeleted,
   rowToAgent,
+  type SandboxSnapshot,
+  setSnapshotDefault,
   updateAgentSandboxId,
   updateAgentVolume,
   updateAgentWorkerState,
   updateExecutionLiveState,
   updateExecutionLog,
   updateExecutionSandboxId,
+  updateSnapshotRecord,
   type UserV2,
 } from "../db/schema.ts";
 import {
@@ -44,6 +51,10 @@ import {
   QUEUE_WORKER_SOURCE,
 } from "./sandbox-agent-loop.ts";
 import { FILE_SERVER_SOURCE } from "./sandbox-file-server.ts";
+import {
+  WIKI_SERVER_PACKAGE_JSON,
+  WIKI_SERVER_SOURCE,
+} from "./sandbox-wiki-server.ts";
 import sql from "../db/client.ts";
 
 // ============ SANDBOX GONE DETECTION ============
@@ -145,6 +156,7 @@ async function shouldKillSandbox(
 const USER_HOME = "/home/app";
 const AGENT_DIR = "/home/app/agent";
 const FILE_SERVER_DIR = `${AGENT_DIR}/file-server`;
+const WIKI_SERVER_DIR = `${AGENT_DIR}/wiki-server`;
 const VOLUME_REGION = "ord";
 const VOLUME_CAPACITY = "1GB";
 /** Default execution timeout in milliseconds (20 minutes). Configurable per-user. */
@@ -261,6 +273,8 @@ const VOLUME_DIRS = [
   "people",
   "scripts",
   ".ssh",
+  "raw",
+  "wiki",
 ];
 
 /**
@@ -308,7 +322,7 @@ function withSandboxAcquisitionLock<T>(
  */
 const interactiveSandboxLocks = new Map<number, Promise<unknown>>();
 
-function withInteractiveSandboxLock<T>(
+export function withInteractiveSandboxLock<T>(
   agentId: number,
   fn: () => Promise<T>,
 ): Promise<T> {
@@ -426,7 +440,7 @@ export interface ScheduleManageRequest {
 
 // ============ VOLUME MANAGEMENT ============
 
-async function ensureAgentVolume(
+export async function ensureAgentVolume(
   client: Client,
   user: UserV2,
   agent: AgentV2,
@@ -580,13 +594,14 @@ function computeSandboxLifetime(_effectiveTimeoutMs: number): string {
   return "10m";
 }
 
-async function getOrCreateSandbox(
+export async function getOrCreateSandbox(
   client: Client,
   user: UserV2,
   agent: AgentV2,
   volumeSlug: string,
   maxTurns?: number,
   effectiveTimeoutMs?: number,
+  defaultSnapshotSlug?: string | null,
 ): Promise<{ sandbox: Sandbox; isNew: boolean }> {
   const labels = { "user-id": String(user.id), "agent-id": String(agent.id) };
   const sandboxLifetime = computeSandboxLifetime(
@@ -766,6 +781,7 @@ async function getOrCreateSandbox(
       const sandbox = await Sandbox.create({
         region: VOLUME_REGION,
         timeout: sandboxLifetime,
+        ...(defaultSnapshotSlug ? { root: defaultSnapshotSlug } : {}),
         labels,
         env: {
           HOME: USER_HOME,
@@ -780,7 +796,7 @@ async function getOrCreateSandbox(
         secrets: {
           ANTHROPIC_API_KEY: {
             hosts: ["api.anthropic.com"],
-            value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+            value: getEffectiveApiKey(user),
           },
         },
         volumes: {
@@ -795,6 +811,7 @@ async function getOrCreateSandbox(
         attempt,
         maxAttempts: 3,
         durationMs: Date.now() - t0,
+        customApiKey: !!user.custom_anthropic_api_key,
       }, `Created new sandbox (timeout: ${sandboxLifetime})`);
       await updateAgentSandboxId(agent.id, sandbox.id);
       return { sandbox, isNew: true };
@@ -915,6 +932,35 @@ async function ensureAgentLoop(
       await sandbox.sh`cd ${AGENT_DIR} && npm install 2>&1`;
     }
   }
+
+  // Merge new CLAUDE.md sections into existing agents.
+  // This ensures existing users get new features (like the Knowledge Base)
+  // without overwriting their agent's customizations.
+  try {
+    const claudeMd = await sandbox.fs.readTextFile(`${USER_HOME}/CLAUDE.md`);
+    if (!claudeMd.includes("## Knowledge Base")) {
+      // Generate the template to extract the KB section
+      const template = buildSandboxClaudeMd();
+      const kbMarker = "## Knowledge Base";
+      const kbStart = template.indexOf(kbMarker);
+      if (kbStart !== -1) {
+        // Find the end: next ## heading at the same level, or end of template section
+        const afterKb = template.indexOf("\n## ", kbStart + kbMarker.length);
+        const kbSection = afterKb !== -1
+          ? template.slice(kbStart, afterKb)
+          : template.slice(kbStart);
+        await sandbox.fs.writeTextFile(
+          `${USER_HOME}/CLAUDE.md`,
+          claudeMd.trimEnd() + "\n\n" + kbSection.trim() + "\n",
+        );
+        console.log(
+          `📚 Merged Knowledge Base instructions into CLAUDE.md for agent ${agentId}`,
+        );
+      }
+    }
+  } catch {
+    // Non-critical — don't fail the task if merge fails
+  }
 }
 
 // ============ TASK EXECUTION ============
@@ -969,6 +1015,9 @@ export async function executeSandboxTask(
     ? user.execution_timeout_seconds * 1000
     : DEFAULT_EXECUTION_TIMEOUT_MS;
 
+  // Fetch default snapshot slug before acquiring the lock (DB read, not sandbox op)
+  const snapshotSlug = await getDefaultSnapshotSlug();
+
   // Serialize full execution per agent to prevent concurrent agent-loops
   // from competing for inbox tasks and exhausting turn budgets.
   // The lock callback returns a result or a { needsRetry } sentinel so
@@ -988,6 +1037,7 @@ export async function executeSandboxTask(
         volumeSlug,
         effectiveMaxTurns,
         effectiveTimeoutMs,
+        snapshotSlug,
       );
       sandbox = sb;
 
@@ -1565,6 +1615,10 @@ export interface QueueTaskItem {
   enqueuedAt: string;
   scheduledTaskId: number | null;
   attachments: Array<{ filename: string; content: string }>;
+  /** Custom Anthropic API key override. If set, the worker uses this instead of the sandbox secret. */
+  customAnthropicApiKey?: string | null;
+  /** Effective API key to use for this execution (custom or system default). Always set. */
+  effectiveAnthropicApiKey?: string;
 }
 
 /** Result returned from dispatchSandboxTask. */
@@ -1629,6 +1683,8 @@ function buildQueueItem(
       ? Number(trigger.triggerId)
       : null,
     attachments: [],
+    customAnthropicApiKey: user.custom_anthropic_api_key || null,
+    effectiveAnthropicApiKey: getEffectiveApiKey(user),
   };
 }
 
@@ -1637,6 +1693,7 @@ async function connectOrCreateWorkerSandbox(
   user: UserV2,
   agent: AgentV2,
   volumeSlug: string,
+  defaultSnapshotSlug?: string | null,
 ): Promise<{ sandbox: Sandbox; reused: boolean }> {
   logAgentState(
     "connect-or-create-start",
@@ -1837,6 +1894,7 @@ async function connectOrCreateWorkerSandbox(
       const sandbox = await Sandbox.create({
         region: VOLUME_REGION,
         timeout: sandboxLifetime,
+        ...(defaultSnapshotSlug ? { root: defaultSnapshotSlug } : {}),
         labels: {
           "user-id": String(user.id),
           "agent-id": String(agent.id),
@@ -1847,7 +1905,7 @@ async function connectOrCreateWorkerSandbox(
         secrets: {
           ANTHROPIC_API_KEY: {
             hosts: ["api.anthropic.com"],
-            value: Deno.env.get("ANTHROPIC_API_KEY") || "",
+            value: getEffectiveApiKey(user),
           },
         },
         volumes: {
@@ -1862,6 +1920,7 @@ async function connectOrCreateWorkerSandbox(
         attempt,
         maxAttempts: 3,
         durationMs: Date.now() - t0,
+        customApiKey: !!user.custom_anthropic_api_key,
       }, `Created new worker sandbox (timeout: ${sandboxLifetime})`);
       await updateAgentSandboxId(agent.id, sandbox.id);
       return { sandbox, reused: false };
@@ -2024,9 +2083,11 @@ export async function recoverProcessingQueueFiles(
     }
 
     if (!sandbox) {
+      const recoverySnapshotSlug = await getDefaultSnapshotSlug();
       sandbox = await Sandbox.create({
         region: VOLUME_REGION,
         timeout: "2m",
+        ...(recoverySnapshotSlug ? { root: recoverySnapshotSlug } : {}),
         volumes: {
           [USER_HOME]: agent.volume_slug,
         },
@@ -2358,6 +2419,9 @@ async function _dispatchSandboxTaskInner(
   // reused sandboxes may still be serving other tasks.
   let sandboxWasReused = false;
 
+  // Fetch default snapshot slug once (used if we need to create a new sandbox)
+  const snapshotSlug = await getDefaultSnapshotSlug();
+
   try {
     const freshAgent = (await getAgentById(agent.id)) ?? agent;
     logAgentState(
@@ -2622,6 +2686,7 @@ async function _dispatchSandboxTaskInner(
             user,
             lockedAgent,
             volumeSlug,
+            snapshotSlug,
           );
 
         // If we couldn't kill the stale worker earlier (temp connect failed), try
@@ -2924,12 +2989,21 @@ export async function exposeSandboxSsh(
   // init path). No DB advisory lock — SSH/browse are infrequent user-initiated
   // ops, and getOrCreateSandbox handles cross-isolate races safely (connects
   // to existing sandbox first, only creates if definitively gone).
+  const sshSnapshotSlug = await getDefaultSnapshotSlug();
   const { sandbox, isNew } = await withInteractiveSandboxLock(
     agent.id,
     async () => {
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, agent);
-      return await getOrCreateSandbox(client, user, agent, volumeSlug);
+      return await getOrCreateSandbox(
+        client,
+        user,
+        agent,
+        volumeSlug,
+        undefined,
+        undefined,
+        sshSnapshotSlug,
+      );
     },
   );
 
@@ -2989,12 +3063,21 @@ export async function exposeSandboxFileBrowser(
   agent: AgentV2,
 ): Promise<{ url: string }> {
   // Same interactive lock strategy as SSH — see comment in exposeSandboxSsh()
+  const browseSnapshotSlug = await getDefaultSnapshotSlug();
   const { sandbox } = await withInteractiveSandboxLock(
     agent.id,
     async () => {
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, agent);
-      return await getOrCreateSandbox(client, user, agent, volumeSlug);
+      return await getOrCreateSandbox(
+        client,
+        user,
+        agent,
+        volumeSlug,
+        undefined,
+        undefined,
+        browseSnapshotSlug,
+      );
     },
   );
 
@@ -3126,6 +3209,185 @@ export async function exposeSandboxFileBrowser(
   }
 }
 
+// ============ WIKI SERVER ============
+
+/**
+ * Expose a wiki server for an agent's sandbox.
+ * Similar to exposeSandboxFileBrowser but serves rendered markdown wiki pages.
+ * Boots or reconnects the sandbox, deploys the wiki server script,
+ * generates a short-lived auth token, starts the server, and calls
+ * exposeHttp() to get a public URL.
+ * Returns a URL with the auth token embedded as a query parameter.
+ */
+export async function exposeSandboxWikiServer(
+  user: UserV2,
+  agent: AgentV2,
+): Promise<{ url: string }> {
+  // Same interactive lock strategy as SSH — see comment in exposeSandboxSsh()
+  const { sandbox } = await withInteractiveSandboxLock(
+    agent.id,
+    async () => {
+      const client = new Client();
+      const volumeSlug = await ensureAgentVolume(client, user, agent);
+      return await getOrCreateSandbox(client, user, agent, volumeSlug);
+    },
+  );
+
+  try {
+    // Ensure directories exist
+    try {
+      await ensureDirectories(sandbox);
+    } catch (err) {
+      const message = `Wiki server setup failed at ensureDirectories: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
+    }
+
+    // Check if workspace needs initialization
+    let needsInit = false;
+    try {
+      await sandbox.sh`test -f ${USER_HOME}/CLAUDE.md`;
+    } catch {
+      needsInit = true;
+    }
+
+    if (needsInit) {
+      await initializeVolume(sandbox, user, agent);
+    }
+
+    // Write the wiki server scripts to the persistent volume
+    try {
+      await sandbox.sh`mkdir -p ${WIKI_SERVER_DIR}`;
+      await sandbox.fs.writeTextFile(
+        `${WIKI_SERVER_DIR}/wiki-server.mjs`,
+        WIKI_SERVER_SOURCE,
+      );
+      await sandbox.fs.writeTextFile(
+        `${WIKI_SERVER_DIR}/package.json`,
+        WIKI_SERVER_PACKAGE_JSON,
+      );
+    } catch (err) {
+      const message = `Wiki server setup failed writing wiki-server scripts: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
+    }
+
+    // Install dependencies only if not already present
+    try {
+      await sandbox.sh`test -d ${WIKI_SERVER_DIR}/node_modules/marked`;
+    } catch {
+      // node_modules/marked not found — run npm install
+      try {
+        await sandbox
+          .sh`cd ${WIKI_SERVER_DIR} && npm install --production 2>&1`;
+      } catch (err) {
+        const message = `Wiki server setup failed during npm install: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+        throw new Error(message, { cause: err });
+      }
+    }
+
+    // Generate auth token (32 random bytes, hex-encoded)
+    const tokenBytes = new Uint8Array(32);
+    crypto.getRandomValues(tokenBytes);
+    const token = Array.from(tokenBytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const tokenTtlSeconds = "3600"; // 1 hour
+
+    // Expose HTTP first — TLS cert provisioning starts immediately and runs
+    // in parallel with the wiki server boot below. This avoids sequential waits.
+    const httpUrl = await sandbox.exposeHttp({ port: 8081 });
+    console.log(
+      `📚 Wiki server exposed for agent ${agent.id} (${agent.agent_name}): ${httpUrl}`,
+    );
+
+    // Kill any existing wiki server and start fresh with new token
+    try {
+      await sandbox
+        .sh`if [ -f /tmp/wiki-server.pid ]; then kill $(cat /tmp/wiki-server.pid) 2>/dev/null; fi; pkill -f 'wiki-server.mjs' 2>/dev/null || true; rm -f /tmp/wiki-server.pid`;
+      await sandbox.sh`sleep 1`;
+    } catch {
+      // Ignore
+    }
+
+    // Start wiki server in the background
+    try {
+      await sandbox
+        .sh`WIKI_SERVER_TOKEN=${token} WIKI_SERVER_TOKEN_TTL_S=${tokenTtlSeconds} nohup node ${WIKI_SERVER_DIR}/wiki-server.mjs > /tmp/wiki-server.log 2>&1 & echo $! > /tmp/wiki-server.pid`;
+    } catch (err) {
+      const message = `Wiki server setup failed starting wiki server process: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      throw new Error(message, { cause: err });
+    }
+
+    // Wait for server to be ready internally
+    let ready = false;
+    for (let i = 0; i < 15; i++) {
+      try {
+        await sandbox.sh`kill -0 $(cat /tmp/wiki-server.pid) 2>/dev/null`;
+        const statusCode = (
+          await sandbox
+            .sh`curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/`
+            .text()
+        ).trim();
+        if (
+          statusCode === "200" || statusCode === "302" ||
+          statusCode === "401"
+        ) {
+          ready = true;
+          break;
+        }
+        await sandbox.sh`sleep 0.5`;
+      } catch {
+        await sandbox.sh`sleep 0.5`;
+      }
+    }
+
+    if (!ready) {
+      let logOutput = "";
+      try {
+        logOutput = await sandbox.fs.readTextFile("/tmp/wiki-server.log");
+      } catch { /* ignore */ }
+      throw new Error(
+        `Wiki server failed to start${
+          logOutput ? ": " + logOutput.slice(0, 500) : ""
+        }`,
+      );
+    }
+
+    // By now TLS has had time to provision (exposeHttp was called before server boot).
+    // Quick check — if still not ready, a few fast retries.
+    const fullUrl = `${httpUrl}?token=${token}`;
+    for (let i = 0; i < 5; i++) {
+      try {
+        const res = await fetch(fullUrl, { redirect: "manual" });
+        if (res.status === 200 || res.status === 302 || res.status === 401) {
+          break;
+        }
+      } catch { /* TLS not ready yet */ }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+
+    return { url: fullUrl };
+  } finally {
+    // Disconnect without killing — sandbox stays alive for wiki browsing
+    try {
+      await sandbox.close();
+    } catch (closeErr) {
+      console.error(
+        `⚠️ Failed to close sandbox after wiki server: ${
+          closeErr instanceof Error ? closeErr.message : String(closeErr)
+        }`,
+      );
+    }
+  }
+}
+
 // ============ VOLUME DOWNLOAD ============
 
 /**
@@ -3143,13 +3405,22 @@ export async function downloadAgentVolume(
   // Volume download uses the main execution lock (not interactive lock) because
   // it calls getOrCreateSandbox which can create sandboxes and update sandbox_id.
   // Racing with dispatch could overwrite the active worker's sandbox reference.
+  const dlSnapshotSlug = await getDefaultSnapshotSlug();
   const { sandbox } = await withSandboxAcquisitionLock(
     agent.id,
     async () => {
       const freshAgent = await getAgentById(agent.id) ?? agent;
       const client = new Client();
       const volumeSlug = await ensureAgentVolume(client, user, freshAgent);
-      return getOrCreateSandbox(client, user, freshAgent, volumeSlug);
+      return getOrCreateSandbox(
+        client,
+        user,
+        freshAgent,
+        volumeSlug,
+        undefined,
+        undefined,
+        dlSnapshotSlug,
+      );
     },
   );
 
@@ -3525,3 +3796,353 @@ function slugify(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
     .slice(0, 50);
 }
+
+// ============ SNAPSHOT MANAGEMENT ============
+
+/**
+ * Create a staging sandbox for snapshot creation.
+ * Creates a temp volume, boots a sandbox from it, and records in DB.
+ */
+export async function createStagingSnapshot(opts: {
+  name: string;
+  description?: string;
+  installScript?: string;
+  adminEmail: string;
+}): Promise<{ snapshot: SandboxSnapshot; sshInfo: SshConnectionInfo }> {
+  const client = new Client();
+  const timestamp = Date.now();
+  const slugBase = slugify(opts.name) || "snapshot";
+  const volumeSlug = `snapshot-staging-${slugBase}-${timestamp}`;
+  const snapshotSlug = `snapshot-${slugBase}-${timestamp}`;
+
+  console.log(
+    `📸 Creating staging snapshot "${opts.name}" (volume: ${volumeSlug})`,
+  );
+
+  // Create temp volume
+  const volume = await client.volumes.create({
+    slug: volumeSlug,
+    region: VOLUME_REGION,
+    capacity: "10GB",
+  });
+  console.log(`📸 Created staging volume: ${volume.slug}`);
+
+  // Boot sandbox — wrap in try/catch to clean up on failure
+  let sandbox: Sandbox | null = null;
+  let snapshot: SandboxSnapshot | null = null;
+  try {
+    sandbox = await Sandbox.create({
+      region: VOLUME_REGION,
+      timeout: "60m",
+      root: volume.id,
+    });
+    console.log(`📸 Created staging sandbox: ${sandbox.id}`);
+
+    // Record in DB
+    snapshot = await createSnapshotRecord({
+      snapshotSlug,
+      name: opts.name,
+      description: opts.description,
+      installScript: opts.installScript,
+      createdByEmail: opts.adminEmail,
+      stagingVolumeSlug: volumeSlug,
+      stagingSandboxId: sandbox.id,
+    });
+
+    // Expose SSH
+    const { hostname, username } = await sandbox.exposeSsh();
+    console.log(`📸 SSH exposed for staging snapshot ${snapshot.id}`);
+
+    // Disconnect (sandbox stays alive)
+    try {
+      await sandbox.close();
+    } catch {
+      // Ignore close errors
+    }
+
+    return {
+      snapshot,
+      sshInfo: {
+        hostname,
+        username,
+        command: `ssh ${username}@${hostname}`,
+      },
+    };
+  } catch (err) {
+    // Best-effort cleanup on failure to avoid leaking staging resources
+    if (sandbox) {
+      try {
+        await sandbox.close({ kill: true });
+      } catch {
+        // Ignore kill errors
+      }
+    }
+    try {
+      await client.volumes.delete(volume.slug);
+    } catch {
+      // Ignore volume delete errors
+    }
+    // If DB record was created, mark it as failed so it doesn't stay orphaned in 'creating' status
+    if (snapshot) {
+      try {
+        await updateSnapshotRecord(snapshot.id, {
+          status: "failed",
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+      } catch {
+        // Ignore DB cleanup errors
+      }
+    }
+    throw err;
+  }
+}
+
+/**
+ * Run the install script in a staging snapshot's sandbox.
+ */
+export async function runSnapshotInstallScript(
+  snapshotId: number,
+): Promise<{ output: string; exitCode: number }> {
+  const snapshot = await getSnapshotById(snapshotId);
+  if (!snapshot) throw new Error("Snapshot not found");
+  if (snapshot.status !== "creating") {
+    throw new Error(
+      `Snapshot is not in staging state (status: ${snapshot.status})`,
+    );
+  }
+  if (!snapshot.staging_sandbox_id) {
+    throw new Error("No staging sandbox for this snapshot");
+  }
+  if (!snapshot.install_script) {
+    throw new Error("No install script for this snapshot");
+  }
+
+  console.log(
+    `📸 Running install script for snapshot ${snapshotId} in sandbox ${snapshot.staging_sandbox_id}`,
+  );
+
+  const sandbox = await Sandbox.connect({ id: snapshot.staging_sandbox_id });
+  try {
+    const scriptPath = "/tmp/snapshot-install.sh";
+    await sandbox.fs.writeTextFile(scriptPath, snapshot.install_script);
+    await sandbox.sh`chmod +x ${scriptPath}`;
+    const outputWithCode = await sandbox
+      .sh`bash ${scriptPath} 2>&1; printf '\nEXIT_CODE:%d\n' $?`.text();
+    // Extract exit code from the marker line and strip it from the output
+    const exitCodeMatch = outputWithCode.match(/^EXIT_CODE:(\d+)\s*$/m);
+    const exitCode = exitCodeMatch ? Number(exitCodeMatch[1]) : 1;
+    const output = outputWithCode.replace(/^EXIT_CODE:\d+\s*$/m, "")
+      .trimEnd();
+    console.log(
+      `📸 Install script completed for snapshot ${snapshotId} (exit: ${exitCode})`,
+    );
+    return { output, exitCode };
+  } finally {
+    try {
+      await sandbox.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
+}
+
+/**
+ * Get SSH connection info for a staging snapshot's sandbox.
+ */
+export async function exposeStagingSnapshotSsh(
+  snapshotId: number,
+): Promise<SshConnectionInfo> {
+  const snapshot = await getSnapshotById(snapshotId);
+  if (!snapshot) throw new Error("Snapshot not found");
+  if (snapshot.status !== "creating") {
+    throw new Error(
+      `Snapshot is not in staging state (status: ${snapshot.status})`,
+    );
+  }
+  if (!snapshot.staging_sandbox_id) {
+    throw new Error("No staging sandbox for this snapshot");
+  }
+
+  const sandbox = await Sandbox.connect({ id: snapshot.staging_sandbox_id });
+  try {
+    const { hostname, username } = await sandbox.exposeSsh();
+    return {
+      hostname,
+      username,
+      command: `ssh ${username}@${hostname}`,
+    };
+  } finally {
+    try {
+      await sandbox.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
+}
+
+/**
+ * Finalize a staging snapshot: snapshot the volume, update DB, clean up.
+ */
+export async function finalizeSnapshot(
+  snapshotId: number,
+): Promise<SandboxSnapshot> {
+  const snapshot = await getSnapshotById(snapshotId);
+  if (!snapshot) throw new Error("Snapshot not found");
+  if (snapshot.status !== "creating") {
+    throw new Error(
+      `Snapshot is not in staging state (status: ${snapshot.status})`,
+    );
+  }
+  if (!snapshot.staging_volume_slug) {
+    throw new Error("No staging volume for this snapshot");
+  }
+
+  const client = new Client();
+
+  try {
+    // Kill the staging sandbox first so the volume is unmounted
+    if (snapshot.staging_sandbox_id) {
+      try {
+        const sandbox = await Sandbox.connect({
+          id: snapshot.staging_sandbox_id,
+        });
+        await sandbox.close({ kill: true });
+        console.log(
+          `📸 Killed staging sandbox ${snapshot.staging_sandbox_id}`,
+        );
+      } catch (err) {
+        console.warn(
+          `📸 Could not kill staging sandbox: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    // Snapshot the volume
+    console.log(
+      `📸 Snapshotting volume ${snapshot.staging_volume_slug} as ${snapshot.snapshot_slug}`,
+    );
+    const volumeInfo = await client.volumes.get(snapshot.staging_volume_slug);
+    const snapshotResult = await client.volumes.snapshot(volumeInfo.id, {
+      slug: snapshot.snapshot_slug,
+    });
+
+    // Update DB record
+    await updateSnapshotRecord(snapshotId, {
+      snapshotId: snapshotResult.id,
+      status: "ready",
+      finalizedAt: new Date().toISOString(),
+    });
+
+    console.log(
+      `📸 Snapshot finalized: ${snapshot.snapshot_slug} (id: ${snapshotResult.id})`,
+    );
+
+    // Clean up staging volume
+    try {
+      await client.volumes.delete(snapshot.staging_volume_slug);
+      console.log(
+        `📸 Deleted staging volume ${snapshot.staging_volume_slug}`,
+      );
+    } catch (err) {
+      console.warn(
+        `📸 Could not delete staging volume: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+
+    const updated = await getSnapshotById(snapshotId);
+    return updated!;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    await updateSnapshotRecord(snapshotId, {
+      status: "failed",
+      errorMessage: errMsg,
+    });
+    throw err;
+  }
+}
+
+/**
+ * Set a snapshot as the system-wide default.
+ */
+export { setSnapshotDefault };
+
+/**
+ * Delete a snapshot (API + DB soft delete).
+ */
+export async function deleteSnapshotFull(
+  snapshotId: number,
+): Promise<void> {
+  const snapshot = await getSnapshotById(snapshotId);
+  if (!snapshot) throw new Error("Snapshot not found");
+  if (snapshot.is_default) {
+    throw new Error("Cannot delete the default snapshot");
+  }
+
+  const client = new Client();
+
+  // Delete from Deno API if it has a real snapshot
+  let apiDeleteFailed = false;
+  if (snapshot.snapshot_id || snapshot.status === "ready") {
+    try {
+      await client.snapshots.delete(snapshot.snapshot_slug);
+      console.log(
+        `📸 Deleted snapshot from API: ${snapshot.snapshot_slug}`,
+      );
+    } catch (err) {
+      apiDeleteFailed = true;
+      console.warn(
+        `📸 Could not delete snapshot from API: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  // If API delete failed for a ready snapshot, don't soft-delete the DB record —
+  // the remote snapshot still exists (and incurs cost). Admin can retry later.
+  if (apiDeleteFailed && snapshot.status === "ready") {
+    throw new Error(
+      "Remote snapshot deletion failed. The snapshot record is preserved so you can retry. Check logs for details.",
+    );
+  }
+
+  // Kill staging sandbox if still around (both creating and failed states)
+  if (
+    snapshot.staging_sandbox_id &&
+    (snapshot.status === "creating" || snapshot.status === "failed")
+  ) {
+    try {
+      const sandbox = await Sandbox.connect({
+        id: snapshot.staging_sandbox_id,
+      });
+      await sandbox.close({ kill: true });
+    } catch {
+      // Ignore — may already be gone
+    }
+  }
+
+  // Clean up staging volume if still around (both creating and failed states)
+  if (
+    snapshot.staging_volume_slug &&
+    (snapshot.status === "creating" || snapshot.status === "failed")
+  ) {
+    try {
+      await client.volumes.delete(snapshot.staging_volume_slug);
+    } catch {
+      // Ignore — may already be gone
+    }
+  }
+
+  await markSnapshotDeleted(snapshotId);
+  console.log(`📸 Snapshot ${snapshotId} marked as deleted`);
+}
+
+/**
+ * Get the default snapshot slug for sandbox creation.
+ * Re-exported from schema for convenience.
+ */
+export { getDefaultSnapshotSlug };

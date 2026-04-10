@@ -3,6 +3,7 @@
  *
  * Routes:
  *   GET  /                    — Public home page
+ *   GET  /privacy             — Privacy & data practices
  *   GET  /login               — Login form
  *   POST /auth/send-link      — Send magic link email
  *   GET  /auth/verify         — Verify magic link token
@@ -19,6 +20,14 @@
  *   DELETE /admin/scheduled-tasks/:id — Admin delete any scheduled task
  *   GET  /admin/sandboxes      — List all sandboxes (API + DB reconciliation)
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
+ *   GET  /admin/snapshots      — Snapshot management page
+ *   POST /admin/snapshots/create-staging — Create staging sandbox for snapshot
+ *   POST /admin/snapshots/save-install-script — Update install script template
+ *   POST /admin/snapshots/:id/ssh — Get SSH for staging snapshot
+ *   POST /admin/snapshots/:id/run-script — Run install script in staging
+ *   POST /admin/snapshots/:id/finalize — Finalize snapshot from staging
+ *   POST /admin/snapshots/:id/set-default — Set snapshot as default
+ *   POST /admin/snapshots/:id/delete — Delete a snapshot
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream
@@ -30,9 +39,14 @@
  *   DELETE /api/agents/:id    — Delete an agent
  *   POST /api/ssh/:agentId    — Expose SSH for agent sandbox
  *   POST /api/browse/:agentId — Expose file browser for agent sandbox
+ *   GET  /knowledge            — Knowledge base agent picker
+ *   GET  /knowledge/:agentId   — Redirect to agent's wiki server
+ *   POST /api/knowledge/:agentId — Expose wiki server for agent sandbox
  *   POST /api/download/:agentId — Download agent volume as tar.gz
  *   GET  /voice               — Voice task interface
  *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
+ *   GET  /design-system        — Design system showcase page
+ *   GET  /design-system/tokens.css — Design tokens CSS
  *   GET  /audio/:file          — Static audio assets (beep.wav, boop.wav)
  *   POST /internal/sandbox-callback — Sandbox worker callback
  *   POST /webhook/email       — Resend inbound email webhook
@@ -40,6 +54,9 @@
  *
  * Cron:
  *   Every 15 minutes — run scheduled tasks
+ *   Every 5 minutes  — monitor sandboxes
+ *   Every hour       — cleanup expired auth
+ *   Daily at 3 AM    — purge old execution content
  */
 
 import sql from "./db/client.ts";
@@ -56,13 +73,17 @@ import {
   getSandboxExecution,
   getSandboxExecutionAdmin,
   getSpendingAnalytics,
+  getSystemConfig,
   getUserAgents,
   getUserV2,
   initDatabase,
+  listSnapshots,
   logVoiceIntakeTurn,
-  MAX_AGENTS_PER_USER,
+  purgeOldExecutionContent,
   retryScheduledTask,
+  setSystemConfig,
   updateAgentName,
+  updateUserCustomApiKey,
   updateUserDailySpendLimit,
   updateUserExecutionTimeout,
   updateUserMaxAgents,
@@ -85,33 +106,49 @@ import {
   adminUserDetailContent,
   authErrorPage,
   dashboardContent,
+  escapeHtml,
   executionDetailPage,
   homePage,
   htmlResponse,
   jsonResponse,
+  knowledgeAgentPicker,
   loginPage,
   magicLinkConfirmPage,
   magicLinkSentPage,
+  privacyPage,
   redirect,
+  snapshotManagementPage,
   spendingContent,
   streamingHtmlResponse,
   voicePage,
 } from "./lib/pages.ts";
 import {
+  createStagingSnapshot,
+  deleteSnapshotFull,
   dispatchSandboxTask,
   downloadAgentVolume,
   exposeSandboxFileBrowser,
   exposeSandboxSsh,
+  exposeStagingSnapshotSsh,
+  finalizeSnapshot,
   forceStopWorker,
   isExecutionRunning,
   readRunningExecutionLog,
+  runSnapshotInstallScript,
+  setSnapshotDefault,
 } from "./lib/sandbox-orchestrator.ts";
 import {
   parseInboundWebhook,
   retrieveReceivedEmail,
-  sendEmail,
   verifyWebhookSignature,
 } from "./lib/email.ts";
+import {
+  renderKnowledgeArticle,
+  renderKnowledgeIndex,
+  renderKnowledgeRaw,
+  renderKnowledgeSearch,
+  renderKnowledgeSources,
+} from "./lib/knowledge-viewer.ts";
 
 import {
   handleInboundEmail,
@@ -173,6 +210,24 @@ Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
     await cleanupExpiredAuth();
   } catch (err) {
     console.error("❌ Auth cleanup error:", err);
+  }
+});
+
+// ============ CRON: Purge old execution content (30-day retention) ============
+console.log(
+  "⏰ Registering cron: purge-old-execution-content (0 3 * * *)",
+);
+
+Deno.cron("purge-old-execution-content", "0 3 * * *", async () => {
+  try {
+    const result = await purgeOldExecutionContent();
+    if (result.purgedCount > 0) {
+      console.log(
+        `🧹 Purged content from ${result.purgedCount} old executions`,
+      );
+    }
+  } catch (err) {
+    console.error("❌ Execution content purge error:", err);
   }
 });
 
@@ -345,6 +400,44 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       }
     }
 
+    // ============ DESIGN SYSTEM ============
+
+    if (path === "/design-system") {
+      try {
+        const filePath = new URL(
+          "./design-system/design-system.html",
+          import.meta.url,
+        );
+        const data = await Deno.readFile(filePath);
+        return new Response(data, {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+          },
+        });
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
+    }
+
+    if (path === "/design-system/tokens.css") {
+      try {
+        const filePath = new URL(
+          "./design-system/tokens.css",
+          import.meta.url,
+        );
+        const data = await Deno.readFile(filePath);
+        return new Response(data, {
+          headers: {
+            "Content-Type": "text/css; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+          },
+        });
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
+    }
+
     // ============ PUBLIC ROUTES ============
 
     if (url.pathname === "/") {
@@ -353,6 +446,14 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         ? { "Cache-Control": "private, no-store" }
         : { "Cache-Control": "public, max-age=300", "Vary": "Cookie" };
       return htmlResponse(homePage(user), 200, cacheHeaders);
+    }
+
+    if (url.pathname === "/privacy") {
+      const user = await getSessionUser(req);
+      const cacheHeaders = user
+        ? { "Cache-Control": "private, no-store" }
+        : { "Cache-Control": "public, max-age=3600", "Vary": "Cookie" };
+      return htmlResponse(privacyPage(user), 200, cacheHeaders);
     }
 
     if (url.pathname === "/login") {
@@ -573,6 +674,97 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         );
         return spendingContent(analytics, user);
       });
+    }
+
+    // ============ KNOWLEDGE BASE ============
+
+    // ============ KNOWLEDGE BASE ============
+
+    if (url.pathname === "/knowledge" && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const agents = await getUserAgents(user.id);
+      if (agents.length === 0) {
+        return redirect("/dashboard");
+      }
+
+      // Single agent — go directly to their KB
+      if (agents.length === 1) {
+        return redirect(`/knowledge/${agents[0].id}`);
+      }
+
+      return htmlResponse(knowledgeAgentPicker(user, agents));
+    }
+
+    // Match all /knowledge/:agentId/* routes
+    const knowledgeMatch = url.pathname.match(
+      /^\/knowledge\/(\d+)(\/.*)?$/,
+    );
+    if (knowledgeMatch && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+
+      const agentId = parseInt(knowledgeMatch[1], 10);
+      const subPath = knowledgeMatch[2] || "";
+
+      const agent = await getAgentById(agentId);
+      if (!agent) return htmlResponse("<h1>Agent not found</h1>", 404);
+      if (agent.user_id !== user.id) {
+        return htmlResponse("<h1>Forbidden</h1>", 403);
+      }
+
+      try {
+        // /knowledge/:agentId — index
+        if (!subPath || subPath === "/") {
+          const html = await renderKnowledgeIndex(user, agent);
+          return htmlResponse(html);
+        }
+
+        // /knowledge/:agentId/article/:slug
+        const articleMatch = subPath.match(/^\/article\/(.+)$/);
+        if (articleMatch) {
+          const slug = decodeURIComponent(articleMatch[1]);
+          const html = await renderKnowledgeArticle(user, agent, slug);
+          if (!html) return htmlResponse("<h1>Article not found</h1>", 404);
+          return htmlResponse(html);
+        }
+
+        // /knowledge/:agentId/sources
+        if (subPath === "/sources") {
+          const html = await renderKnowledgeSources(user, agent);
+          return htmlResponse(html);
+        }
+
+        // /knowledge/:agentId/raw/:filename
+        const rawMatch = subPath.match(/^\/raw\/(.+)$/);
+        if (rawMatch) {
+          const filename = decodeURIComponent(rawMatch[1]);
+          const html = await renderKnowledgeRaw(user, agent, filename);
+          if (!html) return htmlResponse("<h1>Source not found</h1>", 404);
+          return htmlResponse(html);
+        }
+
+        // /knowledge/:agentId/search?q=
+        if (subPath === "/search") {
+          const query = url.searchParams.get("q") || "";
+          if (!query) return redirect(`/knowledge/${agentId}`);
+          const html = await renderKnowledgeSearch(user, agent, query);
+          return htmlResponse(html);
+        }
+
+        return htmlResponse("<h1>Not found</h1>", 404);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(
+          `❌ Knowledge base error for agent ${agentId}:`,
+          errMsg,
+        );
+        return htmlResponse(
+          `<h1>Knowledge base error</h1><p>${escapeHtml(errMsg)}</p>`,
+          500,
+        );
+      }
     }
 
     // ============ DELETE SCHEDULED TASK ============
@@ -1264,6 +1456,61 @@ Rules:
       return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
     }
 
+    // ============ ADMIN: Set or clear custom Anthropic API key ============
+
+    if (
+      url.pathname.startsWith("/admin/user/") &&
+      url.pathname.endsWith("/api-key") &&
+      (req.method === "POST" || req.method === "DELETE")
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) {
+        return req.method === "DELETE"
+          ? jsonResponse({ error: "Unauthorized" }, 401)
+          : redirect("/login");
+      }
+      if (!user.is_admin) {
+        return req.method === "DELETE"
+          ? jsonResponse({ error: "Forbidden" }, 403)
+          : htmlResponse("<h1>403 Forbidden</h1>", 403);
+      }
+
+      const targetEmail = decodeURIComponent(
+        url.pathname.replace("/admin/user/", "").replace("/api-key", ""),
+      );
+      const targetUserResult =
+        await sql`SELECT * FROM users WHERE email = ${targetEmail}`;
+      if (targetUserResult.length === 0) {
+        return req.method === "DELETE"
+          ? jsonResponse({ error: "User not found" }, 404)
+          : htmlResponse("<h1>User not found</h1>", 404);
+      }
+
+      const targetUserId = targetUserResult[0].id as number;
+
+      if (req.method === "DELETE") {
+        await updateUserCustomApiKey(targetUserId, null);
+        console.log(
+          `🔑 Admin ${user.email} cleared custom API key for ${targetEmail}`,
+        );
+        return jsonResponse({ ok: true });
+      }
+
+      // POST — set the key
+      const formData = await req.formData();
+      const apiKey = (formData.get("api_key") as string || "").trim();
+      if (apiKey === "") {
+        // Empty submission — no change
+        return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+      }
+
+      await updateUserCustomApiKey(targetUserId, apiKey);
+      console.log(
+        `🔑 Admin ${user.email} set custom API key for ${targetEmail}`,
+      );
+      return redirect(`/admin/user/${encodeURIComponent(targetEmail)}`);
+    }
+
     // ============ ADMIN: Kill a specific agent's sandbox ============
 
     const killSandboxMatch = url.pathname.match(
@@ -1487,6 +1734,160 @@ Rules:
       const result = await monitorSandboxes();
 
       return jsonResponse({ ok: true, ...result });
+    }
+
+    // ============ ADMIN: Snapshot Management ============
+
+    if (url.pathname === "/admin/snapshots" && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+      const [snapshots, installScriptTemplate] = await Promise.all([
+        listSnapshots(),
+        getSystemConfig("snapshot_install_script"),
+      ]);
+
+      return htmlResponse(
+        snapshotManagementPage({
+          currentUser: user,
+          snapshots,
+          installScriptTemplate: installScriptTemplate ??
+            "#!/bin/bash\nset -euo pipefail\n\n# Install packages and tools here\n# This script runs inside the staging sandbox\n\napt-get update\napt-get install -y \\\n  build-essential \\\n  curl \\\n  git\n",
+        }),
+      );
+    }
+
+    if (
+      url.pathname === "/admin/snapshots/create-staging" &&
+      req.method === "POST"
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      try {
+        const body = await req.json();
+        const name = typeof body.name === "string" ? body.name.trim() : "";
+        if (!name) return jsonResponse({ error: "Name is required" }, 400);
+
+        const description = typeof body.description === "string"
+          ? body.description.trim()
+          : undefined;
+        const installScript = typeof body.install_script === "string"
+          ? body.install_script
+          : undefined;
+
+        console.log(
+          `📸 Admin ${user.email} creating staging snapshot "${name}"`,
+        );
+        const result = await createStagingSnapshot({
+          name,
+          description,
+          installScript,
+          adminEmail: user.email,
+        });
+
+        return jsonResponse({
+          ok: true,
+          snapshot: result.snapshot,
+          sshInfo: result.sshInfo,
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`📸 Staging snapshot creation failed: ${errMsg}`);
+        return jsonResponse({ error: errMsg }, 500);
+      }
+    }
+
+    if (
+      url.pathname === "/admin/snapshots/save-install-script" &&
+      req.method === "POST"
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      try {
+        const body = await req.json();
+        const installScript = typeof body.install_script === "string"
+          ? body.install_script
+          : "";
+
+        await setSystemConfig("snapshot_install_script", installScript);
+        console.log(
+          `📸 Admin ${user.email} updated install script template`,
+        );
+        return jsonResponse({ ok: true });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        return jsonResponse({ error: errMsg }, 500);
+      }
+    }
+
+    // Snapshot action routes: /admin/snapshots/:id/:action
+    const snapshotActionMatch = url.pathname.match(
+      /^\/admin\/snapshots\/(\d+)\/(ssh|run-script|finalize|set-default|delete)$/,
+    );
+    if (snapshotActionMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const snapshotId = parseInt(snapshotActionMatch[1], 10);
+      const action = snapshotActionMatch[2];
+
+      try {
+        switch (action) {
+          case "ssh": {
+            console.log(
+              `📸 Admin ${user.email} requesting SSH for snapshot ${snapshotId}`,
+            );
+            const sshInfo = await exposeStagingSnapshotSsh(snapshotId);
+            return jsonResponse({ ok: true, sshInfo });
+          }
+          case "run-script": {
+            console.log(
+              `📸 Admin ${user.email} running install script for snapshot ${snapshotId}`,
+            );
+            const result = await runSnapshotInstallScript(snapshotId);
+            return jsonResponse({
+              ok: true,
+              output: result.output,
+              exitCode: result.exitCode,
+            });
+          }
+          case "finalize": {
+            console.log(
+              `📸 Admin ${user.email} finalizing snapshot ${snapshotId}`,
+            );
+            const snapshot = await finalizeSnapshot(snapshotId);
+            return jsonResponse({ ok: true, snapshot });
+          }
+          case "set-default": {
+            console.log(
+              `📸 Admin ${user.email} setting snapshot ${snapshotId} as default`,
+            );
+            await setSnapshotDefault(snapshotId);
+            return jsonResponse({ ok: true });
+          }
+          case "delete": {
+            console.log(
+              `📸 Admin ${user.email} deleting snapshot ${snapshotId}`,
+            );
+            await deleteSnapshotFull(snapshotId);
+            return jsonResponse({ ok: true });
+          }
+          default:
+            return jsonResponse({ error: "Unknown action" }, 400);
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(
+          `📸 Snapshot action "${action}" failed for ${snapshotId}: ${errMsg}`,
+        );
+        return jsonResponse({ error: errMsg }, 500);
+      }
     }
 
     // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============

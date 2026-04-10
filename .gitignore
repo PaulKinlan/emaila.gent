@@ -6,6 +6,7 @@
 # Editor directories and files
 .vscode/
 .idea/
+.claude-global
 *.swp
 *.swo
 *~
@@ -13,6 +14,12 @@
 # OS files
 .DS_Store
 Thumbs.db
+
+# Playwright MCP
+.playwright-mcp/
+
+# Superpowers working state
+.superpowers/
 
 # Deno
 .deno/

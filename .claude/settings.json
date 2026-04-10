@@ -1,4 +1,19 @@
 {
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jq -r '.tool_input.file_path // .tool_response.filePath' | { read -r f; if echo \"$f\" | grep -q 'design-system/tokens.ts'; then export PATH=\"$HOME/.deno/bin:$PATH\" && deno task generate:tokens; fi; } 2>/dev/null || true",
+            "timeout": 15,
+            "statusMessage": "Regenerating design tokens..."
+          }
+        ]
+      }
+    ]
+  },
   "extraKnownMarketplaces": {
     "impeccable": {
       "source": {

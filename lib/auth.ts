@@ -13,7 +13,12 @@
 
 import sql from "../db/client.ts";
 import { sendEmail } from "./email.ts";
-import { extractEmail, getUserByEmailV2, type UserV2 } from "../db/schema.ts";
+import {
+  extractEmail,
+  getUserByEmailV2,
+  rowToUser,
+  type UserV2,
+} from "../db/schema.ts";
 
 /** Generate a random hex token */
 function generateToken(bytes = 32): string {
@@ -199,15 +204,7 @@ export async function getSessionUser(req: Request): Promise<UserV2 | null> {
   }
 
   const row = result[0];
-  const user: UserV2 = {
-    id: row.id as number,
-    email: row.email as string,
-    name: (row.name as string) || null,
-    status: (row.status as "pending_verification" | "verified") || "verified",
-    is_admin: row.is_admin === true,
-    created_at: String(row.created_at),
-    updated_at: String(row.updated_at),
-  } as UserV2;
+  const user: UserV2 = rowToUser(row);
 
   // Enforce cache size limit before inserting
   if (sessionCache.size >= MAX_CACHE_SIZE) {

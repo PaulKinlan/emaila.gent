@@ -29,7 +29,6 @@ import {
   getSandboxExecutionById,
   getScheduledTaskById,
   getUserAgents,
-  getUserV2,
   rescheduleTask,
   storePendingEmail,
   tryCreateVerificationToken,
@@ -287,6 +286,16 @@ PERSONALIZE
 
 Your first email has been saved and will be processed as soon as you verify.
 
+---
+
+A few things to know:
+
+- emaila.gent is a personal project run by an individual, not a company. The service is provided as-is, with no warranty or guarantee of uptime.
+- Your agent workspace (files, notes, code) is private to you on an isolated sandbox volume.
+- Email content in execution records (subjects, bodies, logs) is automatically purged after 30 days. Execution metadata (cost, timing, status) is retained for service operation.
+- Full data practices: ${BASE_URL}/privacy
+- By verifying your email, you acknowledge these terms.
+
 — Email Agent`,
       html: `<!DOCTYPE html>
 <html><head><meta charset="utf-8"></head>
@@ -360,6 +369,17 @@ Your first email has been saved and will be processed as soon as you verify.
   <p style="background: #f0f9ff; padding: 12px 16px; border-radius: 8px; border-left: 3px solid #2563eb;">
     <strong>Your first email has been saved</strong> and will be processed as soon as you verify.
   </p>
+  <hr style="border: none; border-top: 1px solid #e5e5e5; margin: 24px 0;">
+  <div style="color: #888; font-size: 0.82em; line-height: 1.7;">
+    <strong style="color: #666;">A few things to know:</strong>
+    <ul style="margin: 8px 0 0 16px; padding: 0;">
+      <li>emaila.gent is a personal project run by an individual, not a company. The service is provided as-is, with no warranty or guarantee of uptime.</li>
+      <li>Your agent workspace (files, notes, code) is private to you on an isolated sandbox volume.</li>
+      <li>Email content in execution records is automatically purged after 30 days. Execution metadata (cost, timing, status) is retained for service operation.</li>
+      <li>Full data practices: <a href="${BASE_URL}/privacy" style="color: #2563eb;">${BASE_URL}/privacy</a></li>
+    </ul>
+    <p style="margin-top: 10px;">By verifying your email, you acknowledge these terms.</p>
+  </div>
 </body></html>`,
     });
   } else {

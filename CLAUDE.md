@@ -101,6 +101,8 @@ Sandboxes with full Linux tooling.
 │  ├── CLAUDE.md        ← agent instructions (Claude edits it!)  │
 │  ├── TODO.md          ← persistent task list                   │
 │  ├── memories/        ← knowledge as markdown files            │
+│  ├── raw/             ← immutable source documents (knowledge base)│
+│  ├── wiki/            ← compiled wiki articles with [[backlinks]]│
 │  ├── ideas/           ← captured ideas                         │
 │  ├── people/          ← people directory                       │
 │  ├── repos/           ← cloned git repositories                │
@@ -149,7 +151,7 @@ emaila.gent/
   deno.json                    — Deno config (imports, tasks, compiler options)
   db/
     client.ts                  — PostgreSQL connection pool (postgresjs)
-    schema.ts                  — Tables, migrations, query helpers (schema version 10)
+    schema.ts                  — Tables, migrations, query helpers (schema version 11)
   lib/
     auth.ts                    — Magic-link auth + session management + cleanup
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
@@ -158,6 +160,7 @@ emaila.gent/
     sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, worker dispatch, SSH, live log streaming
     sandbox-agent-loop.ts      — Source code for agent-loop.mjs + queue-worker.mjs (run in sandbox)
     sandbox-file-server.ts     — Source code for file-server.mjs (file browser, run in sandbox)
+    sandbox-wiki-server.ts     — Source code for wiki-server.mjs (knowledge base viewer, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
 ```
@@ -202,6 +205,8 @@ PostgreSQL only stores what the orchestrator needs to operate:
   agent association
 - **auth tables**: magic_tokens, email_verification_tokens, sessions
 - **email_dedup**: short-lived deduplication with processing status
+- **sandbox_snapshots**: snapshot history, staging state, default selection
+- **system_config**: key-value store for system-wide settings
 - **schema_version**: migration version tracking
 
 ### 3. Multi-Agent Architecture
@@ -245,6 +250,19 @@ Communication between Deno Deploy and the sandbox is via files:
 - **Sandbox → Orchestrator**: writes response files to `.mail/outbox/`
 - **Schedule requests**: agent writes `.mail/outbox/schedule.json`
 - **File attachments**: agent writes `.mail/outbox/response-{id}.files.json`
+
+### Knowledge Base (wiki/ and raw/)
+
+Agents compile forwarded content into a structured, interlinked wiki:
+
+- **`raw/`** — Immutable source documents (forwarded articles, fetched URLs).
+  Format: `YYYY-MM-DD-slug.md` with YAML frontmatter (source, title, date).
+- **`wiki/`** — Compiled, interlinked articles with `[[backlinks]]` and
+  `wiki/index.md` as the master catalog. Categories emerge from content.
+- **Wiki server** (`wiki-server.mjs`) — Runs inside the sandbox on port 8081,
+  renders markdown live. Same pattern as file browser (token auth, exposeHttp).
+- `memories/` and `wiki/` coexist: `memories/` = personal context about the
+  user, `wiki/` = compiled knowledge from external sources.
 
 ### 6. Sandbox Warm-Keep Strategy & Dispatch Design
 
@@ -306,7 +324,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v10).
+Schema migrations are tracked in the `schema_version` table (current: v11).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -327,6 +345,7 @@ users (
   daily_spend_limit_usd REAL DEFAULT 5.0, -- per-user daily spend limit (NULL = no limit)
   execution_timeout_seconds INTEGER,     -- per-user execution timeout override (NULL = default 1200s/20min)
   max_turns_per_execution INTEGER,       -- per-user max turns override (NULL = default 100)
+  custom_anthropic_api_key TEXT,         -- per-user API key override (NULL = system ANTHROPIC_API_KEY env var)
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 )
@@ -498,7 +517,44 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 10. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 11. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+```
+
+#### sandbox_snapshots
+
+```sql
+sandbox_snapshots (
+  id SERIAL PRIMARY KEY,
+  snapshot_slug TEXT UNIQUE NOT NULL,
+  snapshot_id TEXT,
+  name TEXT NOT NULL,
+  description TEXT,
+  status TEXT DEFAULT 'creating',
+  is_default BOOLEAN DEFAULT FALSE,
+  install_script TEXT,
+  region TEXT DEFAULT 'ord',
+  created_by_email TEXT,
+  staging_volume_slug TEXT,
+  staging_sandbox_id TEXT,
+  error_message TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  finalized_at TIMESTAMPTZ
+)
+-- status: 'creating' | 'ready' | 'failed' | 'deleted'
+-- Only one snapshot can have is_default = TRUE (enforced by partial unique index).
+-- Tracks the full lifecycle: staging volume/sandbox → finalized snapshot.
+```
+
+#### system_config
+
+```sql
+system_config (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+)
+-- Key-value store for system-wide settings.
+-- Current keys: 'snapshot_install_script' (default install script template).
 ```
 
 ## Email Flow (Detailed)
@@ -574,7 +630,8 @@ First time an agent needs a sandbox:
    1GB)
 2. Record volume_slug in agents table
 3. Boot sandbox with volume mounted at `/home/app`
-4. Create directory structure: `.mail/inbox`, `.mail/outbox`, `memories/`, etc.
+4. Create directory structure: `.mail/inbox`, `.mail/outbox`, `memories/`,
+   `raw/`, `wiki/`, etc.
 5. Write initial CLAUDE.md, TODO.md
 6. Install agent-loop.mjs and dependencies
 7. All subsequent runs mount the same volume — memories, files, and agent state
@@ -637,6 +694,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 ### Public
 
 - `GET /` — Public home page
+- `GET /privacy` — Privacy & data practices
 - `GET /login` — Login form
 - `POST /auth/send-link` — Send magic link email
 - `GET /auth/verify` — Verify magic link token
@@ -658,6 +716,9 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
 - `POST /api/browse/:agentId` — Expose file browser for an agent's sandbox
+- `GET /knowledge` — Knowledge base agent picker
+- `GET /knowledge/:agentId` — Boot wiki server and redirect to knowledge base
+- `POST /api/knowledge/:agentId` — API to boot wiki server, returns `{ url }`
 - `GET /voice` — Voice task interface (browser Speech API)
 - `POST /api/voice/task` — Submit voice task (conversational intake + dispatch)
 
@@ -672,7 +733,18 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `POST /admin/user/:email/execution-timeout` — Update a user's execution
   timeout
 - `POST /admin/user/:email/max-turns` — Update a user's max turns per execution
+- `POST /admin/user/:email/api-key` — Set a custom Anthropic API key for a user
+- `DELETE /admin/user/:email/api-key` — Clear a user's custom API key (revert to
+  system default)
 - `GET /admin/execution/:id` — Admin execution detail page
+- `GET /admin/snapshots` — Snapshot management page
+- `POST /admin/snapshots/create-staging` — Create staging sandbox for snapshot
+- `POST /admin/snapshots/save-install-script` — Update install script template
+- `POST /admin/snapshots/:id/ssh` — Get SSH for staging snapshot sandbox
+- `POST /admin/snapshots/:id/run-script` — Run install script in staging
+- `POST /admin/snapshots/:id/finalize` — Finalize snapshot from staging volume
+- `POST /admin/snapshots/:id/set-default` — Set snapshot as system default
+- `POST /admin/snapshots/:id/delete` — Delete a snapshot
 
 ### API & Infrastructure
 
@@ -684,11 +756,12 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 
 ## Cron Jobs
 
-| Job                    | Schedule       | What It Does                                                                                    |
-| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------- |
-| `run-scheduled-tasks`  | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming                                              |
-| `monitor-sandboxes`    | `*/5 * * * *`  | Health-checks sandboxes, cleans stale refs, times out stuck executions, cleans stale email data |
-| `cleanup-expired-auth` | `0 * * * *`    | Cleans up expired magic tokens and sessions                                                     |
+| Job                           | Schedule       | What It Does                                                                                      |
+| ----------------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
+| `run-scheduled-tasks`         | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming                                                |
+| `monitor-sandboxes`           | `*/5 * * * *`  | Health-checks sandboxes, cleans stale refs, times out stuck executions, cleans stale email data   |
+| `cleanup-expired-auth`        | `0 * * * *`    | Cleans up expired magic tokens and sessions                                                       |
+| `purge-old-execution-content` | `0 3 * * *`    | Purges task_title, task_description, log_output, error_message from executions older than 30 days |
 
 ## Environment Variables
 
@@ -809,6 +882,8 @@ missing — org-level queries may fail.
 - Expired verification tokens: cleaned by sandbox monitor
 - Unverified users older than 2 days: fully deleted with all dependent records
 - Expired magic tokens and sessions: cleaned hourly
+- Execution content (task_title, task_description, log_output, error_message):
+  purged after 30 days, metadata retained
 
 ## Pre-Commit Review Checklist
 

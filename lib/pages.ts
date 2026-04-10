@@ -8,6 +8,7 @@
 import {
   type AgentV2,
   MAX_AGENTS_PER_USER,
+  type SandboxSnapshot,
   type SpendingAnalytics,
   type UserV2,
 } from "../db/schema.ts";
@@ -214,7 +215,13 @@ export function baseLayoutHead(title: string, user?: UserV2 | null): string {
 
 /** Closing tags for streamed pages. */
 export function baseLayoutFoot(): string {
-  return `</main>
+  return `
+  <footer style="margin-top: 48px; padding: 24px 0; border-top: 1px solid var(--border); text-align: center; color: var(--muted); font-size: 0.85em;">
+    <a href="/privacy" style="color: var(--muted);">Privacy &amp; Data Practices</a>
+    <span style="margin: 0 8px;">&middot;</span>
+    <span>emaila.gent is a personal project, provided as-is.</span>
+  </footer>
+</main>
 </body>
 </html>`;
 }
@@ -269,7 +276,7 @@ export function streamingHtmlResponse(
   });
 }
 
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -416,6 +423,71 @@ export function homePage(user: UserV2 | null): string {
         <h3>Personalize</h3>
         <p class="text-sm text-muted">"Call me Paul" · "Be more casual" · Your agent learns and remembers your preferences.</p>
       </div>
+    </div>
+  `,
+    user,
+  );
+}
+
+// ============ PRIVACY PAGE ============
+
+export function privacyPage(user: UserV2 | null): string {
+  return baseLayout(
+    "Privacy & Data Practices",
+    `
+    <h1>Privacy &amp; Data Practices</h1>
+    <p class="subtitle">Last updated: April 2026</p>
+
+    <div class="card">
+      <h3>Who runs this</h3>
+      <p>emaila.gent is a personal project built and operated by an individual. It is not a company or legal entity.</p>
+    </div>
+
+    <div class="card">
+      <h3>Service provided as-is</h3>
+      <p>This service is provided as-is, with no warranty, guarantee of availability, or service-level agreement. It may be modified, suspended, or shut down at any time without notice.</p>
+    </div>
+
+    <div class="card">
+      <h3>What data is stored</h3>
+      <ul style="margin: 8px 0 0 20px; line-height: 1.8;">
+        <li><strong>Account info</strong> — your email address and account metadata, kept while your account is active.</li>
+        <li><strong>Agent workspace</strong> — files, notes, code, and memories on your agent volumes. These are private to you on isolated sandbox volumes.</li>
+        <li><strong>Execution metadata</strong> — cost, timing, status, and turn counts for each execution. Retained indefinitely for service operation and your execution history.</li>
+        <li><strong>Execution content</strong> — email subjects, bodies, and agent logs stored in execution records. <strong>Automatically purged after 30 days.</strong> This powers the retry feature and execution detail view while data exists.</li>
+        <li><strong>Pending emails</strong> — emails from unverified users, automatically deleted after 2 days.</li>
+        <li><strong>Unverified accounts</strong> — automatically deleted after 2 days of inactivity.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h3>What is not stored</h3>
+      <p>Raw inbound email content is not persisted in the database after processing. It flows through to your agent sandbox, which processes it and writes results to your private volume. The execution record stores a summary (subject and body) which is auto-purged after 30 days.</p>
+    </div>
+
+    <div class="card">
+      <h3>Third-party services</h3>
+      <p>Your data flows through the following services during normal operation:</p>
+      <ul style="margin: 8px 0 0 20px; line-height: 1.8;">
+        <li><strong>Anthropic</strong> — Claude AI processes your requests (subject to <a href="https://www.anthropic.com/privacy" style="color: var(--primary);">Anthropic's privacy policy</a>)</li>
+        <li><strong>Deno Deploy</strong> — hosts the application and sandbox execution environments</li>
+        <li><strong>Resend</strong> — handles inbound and outbound email delivery</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h3>Aggregated data</h3>
+      <p>Anonymized, aggregated usage metrics (total executions, average cost, error rates) may be used for product development. Individual user content is never accessed for this purpose.</p>
+    </div>
+
+    <div class="card">
+      <h3>No warranty or liability</h3>
+      <p>This service is provided without warranty of any kind, express or implied. The operator is not liable for any damages, data loss, or issues arising from use of the service. You use emaila.gent at your own risk.</p>
+    </div>
+
+    <div class="card">
+      <h3>Contact</h3>
+      <p>Questions about data practices? Email <a href="mailto:agent@emaila.gent" style="color: var(--primary);">agent@emaila.gent</a> and your agent will forward it, or open an issue on the <a href="https://github.com/PaulKinlan/emaila.gent" style="color: var(--primary);">GitHub repository</a>.</p>
     </div>
   `,
     user,
@@ -971,9 +1043,11 @@ export function spendingContent(
   const limitDisplay = data.todayLimit === null
     ? "No limit"
     : `$${data.todayLimit.toFixed(2)}`;
-  const todayPct = data.todayLimit
-    ? Math.min(100, (data.todaySpend / data.todayLimit) * 100)
-    : 0;
+  const todayPct = data.todayLimit === null
+    ? 0
+    : data.todayLimit <= 0
+    ? data.todaySpend > 0 ? 100 : 0
+    : Math.min(100, (data.todaySpend / data.todayLimit) * 100);
   const todayBarColor = todayPct >= 95
     ? "var(--red)"
     : todayPct >= 80
@@ -1317,6 +1391,7 @@ export function adminDashboardContent(data: AdminDashboardData): string {
       <div style="padding: 0 1.5rem 1.5rem;">
         <p class="text-muted text-sm" style="margin-bottom: 12px;">Health-check all sandboxes recorded in the database. Cleans up stale references, recovers stuck workers, and times out stuck executions.</p>
         <button id="sync-sandboxes-btn" style="padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em;">Sync Sandbox State</button>
+        <a href="/admin/snapshots" style="margin-left: 12px; padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em; text-decoration: none; display: inline-block;">Manage Snapshots</a>
         <span id="sync-sandboxes-result" style="margin-left: 12px; font-size: 0.9em;"></span>
       </div>
       <script>
@@ -1739,6 +1814,32 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
           </form>
           <div class="text-sm text-muted" style="margin-top:4px;">Leave empty for default (100 turns). Range: 5–500.</div>
         </td></tr>
+        <tr><td class="text-muted">Anthropic API key</td><td>
+          <form method="POST" action="/admin/user/${
+    encodeURIComponent(email)
+  }/api-key" style="display:flex;align-items:center;gap:8px;margin:0;">
+            <input type="password" name="api_key"
+              placeholder="${
+    targetUser.custom_anthropic_api_key
+      ? "Custom key set (enter new to replace)"
+      : "Using system default"
+  }"
+              style="width:260px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font-size:0.9em;">
+            <button type="submit" style="padding:4px 12px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Save</button>
+            ${
+    targetUser.custom_anthropic_api_key
+      ? `<button type="button" onclick="clearApiKey(this)" data-email="${
+        escapeHtml(email)
+      }" style="padding:4px 12px;background:#dc3545;color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.85em;">Clear</button>`
+      : ""
+  }
+          </form>
+          <div class="text-sm text-muted" style="margin-top:4px;">${
+    targetUser.custom_anthropic_api_key
+      ? "Custom key is set. Enter a new key to replace, or click Clear to revert to system default."
+      : "Leave empty to use system default. Paste a key to override for this user."
+  }</div>
+        </td></tr>
       </table>
     </div>
     <div class="card"><div class="card-header"><h2>Agents (${agents.length})</h2></div>${agentsHtml}</div>
@@ -1757,6 +1858,20 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
         } catch (err) {
           alert(err.message || 'Failed to delete task');
           btn.textContent = 'Delete';
+          btn.disabled = false;
+        }
+      }
+      async function clearApiKey(btn) {
+        if (!confirm('Clear custom API key and revert to system default?')) return;
+        btn.disabled = true;
+        btn.textContent = 'Clearing\u2026';
+        try {
+          var res = await fetch('/admin/user/' + encodeURIComponent(btn.dataset.email) + '/api-key', { method: 'DELETE' });
+          if (!res.ok) { var d = await res.json(); throw new Error(d.error || 'Failed'); }
+          location.reload();
+        } catch (err) {
+          alert(err.message || 'Failed to clear API key');
+          btn.textContent = 'Clear';
           btn.disabled = false;
         }
       }
@@ -2871,6 +2986,353 @@ export function voicePage(
     </script>`;
 
   return baseLayout("Voice", content, user);
+}
+
+export function knowledgeAgentPicker(
+  user: UserV2,
+  agents: AgentV2[],
+): string {
+  let agentListHtml = "";
+  for (const agent of agents) {
+    agentListHtml += `
+      <div style="padding: 0.75rem 0; border-bottom: 1px solid var(--border);">
+        <a href="/knowledge/${agent.id}" style="font-weight: 500; font-size: 1rem;">
+          ${escapeHtml(agent.agent_name)}
+        </a>
+        <span style="color: var(--muted); font-size: 0.85rem; margin-left: 0.5rem;">${
+      escapeHtml(agent.agent_address)
+    }</span>
+      </div>`;
+  }
+
+  return baseLayout(
+    "Knowledge Base",
+    `<div style="max-width: 600px; margin: 2rem auto;">
+      <h1 style="margin-bottom: 0.5rem;">Knowledge Base</h1>
+      <p style="color: var(--muted); margin-bottom: 1.5rem;">Choose an agent to browse its knowledge base.</p>
+      ${agentListHtml}
+    </div>`,
+    user,
+  );
+}
+
+// ============ SNAPSHOT MANAGEMENT ============
+
+interface SnapshotManagementData {
+  currentUser: UserV2;
+  snapshots: SandboxSnapshot[];
+  installScriptTemplate: string;
+}
+
+export function snapshotManagementPage(data: SnapshotManagementData): string {
+  return baseLayout(
+    "Snapshot Management",
+    snapshotManagementContent(data),
+    data.currentUser,
+  );
+}
+
+export function snapshotManagementContent(
+  data: SnapshotManagementData,
+): string {
+  const { snapshots, installScriptTemplate } = data;
+
+  const statusBadge = (s: SandboxSnapshot) => {
+    const colors: Record<string, string> = {
+      creating: "var(--amber)",
+      ready: "var(--green)",
+      failed: "var(--red)",
+      deleted: "var(--muted)",
+    };
+    const color = colors[s.status] || "var(--muted)";
+    return `<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:0.8em;background:${color};color:white;">${
+      escapeHtml(s.status)
+    }</span>`;
+  };
+
+  const defaultBadge = (s: SandboxSnapshot) =>
+    s.is_default
+      ? ` <span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:0.8em;background:var(--primary);color:white;">default</span>`
+      : "";
+
+  const snapshotRows = snapshots.length === 0
+    ? `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted);">No snapshots yet. Create one below.</td></tr>`
+    : snapshots
+      .map(
+        (s) =>
+          `<tr data-snapshot-id="${s.id}">
+        <td><strong>${escapeHtml(s.name)}</strong>${defaultBadge(s)}</td>
+        <td class="mono text-sm">${escapeHtml(s.snapshot_slug)}</td>
+        <td>${statusBadge(s)}</td>
+        <td class="text-sm">${escapeHtml(s.region)}</td>
+        <td class="text-sm">${escapeHtml(s.created_by_email || "—")}</td>
+        <td class="text-sm">${new Date(s.created_at).toLocaleDateString()}</td>
+        <td>
+          ${
+            s.status === "creating"
+              ? `<button class="snapshot-action-btn" data-action="ssh" data-id="${s.id}" style="padding:4px 8px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.8em;margin:2px;">SSH</button>
+               <button class="snapshot-action-btn" data-action="run-script" data-id="${s.id}" style="padding:4px 8px;background:var(--amber);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.8em;margin:2px;">Run Script</button>
+               <button class="snapshot-action-btn" data-action="finalize" data-id="${s.id}" style="padding:4px 8px;background:var(--green);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.8em;margin:2px;">Finalize</button>`
+              : ""
+          }
+          ${
+            s.status === "ready" && !s.is_default
+              ? `<button class="snapshot-action-btn" data-action="set-default" data-id="${s.id}" style="padding:4px 8px;background:var(--primary);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.8em;margin:2px;">Set Default</button>`
+              : ""
+          }
+          ${
+            !s.is_default
+              ? `<button class="snapshot-action-btn" data-action="delete" data-id="${s.id}" style="padding:4px 8px;background:var(--red);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.8em;margin:2px;">Delete</button>`
+              : ""
+          }
+        </td>
+      </tr>
+      ${
+            s.description || s.install_script || s.error_message
+              ? `<tr class="snapshot-details-row" data-snapshot-id="${s.id}" style="display:none;">
+          <td colspan="7" style="background:var(--bg);padding:12px;">
+            ${
+                s.description
+                  ? `<p style="margin-bottom:8px;"><strong>Description:</strong> ${
+                    escapeHtml(s.description)
+                  }</p>`
+                  : ""
+              }
+            ${
+                s.error_message
+                  ? `<p style="margin-bottom:8px;color:var(--red);"><strong>Error:</strong> ${
+                    escapeHtml(s.error_message)
+                  }</p>`
+                  : ""
+              }
+            ${
+                s.install_script
+                  ? `<details><summary style="cursor:pointer;color:var(--primary);font-size:0.9em;">Install Script</summary><pre style="margin-top:8px;padding:12px;background:var(--card-bg);border:1px solid var(--border);border-radius:6px;overflow-x:auto;font-size:0.85em;max-height:300px;">${
+                    escapeHtml(s.install_script)
+                  }</pre></details>`
+                  : ""
+              }
+          </td>
+        </tr>`
+              : ""
+          }`,
+      )
+      .join("");
+
+  return `
+    <p style="margin-bottom: 16px;"><a href="/admin" style="color: var(--primary); text-decoration: none;">&larr; Back to Admin</a></p>
+    <h1 style="margin-bottom: 24px;">Snapshot Management</h1>
+
+    <div class="card" style="margin-bottom: 24px;">
+      <div class="card-header"><h2>Snapshots</h2></div>
+      <div style="overflow-x: auto;">
+        <table>
+          <thead>
+            <tr><th>Name</th><th>Slug</th><th>Status</th><th>Region</th><th>Created By</th><th>Date</th><th>Actions</th></tr>
+          </thead>
+          <tbody>${snapshotRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 24px;">
+      <div class="card-header"><h2>Create New Snapshot</h2></div>
+      <div style="padding: 0 1.5rem 1.5rem;">
+        <form id="create-snapshot-form">
+          <div style="margin-bottom: 12px;">
+            <label style="display:block;font-weight:600;margin-bottom:4px;">Name *</label>
+            <input type="text" name="name" required placeholder="e.g. agent-toolchain-v2" style="width:100%;max-width:400px;padding:8px;border:1px solid var(--border);border-radius:6px;">
+          </div>
+          <div style="margin-bottom: 12px;">
+            <label style="display:block;font-weight:600;margin-bottom:4px;">Description</label>
+            <textarea name="description" rows="2" placeholder="What's in this snapshot..." style="width:100%;max-width:600px;padding:8px;border:1px solid var(--border);border-radius:6px;resize:vertical;"></textarea>
+          </div>
+          <div style="margin-bottom: 12px;">
+            <label style="display:block;font-weight:600;margin-bottom:4px;">Install Script</label>
+            <textarea name="install_script" rows="10" style="width:100%;max-width:600px;padding:8px;border:1px solid var(--border);border-radius:6px;resize:vertical;font-family:monospace;font-size:0.85em;">${
+    escapeHtml(installScriptTemplate)
+  }</textarea>
+            <div class="text-sm text-muted" style="margin-top:4px;">Pre-filled from the install script template. Customize per-snapshot if needed.</div>
+          </div>
+          <button type="submit" style="padding:8px 20px;background:var(--primary);color:white;border:none;border-radius:6px;cursor:pointer;">Create Staging Sandbox</button>
+          <span id="create-snapshot-result" style="margin-left: 12px; font-size: 0.9em;"></span>
+        </form>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 24px;">
+      <div class="card-header"><h2>Install Script Template</h2></div>
+      <div style="padding: 0 1.5rem 1.5rem;">
+        <p class="text-muted text-sm" style="margin-bottom: 12px;">Default install script pre-filled when creating new snapshots. Edit here to update the template.</p>
+        <form id="save-install-script-form">
+          <textarea name="install_script" rows="12" style="width:100%;max-width:600px;padding:8px;border:1px solid var(--border);border-radius:6px;resize:vertical;font-family:monospace;font-size:0.85em;">${
+    escapeHtml(installScriptTemplate)
+  }</textarea>
+          <div style="margin-top:8px;">
+            <button type="submit" style="padding:8px 16px;background:var(--primary);color:white;border:none;border-radius:6px;cursor:pointer;">Save Template</button>
+            <span id="save-script-result" style="margin-left: 12px; font-size: 0.9em;"></span>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div id="action-output" class="card" style="margin-bottom: 24px; display: none;">
+      <div class="card-header"><h2>Action Output</h2></div>
+      <div style="padding: 0 1.5rem 1.5rem;">
+        <pre id="action-output-content" style="padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;overflow-x:auto;font-size:0.85em;max-height:400px;overflow-y:auto;white-space:pre-wrap;"></pre>
+      </div>
+    </div>
+
+    <script>
+    // Toggle snapshot detail rows on name click
+    document.querySelectorAll('tbody tr:not(.snapshot-details-row)').forEach(function(row) {
+      var nameCell = row.querySelector('td:first-child');
+      if (nameCell) {
+        nameCell.style.cursor = 'pointer';
+        nameCell.addEventListener('click', function() {
+          var snapshotId = row.dataset.snapshotId;
+          if (!snapshotId) return;
+          var detailRow = document.querySelector('.snapshot-details-row[data-snapshot-id="' + snapshotId + '"]');
+          if (detailRow) {
+            detailRow.style.display = detailRow.style.display === 'none' ? '' : 'none';
+          }
+        });
+      }
+    });
+
+    // Snapshot action buttons
+    document.querySelectorAll('.snapshot-action-btn').forEach(function(btn) {
+      btn.addEventListener('click', async function() {
+        var action = this.dataset.action;
+        var id = this.dataset.id;
+        var outputDiv = document.getElementById('action-output');
+        var outputContent = document.getElementById('action-output-content');
+
+        if (action === 'delete' && !confirm('Delete this snapshot?')) return;
+        if (action === 'finalize' && !confirm('Finalize this snapshot? The staging sandbox will be killed and the volume will be snapshotted.')) return;
+
+        this.disabled = true;
+        var origText = this.textContent;
+        this.textContent = 'Working...';
+
+        try {
+          var res = await fetch('/admin/snapshots/' + id + '/' + action, { method: 'POST' });
+          var data = await res.json();
+          if (data.ok) {
+            if (data.output) {
+              outputDiv.style.display = 'block';
+              if (data.exitCode != null && data.exitCode !== 0) {
+                outputContent.textContent = 'Install script exited with code ' + data.exitCode + ':\\n\\n' + data.output;
+                outputContent.style.color = 'var(--red, #e53e3e)';
+              } else {
+                outputContent.textContent = data.output;
+                outputContent.style.color = '';
+              }
+            }
+            if (data.sshInfo) {
+              outputDiv.style.display = 'block';
+              outputContent.textContent = 'SSH Command: ' + data.sshInfo.command + '\\n\\nHostname: ' + data.sshInfo.hostname + '\\nUsername: ' + data.sshInfo.username;
+            }
+            if (action === 'delete' || action === 'set-default' || action === 'finalize') {
+              window.location.reload();
+            } else {
+              this.disabled = false;
+              this.textContent = origText;
+            }
+          } else {
+            alert('Error: ' + (data.error || 'Unknown error'));
+            this.disabled = false;
+            this.textContent = origText;
+          }
+        } catch (err) {
+          alert('Error: ' + err.message);
+          this.disabled = false;
+          this.textContent = origText;
+        }
+      });
+    });
+
+    // Create snapshot form
+    document.getElementById('create-snapshot-form').addEventListener('submit', async function(e) {
+      e.preventDefault();
+      var form = this;
+      var btn = form.querySelector('button[type="submit"]');
+      var result = document.getElementById('create-snapshot-result');
+      var outputDiv = document.getElementById('action-output');
+      var outputContent = document.getElementById('action-output-content');
+
+      btn.disabled = true;
+      btn.textContent = 'Creating...';
+      result.textContent = '';
+
+      try {
+        var formData = new FormData(form);
+        var res = await fetch('/admin/snapshots/create-staging', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: formData.get('name'),
+            description: formData.get('description'),
+            install_script: formData.get('install_script'),
+          }),
+        });
+        var data = await res.json();
+        if (data.ok) {
+          result.style.color = 'var(--green)';
+          result.textContent = 'Staging sandbox created!';
+          if (data.sshInfo) {
+            outputDiv.style.display = 'block';
+            outputContent.textContent = 'SSH Command: ' + data.sshInfo.command + '\\n\\nHostname: ' + data.sshInfo.hostname + '\\nUsername: ' + data.sshInfo.username;
+          }
+          setTimeout(function() { window.location.reload(); }, 2000);
+        } else {
+          result.style.color = 'var(--red)';
+          result.textContent = 'Error: ' + (data.error || 'Unknown error');
+          btn.disabled = false;
+          btn.textContent = 'Create Staging Sandbox';
+        }
+      } catch (err) {
+        result.style.color = 'var(--red)';
+        result.textContent = 'Error: ' + err.message;
+        btn.disabled = false;
+        btn.textContent = 'Create Staging Sandbox';
+      }
+    });
+
+    // Save install script template
+    document.getElementById('save-install-script-form').addEventListener('submit', async function(e) {
+      e.preventDefault();
+      var form = this;
+      var btn = form.querySelector('button[type="submit"]');
+      var result = document.getElementById('save-script-result');
+
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      result.textContent = '';
+
+      try {
+        var formData = new FormData(form);
+        var res = await fetch('/admin/snapshots/save-install-script', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ install_script: formData.get('install_script') }),
+        });
+        var data = await res.json();
+        if (data.ok) {
+          result.style.color = 'var(--green)';
+          result.textContent = 'Saved!';
+        } else {
+          result.style.color = 'var(--red)';
+          result.textContent = 'Error: ' + (data.error || 'Unknown error');
+        }
+      } catch (err) {
+        result.style.color = 'var(--red)';
+        result.textContent = 'Error: ' + err.message;
+      }
+      btn.disabled = false;
+      btn.textContent = 'Save Template';
+    });
+    </script>`;
 }
 
 export function jsonResponse(data: unknown, status = 200): Response {
