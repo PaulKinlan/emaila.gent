@@ -3017,7 +3017,13 @@ export function snapshotManagementContent(
           if (data.ok) {
             if (data.output) {
               outputDiv.style.display = 'block';
-              outputContent.textContent = data.output;
+              if (data.exitCode != null && data.exitCode !== 0) {
+                outputContent.textContent = 'Install script exited with code ' + data.exitCode + ':\\n\\n' + data.output;
+                outputContent.style.color = 'var(--red, #e53e3e)';
+              } else {
+                outputContent.textContent = data.output;
+                outputContent.style.color = '';
+              }
             }
             if (data.sshInfo) {
               outputDiv.style.display = 'block';

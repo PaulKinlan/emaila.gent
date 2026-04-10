@@ -3829,6 +3829,7 @@ export async function createStagingSnapshot(opts: {
 
   // Boot sandbox — wrap in try/catch to clean up on failure
   let sandbox: Sandbox | null = null;
+  let snapshot: SandboxSnapshot | null = null;
   try {
     sandbox = await Sandbox.create({
       region: VOLUME_REGION,
@@ -3838,7 +3839,7 @@ export async function createStagingSnapshot(opts: {
     console.log(`📸 Created staging sandbox: ${sandbox.id}`);
 
     // Record in DB
-    const snapshot = await createSnapshotRecord({
+    snapshot = await createSnapshotRecord({
       snapshotSlug,
       name: opts.name,
       description: opts.description,
@@ -3880,6 +3881,17 @@ export async function createStagingSnapshot(opts: {
       await client.volumes.delete(volume.slug);
     } catch {
       // Ignore volume delete errors
+    }
+    // If DB record was created, mark it as failed so it doesn't stay orphaned in 'creating' status
+    if (snapshot) {
+      try {
+        await updateSnapshotRecord(snapshot.id, {
+          status: "failed",
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+      } catch {
+        // Ignore DB cleanup errors
+      }
     }
     throw err;
   }
@@ -4073,6 +4085,7 @@ export async function deleteSnapshotFull(
   const client = new Client();
 
   // Delete from Deno API if it has a real snapshot
+  let apiDeleteFailed = false;
   if (snapshot.snapshot_id || snapshot.status === "ready") {
     try {
       await client.snapshots.delete(snapshot.snapshot_slug);
@@ -4080,12 +4093,21 @@ export async function deleteSnapshotFull(
         `📸 Deleted snapshot from API: ${snapshot.snapshot_slug}`,
       );
     } catch (err) {
+      apiDeleteFailed = true;
       console.warn(
         `📸 Could not delete snapshot from API: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
     }
+  }
+
+  // If API delete failed for a ready snapshot, don't soft-delete the DB record —
+  // the remote snapshot still exists (and incurs cost). Admin can retry later.
+  if (apiDeleteFailed && snapshot.status === "ready") {
+    throw new Error(
+      "Remote snapshot deletion failed. The snapshot record is preserved so you can retry. Check logs for details.",
+    );
   }
 
   // Kill staging sandbox if still around (both creating and failed states)
