@@ -19,6 +19,14 @@
  *   DELETE /admin/scheduled-tasks/:id — Admin delete any scheduled task
  *   GET  /admin/sandboxes      — List all sandboxes (API + DB reconciliation)
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
+ *   GET  /admin/snapshots      — Snapshot management page
+ *   POST /admin/snapshots/create-staging — Create staging sandbox for snapshot
+ *   POST /admin/snapshots/save-install-script — Update install script template
+ *   POST /admin/snapshots/:id/ssh — Get SSH for staging snapshot
+ *   POST /admin/snapshots/:id/run-script — Run install script in staging
+ *   POST /admin/snapshots/:id/finalize — Finalize snapshot from staging
+ *   POST /admin/snapshots/:id/set-default — Set snapshot as default
+ *   POST /admin/snapshots/:id/delete — Delete a snapshot
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream
@@ -63,12 +71,15 @@ import {
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
+  getSystemConfig,
   getUserAgents,
   getUserV2,
   initDatabase,
+  listSnapshots,
   logVoiceIntakeTurn,
   purgeOldExecutionContent,
   retryScheduledTask,
+  setSystemConfig,
   updateAgentName,
   updateUserCustomApiKey,
   updateUserDailySpendLimit,
@@ -104,17 +115,24 @@ import {
   magicLinkSentPage,
   privacyPage,
   redirect,
+  snapshotManagementPage,
   streamingHtmlResponse,
   voicePage,
 } from "./lib/pages.ts";
 import {
+  createStagingSnapshot,
+  deleteSnapshotFull,
   dispatchSandboxTask,
   downloadAgentVolume,
   exposeSandboxFileBrowser,
   exposeSandboxSsh,
+  exposeStagingSnapshotSsh,
+  finalizeSnapshot,
   forceStopWorker,
   isExecutionRunning,
   readRunningExecutionLog,
+  runSnapshotInstallScript,
+  setSnapshotDefault,
 } from "./lib/sandbox-orchestrator.ts";
 import {
   parseInboundWebhook,
@@ -1698,6 +1716,160 @@ Rules:
       const result = await monitorSandboxes();
 
       return jsonResponse({ ok: true, ...result });
+    }
+
+    // ============ ADMIN: Snapshot Management ============
+
+    if (url.pathname === "/admin/snapshots" && req.method === "GET") {
+      const user = await getSessionUser(req);
+      if (!user) return redirect("/login");
+      if (!user.is_admin) return htmlResponse("<h1>403 Forbidden</h1>", 403);
+
+      const [snapshots, installScriptTemplate] = await Promise.all([
+        listSnapshots(),
+        getSystemConfig("snapshot_install_script"),
+      ]);
+
+      return htmlResponse(
+        snapshotManagementPage({
+          currentUser: user,
+          snapshots,
+          installScriptTemplate: installScriptTemplate ??
+            "#!/bin/bash\nset -euo pipefail\n\n# Install packages and tools here\n# This script runs inside the staging sandbox\n\napt-get update\napt-get install -y \\\n  build-essential \\\n  curl \\\n  git\n",
+        }),
+      );
+    }
+
+    if (
+      url.pathname === "/admin/snapshots/create-staging" &&
+      req.method === "POST"
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      try {
+        const body = await req.json();
+        const name = typeof body.name === "string" ? body.name.trim() : "";
+        if (!name) return jsonResponse({ error: "Name is required" }, 400);
+
+        const description = typeof body.description === "string"
+          ? body.description.trim()
+          : undefined;
+        const installScript = typeof body.install_script === "string"
+          ? body.install_script
+          : undefined;
+
+        console.log(
+          `📸 Admin ${user.email} creating staging snapshot "${name}"`,
+        );
+        const result = await createStagingSnapshot({
+          name,
+          description,
+          installScript,
+          adminEmail: user.email,
+        });
+
+        return jsonResponse({
+          ok: true,
+          snapshot: result.snapshot,
+          sshInfo: result.sshInfo,
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`📸 Staging snapshot creation failed: ${errMsg}`);
+        return jsonResponse({ error: errMsg }, 500);
+      }
+    }
+
+    if (
+      url.pathname === "/admin/snapshots/save-install-script" &&
+      req.method === "POST"
+    ) {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      try {
+        const body = await req.json();
+        const installScript = typeof body.install_script === "string"
+          ? body.install_script
+          : "";
+
+        await setSystemConfig("snapshot_install_script", installScript);
+        console.log(
+          `📸 Admin ${user.email} updated install script template`,
+        );
+        return jsonResponse({ ok: true });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        return jsonResponse({ error: errMsg }, 500);
+      }
+    }
+
+    // Snapshot action routes: /admin/snapshots/:id/:action
+    const snapshotActionMatch = url.pathname.match(
+      /^\/admin\/snapshots\/(\d+)\/(ssh|run-script|finalize|set-default|delete)$/,
+    );
+    if (snapshotActionMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const snapshotId = parseInt(snapshotActionMatch[1], 10);
+      const action = snapshotActionMatch[2];
+
+      try {
+        switch (action) {
+          case "ssh": {
+            console.log(
+              `📸 Admin ${user.email} requesting SSH for snapshot ${snapshotId}`,
+            );
+            const sshInfo = await exposeStagingSnapshotSsh(snapshotId);
+            return jsonResponse({ ok: true, sshInfo });
+          }
+          case "run-script": {
+            console.log(
+              `📸 Admin ${user.email} running install script for snapshot ${snapshotId}`,
+            );
+            const result = await runSnapshotInstallScript(snapshotId);
+            return jsonResponse({
+              ok: true,
+              output: result.output,
+              exitCode: result.exitCode,
+            });
+          }
+          case "finalize": {
+            console.log(
+              `📸 Admin ${user.email} finalizing snapshot ${snapshotId}`,
+            );
+            const snapshot = await finalizeSnapshot(snapshotId);
+            return jsonResponse({ ok: true, snapshot });
+          }
+          case "set-default": {
+            console.log(
+              `📸 Admin ${user.email} setting snapshot ${snapshotId} as default`,
+            );
+            await setSnapshotDefault(snapshotId);
+            return jsonResponse({ ok: true });
+          }
+          case "delete": {
+            console.log(
+              `📸 Admin ${user.email} deleting snapshot ${snapshotId}`,
+            );
+            await deleteSnapshotFull(snapshotId);
+            return jsonResponse({ ok: true });
+          }
+          default:
+            return jsonResponse({ error: "Unknown action" }, 400);
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(
+          `📸 Snapshot action "${action}" failed for ${snapshotId}: ${errMsg}`,
+        );
+        return jsonResponse({ error: errMsg }, 500);
+      }
     }
 
     // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
