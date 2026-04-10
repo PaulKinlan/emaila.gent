@@ -1605,6 +1605,8 @@ export interface QueueTaskItem {
   attachments: Array<{ filename: string; content: string }>;
   /** Custom Anthropic API key override. If set, the worker uses this instead of the sandbox secret. */
   customAnthropicApiKey?: string | null;
+  /** Effective API key to use for this execution (custom or system default). Always set. */
+  effectiveAnthropicApiKey?: string;
 }
 
 /** Result returned from dispatchSandboxTask. */
@@ -1670,6 +1672,7 @@ function buildQueueItem(
       : null,
     attachments: [],
     customAnthropicApiKey: user.custom_anthropic_api_key || null,
+    effectiveAnthropicApiKey: getEffectiveApiKey(user),
   };
 }
 

@@ -398,7 +398,7 @@ export interface UserV2 {
   updated_at: string;
 }
 
-function rowToUser(row: Record<string, unknown>): UserV2 {
+export function rowToUser(row: Record<string, unknown>): UserV2 {
   return {
     id: row.id as number,
     email: row.email as string,
