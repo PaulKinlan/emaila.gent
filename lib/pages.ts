@@ -1217,25 +1217,25 @@ export function adminDashboardContent(data: AdminDashboardData): string {
     <div class="card">
       <div class="card-header"><h2>Live Sandboxes</h2></div>
       <div style="padding: 0 1.5rem 1.5rem;">
-        <p class="text-muted text-sm" style="margin-bottom: 12px;">Query the Deno Sandbox API for all running sandboxes, reconciled with DB state. Shows orphaned sandboxes and stale DB references.</p>
-        <button id="list-sandboxes-btn" style="padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em;">List Sandboxes</button>
+        <p class="text-muted text-sm" style="margin-bottom: 12px;">Live view from the Deno Sandbox API, reconciled with DB state. Shows orphaned sandboxes and stale DB references.</p>
+        <button id="list-sandboxes-btn" style="padding: 8px 16px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9em;">Refresh</button>
         <span id="list-sandboxes-status" style="margin-left: 12px; font-size: 0.9em;"></span>
         <div id="list-sandboxes-result" style="margin-top: 12px; display: none;">
-          <div style="overflow-x: auto;"><table id="sandboxes-table"><thead><tr><th>Sandbox ID</th><th>Status</th><th>Agent</th><th>User</th><th>Worker</th><th>DB Tracked</th><th>Issues</th></tr></thead><tbody></tbody></table></div>
+          <div style="overflow-x: auto;"><table id="sandboxes-table"><thead><tr><th>Sandbox ID</th><th>Status</th><th>Region</th><th>Agent</th><th>User</th><th>Worker</th><th>DB Tracked</th><th>Issues</th><th>Actions</th></tr></thead><tbody></tbody></table></div>
         </div>
       </div>
       <script>
-        document.getElementById('list-sandboxes-btn').addEventListener('click', async function() {
-          const btn = this;
-          const status = document.getElementById('list-sandboxes-status');
-          const resultDiv = document.getElementById('list-sandboxes-result');
-          const tbody = document.querySelector('#sandboxes-table tbody');
+        async function loadSandboxes() {
+          var btn = document.getElementById('list-sandboxes-btn');
+          var status = document.getElementById('list-sandboxes-status');
+          var resultDiv = document.getElementById('list-sandboxes-result');
+          var tbody = document.querySelector('#sandboxes-table tbody');
           btn.disabled = true;
           btn.textContent = 'Loading...';
           status.textContent = '';
           try {
-            const res = await fetch('/admin/sandboxes');
-            const data = await res.json();
+            var res = await fetch('/admin/sandboxes');
+            var data = await res.json();
             if (data.error) {
               status.style.color = 'var(--red)';
               status.textContent = data.error;
@@ -1243,39 +1243,86 @@ export function adminDashboardContent(data: AdminDashboardData): string {
             } else {
               status.style.color = 'var(--green)';
               status.textContent = data.total + ' sandbox(es): ' + data.apiSandboxes + ' from API, ' + data.dbTracked + ' DB-tracked';
-              tbody.innerHTML = '';
-              for (const sbx of data.sandboxes) {
-                const row = document.createElement('tr');
-                const cells = [
-                  { text: (sbx.sandboxId || '').substring(0, 16) + '...', style: 'font-family:monospace;font-size:0.85em' },
-                  { text: sbx.status || '-' },
-                  { text: sbx.agentName || sbx.agentId || '-' },
-                  { text: sbx.userEmail || sbx.userId || '-' },
-                  { text: sbx.workerStatus || '-' },
-                  { text: sbx.dbTracked ? 'Yes' : 'No' },
-                ];
-                for (const cell of cells) {
-                  const td = document.createElement('td');
-                  td.textContent = String(cell.text);
-                  if (cell.style) td.setAttribute('style', cell.style);
-                  row.appendChild(td);
-                }
-                const issuesTd = document.createElement('td');
-                const issueLabels = [];
+              while (tbody.firstChild) { tbody.removeChild(tbody.firstChild); }
+              for (var si = 0; si < data.sandboxes.length; si++) {
+                var sbx = data.sandboxes[si];
+                var row = document.createElement('tr');
+                var idTd = document.createElement('td');
+                idTd.textContent = (sbx.sandboxId || '').substring(0, 16) + '...';
+                idTd.title = sbx.sandboxId;
+                idTd.style.cssText = 'font-family:monospace;font-size:0.85em;cursor:help';
+                row.appendChild(idTd);
+                var statusTd = document.createElement('td');
+                statusTd.textContent = sbx.status || '-';
+                row.appendChild(statusTd);
+                var regionTd = document.createElement('td');
+                regionTd.textContent = sbx.region || '-';
+                row.appendChild(regionTd);
+                var agentTd = document.createElement('td');
+                agentTd.textContent = sbx.agentName ? (sbx.agentName + ' (#' + sbx.agentId + ')') : (sbx.agentId || '-');
+                row.appendChild(agentTd);
+                var userTd = document.createElement('td');
+                userTd.textContent = sbx.userEmail || sbx.userId || '-';
+                row.appendChild(userTd);
+                var workerTd = document.createElement('td');
+                workerTd.textContent = sbx.workerStatus || '-';
+                row.appendChild(workerTd);
+                var dbTd = document.createElement('td');
+                dbTd.textContent = sbx.dbTracked ? 'Yes' : 'No';
+                row.appendChild(dbTd);
+                var issuesTd = document.createElement('td');
+                var issueLabels = [];
                 if (sbx.orphaned) issueLabels.push('orphaned');
                 if (sbx.staleReference) issueLabels.push('stale ref');
                 if (issueLabels.length > 0) {
-                  issueLabels.forEach(function(label, i) {
-                    if (i > 0) issuesTd.appendChild(document.createTextNode(', '));
-                    const span = document.createElement('span');
-                    span.textContent = label;
-                    span.style.color = label === 'orphaned' ? 'var(--red)' : 'var(--yellow)';
+                  for (var li = 0; li < issueLabels.length; li++) {
+                    if (li > 0) issuesTd.appendChild(document.createTextNode(', '));
+                    var span = document.createElement('span');
+                    span.textContent = issueLabels[li];
+                    span.style.color = issueLabels[li] === 'orphaned' ? 'var(--red)' : 'var(--yellow)';
                     issuesTd.appendChild(span);
-                  });
+                  }
                 } else {
                   issuesTd.textContent = '-';
                 }
                 row.appendChild(issuesTd);
+                var actionsTd = document.createElement('td');
+                actionsTd.style.whiteSpace = 'nowrap';
+                if (sbx.status !== 'not_in_api') {
+                  var killBtn = document.createElement('button');
+                  killBtn.textContent = 'Kill';
+                  killBtn.style.cssText = 'padding:4px 8px;background:var(--red,#e53e3e);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.8em;margin-right:4px';
+                  killBtn.dataset.sandboxId = sbx.sandboxId;
+                  killBtn.addEventListener('click', (function(sandboxId) { return async function() {
+                    if (!confirm('Kill sandbox ' + sandboxId.substring(0, 16) + '...?')) return;
+                    this.disabled = true;
+                    this.textContent = '...';
+                    try {
+                      var r = await fetch('/admin/sandbox/' + encodeURIComponent(sandboxId) + '/kill', { method: 'POST' });
+                      var d = await r.json();
+                      if (d.ok) { loadSandboxes(); } else { alert(d.error || 'Failed'); this.disabled = false; this.textContent = 'Kill'; }
+                    } catch (e) { alert('Error: ' + e.message); this.disabled = false; this.textContent = 'Kill'; }
+                  }; })(sbx.sandboxId));
+                  actionsTd.appendChild(killBtn);
+                }
+                if (sbx.staleReference || sbx.dbTracked) {
+                  var clearBtn = document.createElement('button');
+                  clearBtn.textContent = 'Clear Ref';
+                  clearBtn.style.cssText = 'padding:4px 8px;background:var(--yellow,#d69e2e);color:white;border:none;border-radius:4px;cursor:pointer;font-size:0.8em';
+                  clearBtn.addEventListener('click', (function(sandboxId) { return async function() {
+                    if (!confirm('Clear DB reference for sandbox ' + sandboxId.substring(0, 16) + '...?')) return;
+                    this.disabled = true;
+                    this.textContent = '...';
+                    try {
+                      var r = await fetch('/admin/sandbox/' + encodeURIComponent(sandboxId) + '/clear-ref', { method: 'POST' });
+                      var d = await r.json();
+                      if (d.ok) { loadSandboxes(); } else { alert(d.error || 'Failed'); this.disabled = false; this.textContent = 'Clear Ref'; }
+                    } catch (e) { alert('Error: ' + e.message); this.disabled = false; this.textContent = 'Clear Ref'; }
+                  }; })(sbx.sandboxId));
+                  actionsTd.appendChild(clearBtn);
+                }
+                if (!actionsTd.hasChildNodes()) { actionsTd.textContent = '-'; }
+                row.appendChild(actionsTd);
                 tbody.appendChild(row);
               }
               resultDiv.style.display = 'block';
@@ -1285,8 +1332,10 @@ export function adminDashboardContent(data: AdminDashboardData): string {
             status.textContent = 'Error: ' + err.message;
           }
           btn.disabled = false;
-          btn.textContent = 'List Sandboxes';
-        });
+          btn.textContent = 'Refresh';
+        }
+        document.getElementById('list-sandboxes-btn').addEventListener('click', loadSandboxes);
+        loadSandboxes();
       </script>
     </div>
     <div class="card"><div class="card-header"><h2>Cost Per User</h2></div>${costPerUserHtml}</div>

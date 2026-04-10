@@ -19,6 +19,8 @@
  *   DELETE /admin/scheduled-tasks/:id — Admin delete any scheduled task
  *   GET  /admin/sandboxes      — List all sandboxes (API + DB reconciliation)
  *   POST /admin/sync-sandboxes — Audit/sync all sandbox state
+ *   POST /admin/sandbox/:id/kill — Kill a specific sandbox by ID
+ *   POST /admin/sandbox/:id/clear-ref — Clear stale DB reference for a sandbox
  *   GET  /execution/:id       — Execution detail page (user)
  *   GET  /admin/execution/:id — Execution detail page (admin)
  *   GET  /api/execution/:id/stream — SSE live log stream
@@ -50,11 +52,13 @@
  *   Daily at 3 AM    — purge old execution content
  */
 
+import { Sandbox } from "jsr:@deno/sandbox";
 import sql from "./db/client.ts";
 import {
   checkDailySpendLimit,
   checkUserRateLimit,
   checkVoiceIntakeRateLimit,
+  clearAgentWorkerState,
   deleteAgent,
   deleteScheduledTask,
   deleteScheduledTaskAdmin,
@@ -71,6 +75,7 @@ import {
   purgeOldExecutionContent,
   retryScheduledTask,
   updateAgentName,
+  updateAgentSandboxId,
   updateUserDailySpendLimit,
   updateUserExecutionTimeout,
   updateUserMaxAgents,
@@ -1644,6 +1649,127 @@ Rules:
       const result = await monitorSandboxes();
 
       return jsonResponse({ ok: true, ...result });
+    }
+
+    // ============ ADMIN: Kill a specific sandbox by ID ============
+
+    const killSandboxByIdMatch = url.pathname.match(
+      /^\/admin\/sandbox\/([a-zA-Z0-9_-]+)\/kill$/,
+    );
+    if (killSandboxByIdMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const sandboxId = killSandboxByIdMatch[1];
+
+      // Fail any running executions associated with this sandbox
+      const runningExecs = await sql`
+        UPDATE sandbox_executions
+        SET status = 'failure',
+            error_message = 'Force-stopped by admin (sandbox kill)',
+            stop_reason = 'force_stopped',
+            completed_at = NOW()
+        WHERE sandbox_id = ${sandboxId}
+          AND status IN ('queued', 'started', 'running')
+        RETURNING id
+      `;
+
+      // Clear DB references for any agent pointing to this sandbox
+      const agentsCleared = await sql`
+        UPDATE agents
+        SET sandbox_id = NULL,
+            worker_pid = NULL,
+            worker_status = 'idle',
+            worker_session_id = NULL,
+            worker_started_at = NULL,
+            worker_last_heartbeat_at = NULL,
+            updated_at = NOW()
+        WHERE sandbox_id = ${sandboxId}
+        RETURNING id, agent_name
+      `;
+
+      // Kill the sandbox via API
+      let killed = false;
+      try {
+        const sandbox = await Sandbox.connect({ id: sandboxId });
+        try {
+          await sandbox.kill();
+          killed = true;
+        } finally {
+          try {
+            await sandbox.close();
+          } catch { /* ignore close errors after kill */ }
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `⚠️ Could not kill sandbox ${sandboxId}: ${errMsg}`,
+        );
+        // If it's already gone, that's fine
+        if (
+          errMsg.toLowerCase().includes("not found") ||
+          errMsg.includes("404")
+        ) {
+          killed = true; // Already gone
+        }
+      }
+
+      console.log(
+        `🔴 Admin ${user.email} killed sandbox ${sandboxId}: killed=${killed}, ` +
+          `executions_stopped=${runningExecs.length}, agents_cleared=${agentsCleared.length}`,
+      );
+
+      return jsonResponse({
+        ok: true,
+        sandboxId,
+        killed,
+        executions_stopped: runningExecs.length,
+        agents_cleared: agentsCleared.map((a) => ({
+          id: a.id,
+          name: a.agent_name,
+        })),
+      });
+    }
+
+    // ============ ADMIN: Clear stale DB reference for a sandbox ============
+
+    const clearRefMatch = url.pathname.match(
+      /^\/admin\/sandbox\/([a-zA-Z0-9_-]+)\/clear-ref$/,
+    );
+    if (clearRefMatch && req.method === "POST") {
+      const user = await getSessionUser(req);
+      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!user.is_admin) return jsonResponse({ error: "Forbidden" }, 403);
+
+      const sandboxId = clearRefMatch[1];
+
+      const agentsCleared = await sql`
+        UPDATE agents
+        SET sandbox_id = NULL,
+            worker_pid = NULL,
+            worker_status = 'idle',
+            worker_session_id = NULL,
+            worker_started_at = NULL,
+            worker_last_heartbeat_at = NULL,
+            updated_at = NOW()
+        WHERE sandbox_id = ${sandboxId}
+        RETURNING id, agent_name
+      `;
+
+      console.log(
+        `🧹 Admin ${user.email} cleared DB reference for sandbox ${sandboxId}: ` +
+          `${agentsCleared.length} agent(s) updated`,
+      );
+
+      return jsonResponse({
+        ok: true,
+        sandboxId,
+        agents_cleared: agentsCleared.map((a) => ({
+          id: a.id,
+          name: a.agent_name,
+        })),
+      });
     }
 
     // ============ ADMIN: User detail page (must come after specific /admin/user/ POST routes) ============
