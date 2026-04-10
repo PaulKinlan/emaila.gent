@@ -400,10 +400,10 @@ ${body}
 </html>`;
 }
 
-function buildBreadcrumbs(relativePath: string, tokenPrefix: string): string {
+function buildBreadcrumbs(relativePath: string): string {
   const parts = relativePath.split("/").filter(Boolean);
-  let crumbs = `<a href="${tokenPrefix}/">\u007E/</a>`;
-  let accumulated = tokenPrefix;
+  let crumbs = `<a href="/">\u007E/</a>`;
+  let accumulated = "";
   for (let i = 0; i < parts.length; i++) {
     accumulated += "/" + encodeURIComponent(parts[i]);
     if (i === parts.length - 1) {
@@ -426,18 +426,14 @@ export async function renderDirectory(
   user: UserV2,
   agent: AgentV2,
   relativePath: string,
-  token: string,
 ): Promise<string> {
   const absPath = resolveSafePath(relativePath);
   if (!absPath) return pageLayout("Forbidden", "", "<h1>Forbidden</h1>");
 
-  const tokenPrefix = `/${token}`;
-
   return await withSandbox(user, agent, async (sandbox) => {
     const entries = await listDirectory(sandbox, absPath);
     const encodedRelPath = encodePathSegments(relativePath || "/");
-    const fullEncodedPath = tokenPrefix +
-      (encodedRelPath === "/" ? "" : encodedRelPath);
+    const fullEncodedPath = encodedRelPath === "/" ? "" : encodedRelPath;
 
     let tableRows = "";
 
@@ -446,7 +442,7 @@ export async function renderDirectory(
       const parts = relativePath.split("/").filter(Boolean);
       parts.pop();
       const parentRel = parts.length > 0 ? parts.join("/") : "";
-      const parentHref = tokenPrefix + "/" +
+      const parentHref = "/" +
         (parentRel
           ? parentRel.split("/").map((s) => encodeURIComponent(s)).join("/")
           : "");
@@ -456,7 +452,7 @@ export async function renderDirectory(
 
     for (const entry of entries) {
       const icon = entry.isDir ? "\u{1F4C1}" : "\u{1F4C4}";
-      const href = (fullEncodedPath === "" ? tokenPrefix : fullEncodedPath) +
+      const href = (fullEncodedPath || "") +
         "/" + encodeURIComponent(entry.name) + (entry.isDir ? "/" : "");
       tableRows += `<tr>
         <td><span class="icon">${icon}</span><a href="${href}">${
@@ -475,7 +471,7 @@ export async function renderDirectory(
   <tbody>${tableRows}</tbody>
 </table>`;
 
-    return pageLayout(title, buildBreadcrumbs(relativePath, tokenPrefix), body);
+    return pageLayout(title, buildBreadcrumbs(relativePath), body);
   });
 }
 
@@ -487,7 +483,6 @@ export async function renderFile(
   agent: AgentV2,
   relativePath: string,
   mode: string,
-  token: string,
 ): Promise<Response> {
   const absPath = resolveSafePath(relativePath);
   if (!absPath) {
@@ -497,14 +492,12 @@ export async function renderFile(
     });
   }
 
-  const tokenPrefix = `/${token}`;
-
   return await withSandbox(user, agent, async (sandbox) => {
     const stat = await getFileStat(sandbox, absPath);
     if (!stat) {
       const html = pageLayout(
         "Not Found",
-        buildBreadcrumbs(relativePath, tokenPrefix),
+        buildBreadcrumbs(relativePath),
         "<h1>Not Found</h1><p>File or directory not found.</p>",
       );
       return new Response(html, { status: 404, headers: htmlHeaders() });
@@ -512,7 +505,7 @@ export async function renderFile(
 
     // If it's a directory, render directory listing
     if (stat.isDir) {
-      const html = await renderDirectory(user, agent, relativePath, token);
+      const html = await renderDirectory(user, agent, relativePath);
       return new Response(html, { status: 200, headers: htmlHeaders() });
     }
 
@@ -520,8 +513,8 @@ export async function renderFile(
     const parts = relativePath.split("/").filter(Boolean);
     parts.pop();
     const parentRel = parts.join("/");
-    const encodedPath = tokenPrefix + encodePathSegments(relativePath);
-    const encodedParent = tokenPrefix + "/" +
+    const encodedPath = encodePathSegments(relativePath);
+    const encodedParent = "/" +
       (parentRel
         ? parentRel.split("/").map((s) => encodeURIComponent(s)).join("/")
         : "");
@@ -551,7 +544,7 @@ export async function renderFile(
 <div class="actions">
   <a href="${encodedPath}" class="btn btn-secondary">Cancel</a>
 </div>
-<form method="POST" action="${tokenPrefix}/_save?path=${
+<form method="POST" action="/_save?path=${
         encodeURIComponent("/" + relativePath)
       }">
   <textarea name="content" rows="30">${escapeHtml(content)}</textarea>
@@ -562,7 +555,7 @@ export async function renderFile(
 </form>`;
       const html = pageLayout(
         "Edit " + filename,
-        buildBreadcrumbs(relativePath, tokenPrefix),
+        buildBreadcrumbs(relativePath),
         body,
       );
       return new Response(html, { status: 200, headers: htmlHeaders() });
@@ -592,7 +585,7 @@ export async function renderFile(
 <pre>${numbered}</pre>`;
       const html = pageLayout(
         filename,
-        buildBreadcrumbs(relativePath, tokenPrefix),
+        buildBreadcrumbs(relativePath),
         body,
       );
       return new Response(html, { status: 200, headers: htmlHeaders() });
@@ -609,7 +602,7 @@ export async function renderFile(
 <p style="color:var(--muted);margin-top:1rem;">Binary or large file \u2014 download to view.</p>`;
     const html = pageLayout(
       filename,
-      buildBreadcrumbs(relativePath, tokenPrefix),
+      buildBreadcrumbs(relativePath),
       body,
     );
     return new Response(html, { status: 200, headers: htmlHeaders() });
@@ -624,7 +617,6 @@ export async function handleSave(
   agent: AgentV2,
   relativePath: string,
   content: string,
-  token: string,
 ): Promise<Response> {
   const absPath = resolveSafePath(relativePath);
   if (!absPath) {
@@ -654,13 +646,12 @@ export async function handleSave(
     return new Response(html, { status: 413, headers: htmlHeaders() });
   }
 
-  const tokenPrefix = `/${token}`;
   const filename = relativePath.split("/").pop() || relativePath;
   const parts = relativePath.split("/").filter(Boolean);
   parts.pop();
   const parentRel = parts.join("/");
-  const encodedPath = tokenPrefix + encodePathSegments(relativePath);
-  const encodedParent = tokenPrefix + "/" +
+  const encodedPath = encodePathSegments(relativePath);
+  const encodedParent = "/" +
     (parentRel
       ? parentRel.split("/").map((s) => encodeURIComponent(s)).join("/")
       : "");
@@ -678,7 +669,7 @@ export async function handleSave(
 </div>`;
     const html = pageLayout(
       "Saved " + filename,
-      buildBreadcrumbs(relativePath, tokenPrefix),
+      buildBreadcrumbs(relativePath),
       body,
     );
     return new Response(html, { status: 200, headers: htmlHeaders() });
@@ -690,7 +681,7 @@ export async function handleSave(
 <div class="actions"><a href="${encodedPath}?mode=edit" class="btn btn-secondary">Try Again</a></div>`;
     const html = pageLayout(
       "Error",
-      buildBreadcrumbs(relativePath, tokenPrefix),
+      buildBreadcrumbs(relativePath),
       body,
     );
     return new Response(html, { status: 500, headers: htmlHeaders() });
@@ -710,18 +701,16 @@ function htmlHeaders(): Record<string, string> {
 
 /**
  * Main request handler for the browse subdomain.
- * Parses the token from the URL path and routes to the appropriate handler.
+ * Token is in the subdomain (fb-{token}.emaila.gent), paths are clean file paths.
  */
 export async function handleBrowseRequest(
   req: Request,
   url: URL,
   session: { user_id: number; agent_id: number },
-  token: string,
+  _token: string,
 ): Promise<Response> {
-  const tokenPrefix = `/${token}`;
-
-  // Strip the token prefix from the path to get the file path
-  let filePath = url.pathname.slice(tokenPrefix.length);
+  // Path is directly the file path — no token prefix to strip
+  let filePath = url.pathname;
   if (!filePath || filePath === "/") filePath = "";
 
   // Decode the path
@@ -755,7 +744,7 @@ export async function handleBrowseRequest(
     });
   }
 
-  // Handle POST /{token}/_save?path=/path/to/file
+  // Handle POST /_save?path=/path/to/file
   if (req.method === "POST" && filePath === "_save") {
     const savePath = url.searchParams.get("path");
     if (!savePath) {
@@ -789,7 +778,7 @@ export async function handleBrowseRequest(
     let relSavePath = savePath;
     if (relSavePath.startsWith("/")) relSavePath = relSavePath.slice(1);
 
-    return await handleSave(user, agent, relSavePath, content, token);
+    return await handleSave(user, agent, relSavePath, content);
   }
 
   // Only GET allowed for non-save routes
@@ -804,13 +793,13 @@ export async function handleBrowseRequest(
 
   try {
     // Determine if path is a directory or file
-    return await renderFile(user, agent, filePath, mode, token);
+    return await renderFile(user, agent, filePath, mode);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     console.error(`\u274C File browser error: ${errMsg}`);
     const html = pageLayout(
       "Error",
-      buildBreadcrumbs(filePath, tokenPrefix),
+      buildBreadcrumbs(filePath),
       `<h1>Error</h1><p>${escapeHtml(errMsg)}</p>`,
     );
     return new Response(html, { status: 500, headers: htmlHeaders() });

@@ -163,7 +163,7 @@ import { listAllSandboxes, monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 const BASE_URL_ENV = Deno.env.get("BASE_URL");
-const BROWSE_DOMAIN = Deno.env.get("BROWSE_DOMAIN") || "browse.emaila.gent";
+const APP_DOMAIN = Deno.env.get("APP_DOMAIN") || "emaila.gent";
 
 // ============ DATABASE INITIALIZATION ============
 // Run once at isolate startup (top-level await) so that all request
@@ -266,39 +266,45 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       return new Response("ok", { status: 200 });
     }
 
-    // ============ BROWSE SUBDOMAIN ============
-    // Serve file browser on browse.emaila.gent — separate origin for XSS isolation.
-    // Token in URL path: browse.emaila.gent/{token}/path/to/file
+    // ============ WILDCARD SUBDOMAIN ROUTING ============
+    // File browser: fb-{token}.emaila.gent — separate origin for XSS isolation.
+    // Token embedded in subdomain, paths are clean file paths.
 
     const hostname = url.hostname;
-    if (hostname === BROWSE_DOMAIN) {
-      // Extract token from the first path segment
-      const pathSegments = url.pathname.split("/").filter(Boolean);
-      const token = pathSegments[0] || "";
-      if (!token) {
-        return new Response("Not found", { status: 404 });
+    const domainSuffix = `.${APP_DOMAIN}`;
+    if (hostname.endsWith(domainSuffix) && hostname !== APP_DOMAIN) {
+      const subdomain = hostname.slice(0, -domainSuffix.length);
+
+      // File browser: fb-{token}.emaila.gent
+      if (subdomain.startsWith("fb-")) {
+        const token = subdomain.slice(3); // strip "fb-" prefix
+        if (!token) {
+          return new Response("Not found", { status: 404 });
+        }
+
+        const session = await getBrowseSession(token);
+        if (!session) {
+          responseStatus = 404;
+          return new Response(
+            `<!DOCTYPE html><html><body><h1>Session expired or invalid</h1><p>Please go back to your <a href='https://${APP_DOMAIN}/dashboard'>dashboard</a> and click Browse again.</p></body></html>`,
+            {
+              status: 404,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            },
+          );
+        }
+
+        try {
+          return await handleBrowseRequest(req, url, session, token);
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          console.error(`\u274C Browse subdomain error: ${errMsg}`);
+          responseStatus = 500;
+          return new Response("Internal Server Error", { status: 500 });
+        }
       }
 
-      const session = await getBrowseSession(token);
-      if (!session) {
-        responseStatus = 404;
-        return new Response(
-          "<!DOCTYPE html><html><body><h1>Session expired or invalid</h1><p>Please go back to your <a href='https://emaila.gent/dashboard'>dashboard</a> and click Browse again.</p></body></html>",
-          {
-            status: 404,
-            headers: { "Content-Type": "text/html; charset=utf-8" },
-          },
-        );
-      }
-
-      try {
-        return await handleBrowseRequest(req, url, session, token);
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        console.error(`\u274C Browse subdomain error: ${errMsg}`);
-        responseStatus = 500;
-        return new Response("Internal Server Error", { status: 500 });
-      }
+      // Future: wiki-{token}.emaila.gent would go here
     }
 
     // ============ INTERNAL: Sandbox callback ============
@@ -2253,7 +2259,7 @@ Rules:
 
       try {
         const token = await createBrowseSession(user.id, agentId);
-        const browseUrl = `https://${BROWSE_DOMAIN}/${token}/`;
+        const browseUrl = `https://fb-${token}.${APP_DOMAIN}/`;
         console.log(
           `📁 Browse session created for agent ${agentId}: ${browseUrl}`,
         );

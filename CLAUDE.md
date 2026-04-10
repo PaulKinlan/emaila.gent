@@ -534,7 +534,7 @@ browse_sessions (
   expires_at TIMESTAMPTZ NOT NULL
 )
 -- Maps unguessable tokens to agent file browser sessions.
--- Served on browse.emaila.gent subdomain (separate origin for XSS isolation).
+-- Served on fb-{token}.emaila.gent wildcard subdomain (separate origin for XSS isolation).
 -- 1-hour expiry. Cleaned up hourly by cleanup-expired-auth cron.
 ```
 
@@ -770,16 +770,21 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `POST /webhook/email` — Resend inbound email webhook
 - `GET /healthz` — Health check
 
-### Browse Subdomain (browse.emaila.gent)
+### Wildcard Subdomains (*.emaila.gent)
 
-Served on a separate origin for XSS isolation. Token-based auth via URL path.
+Served on separate origins for XSS isolation. Token embedded in subdomain.
+Requires `*.emaila.gent` wildcard DNS + TLS on Deno Deploy.
 
-- `GET /{token}/` — Directory listing (root)
-- `GET /{token}/path/to/dir` — Directory listing
-- `GET /{token}/path/to/file` — File view (text with line numbers)
-- `GET /{token}/path/to/file?mode=edit` — File edit form
-- `GET /{token}/path/to/file?mode=raw` — Raw file download
-- `POST /{token}/_save?path=/path/to/file` — Save edited file
+**File browser** (`fb-{token}.emaila.gent`):
+
+- `GET /` — Directory listing (root)
+- `GET /path/to/dir` — Directory listing
+- `GET /path/to/file` — File view (text with line numbers)
+- `GET /path/to/file?mode=edit` — File edit form
+- `GET /path/to/file?mode=raw` — Raw file download
+- `POST /_save?path=/path/to/file` — Save edited file
+
+**Wiki** (`wiki-{token}.emaila.gent`): planned, not yet implemented.
 
 ## Cron Jobs
 
@@ -804,9 +809,9 @@ Served on a separate origin for XSS isolation. Token-based auth via URL path.
   authenticating worker→app callbacks via `/internal/sandbox-callback`.
 - **BASE_URL** — optional. Base URL for callback URL construction (default:
   `https://emaila.gent`).
-- **BROWSE_DOMAIN** — optional. Hostname for the file browser subdomain
-  (default: `browse.emaila.gent`). Served on a separate origin for XSS isolation
-  from the main app.
+- **APP_DOMAIN** — optional. Base domain for wildcard subdomain routing
+  (default: `emaila.gent`). File browser at `fb-{token}.emaila.gent`, wiki at
+  `wiki-{token}.emaila.gent`. Requires `*.emaila.gent` wildcard DNS + TLS.
 - **GITHUB_TOKEN** — available in the development environment. Used
   automatically by `gh` CLI and git operations.
 
