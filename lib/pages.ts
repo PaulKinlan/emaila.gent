@@ -7,6 +7,7 @@
 
 import {
   type AgentV2,
+  getEffectiveMaxAgents,
   MAX_AGENTS_PER_USER,
   type SandboxSnapshot,
   type UserV2,
@@ -758,7 +759,8 @@ export function dashboardContent(data: DashboardData): string {
     )
     .join("");
 
-  const createAgentForm = agents.length < MAX_AGENTS_PER_USER
+  const effectiveMaxAgents = getEffectiveMaxAgents(user);
+  const createAgentForm = agents.length < effectiveMaxAgents
     ? `<div style="margin-top: 1rem; padding: 1rem; border: 1px solid var(--border); border-radius: 8px;">
         <h3 style="margin: 0 0 0.75rem 0; font-size: 0.95rem;">Create New Agent</h3>
         <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end;">
@@ -766,7 +768,7 @@ export function dashboardContent(data: DashboardData): string {
             <label for="new-agent-address" class="text-sm text-muted" style="display:block; margin-bottom:0.25rem;">Address</label>
             <div style="display: flex; align-items: center;">
               <input type="text" id="new-agent-address" placeholder="my-agent" maxlength="64"
-                pattern="[a-z0-9][a-z0-9._-]*[a-z0-9]"
+                pattern="[a-z0-9]([a-z0-9._-]*[a-z0-9])?"
                 style="width: 140px; padding: 0.4rem 0.5rem; border: 1px solid var(--border); border-radius: 4px 0 0 4px; font-family: monospace; font-size: 0.85rem;">
               <span style="padding: 0.4rem 0.5rem; background: var(--bg-secondary); border: 1px solid var(--border); border-left: none; border-radius: 0 4px 4px 0; font-family: monospace; font-size: 0.85rem; color: var(--text-muted);">@emaila.gent</span>
             </div>

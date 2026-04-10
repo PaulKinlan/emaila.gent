@@ -17,7 +17,7 @@ export interface AgentTemplate {
   suggestedAddress: string;
   /** Extra CLAUDE.md sections appended to the agent's instructions */
   claudeMdSections: string;
-  /** Custom persona traits to prepend to the default persona */
+  /** Custom persona description that overrides the default persona when provided */
   personaOverride: string;
   /** Initial files to create on the volume (path relative to /home/app/) */
   initialFiles: { path: string; content: string }[];
@@ -104,6 +104,14 @@ This agent follows the Getting Things Done methodology:
 ## User Preferences
 _Add GTD preferences as you learn them (e.g., preferred review day, context labels)_
 `,
+      },
+      {
+        path: "inbox/.gitkeep",
+        content: "",
+      },
+      {
+        path: "projects/.gitkeep",
+        content: "",
       },
     ],
     todoMd: `# TODO

@@ -71,6 +71,7 @@ import {
   deleteScheduledTaskAdmin,
   forceStopExecution,
   getAgentById,
+  getEffectiveMaxAgents,
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
@@ -80,7 +81,6 @@ import {
   initDatabase,
   listSnapshots,
   logVoiceIntakeTurn,
-  MAX_AGENTS_PER_USER,
   purgeOldExecutionContent,
   retryScheduledTask,
   setSystemConfig,
@@ -922,7 +922,7 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         return jsonResponse(
           {
             error:
-              "Address can only contain lowercase letters, numbers, dots, hyphens, and underscores",
+              "Address must start and end with a letter or number, and can only contain lowercase letters, numbers, dots, hyphens, and underscores",
           },
           400,
         );
@@ -967,8 +967,9 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         if (e instanceof AgentLimitError) {
           return jsonResponse(
             {
-              error:
-                `You've reached the maximum of ${MAX_AGENTS_PER_USER} agents. Delete an existing agent first.`,
+              error: `You've reached the maximum of ${
+                getEffectiveMaxAgents(user)
+              } agents. Delete an existing agent first.`,
             },
             400,
           );
