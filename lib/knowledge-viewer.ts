@@ -9,7 +9,7 @@
 
 import { marked } from "marked";
 import type { AgentV2, UserV2 } from "../db/schema.ts";
-import { Client, Sandbox } from "jsr:@deno/sandbox";
+import { Client } from "@deno/sandbox";
 import {
   ensureAgentVolume,
   getOrCreateSandbox,

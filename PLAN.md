@@ -3,8 +3,8 @@
 ## Vision
 
 emaila.gent is a personal AI agent you interact with entirely via email. No
-apps, no new interfaces to learn. You send an email, and your agent handles
-it — remembering context, managing tasks, researching topics, writing code, and
+apps, no new interfaces to learn. You send an email, and your agent handles it —
+remembering context, managing tasks, researching topics, writing code, and
 proactively following up.
 
 The core bet: **email is the most universal, accessible, and async-friendly

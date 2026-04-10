@@ -29,7 +29,6 @@ import {
   getSandboxExecutionById,
   getScheduledTaskById,
   getUserAgents,
-  getUserV2,
   rescheduleTask,
   storePendingEmail,
   tryCreateVerificationToken,
