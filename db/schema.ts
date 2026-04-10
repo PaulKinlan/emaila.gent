@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -284,6 +284,18 @@ async function migrateSchema(tx: typeof sql) {
     )
   `;
 
+  // V12: Browse sessions for file browser subdomain proxy
+  await tx`
+    CREATE TABLE IF NOT EXISTS browse_sessions (
+      id SERIAL PRIMARY KEY,
+      token TEXT UNIQUE NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      agent_id INTEGER NOT NULL REFERENCES agents(id),
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      expires_at TIMESTAMPTZ NOT NULL
+    )
+  `;
+
   // V7: Update all verified accounts with new default timeout (1200s/20min) and max turns (100)
   // Only update rows that actually need bumping to avoid unnecessary writes
   await tx`
@@ -327,6 +339,8 @@ async function migrateSchema(tx: typeof sql) {
     `CREATE INDEX IF NOT EXISTS idx_sandbox_executions_completed ON sandbox_executions(completed_at) WHERE completed_at IS NOT NULL`,
     // V11: Ensure only one default snapshot (partial unique index)
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_sandbox_snapshots_default ON sandbox_snapshots (is_default) WHERE is_default = TRUE`,
+    // V12: Browse sessions token lookup
+    `CREATE INDEX IF NOT EXISTS idx_browse_sessions_token ON browse_sessions(token)`,
   ];
 
   for (const idx of indexes) {
@@ -1980,4 +1994,69 @@ export async function markSnapshotDeleted(id: number): Promise<void> {
   await sql`
     UPDATE sandbox_snapshots SET status = 'deleted', is_default = FALSE WHERE id = ${id}
   `;
+}
+
+// ============ BROWSE SESSION QUERIES ============
+
+export interface BrowseSession {
+  id: number;
+  token: string;
+  user_id: number;
+  agent_id: number;
+  created_at: string;
+  expires_at: string;
+}
+
+/**
+ * Create a browse session for the file browser subdomain.
+ * Returns a 32-byte hex token (64 chars) with 1-hour expiry.
+ */
+export async function createBrowseSession(
+  userId: number,
+  agentId: number,
+): Promise<string> {
+  const tokenBytes = new Uint8Array(32);
+  crypto.getRandomValues(tokenBytes);
+  const token = Array.from(tokenBytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+
+  await sql`
+    INSERT INTO browse_sessions (token, user_id, agent_id, expires_at)
+    VALUES (${token}, ${userId}, ${agentId}, NOW() + INTERVAL '1 hour')
+  `;
+
+  return token;
+}
+
+/**
+ * Look up a browse session by token. Returns null if not found or expired.
+ */
+export async function getBrowseSession(
+  token: string,
+): Promise<BrowseSession | null> {
+  const rows = await sql`
+    SELECT * FROM browse_sessions
+    WHERE token = ${token} AND expires_at > NOW()
+  `;
+  if (rows.length === 0) return null;
+  const row = rows[0];
+  return {
+    id: row.id as number,
+    token: row.token as string,
+    user_id: row.user_id as number,
+    agent_id: row.agent_id as number,
+    created_at: String(row.created_at),
+    expires_at: String(row.expires_at),
+  };
+}
+
+/**
+ * Delete expired browse sessions. Called from hourly cleanup cron.
+ */
+export async function cleanupExpiredBrowseSessions(): Promise<number> {
+  const result = await sql`
+    DELETE FROM browse_sessions WHERE expires_at <= NOW()
+  `;
+  return result.count;
 }

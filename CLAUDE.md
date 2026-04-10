@@ -160,6 +160,7 @@ emaila.gent/
     sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, worker dispatch, SSH, live log streaming
     sandbox-agent-loop.ts      — Source code for agent-loop.mjs + queue-worker.mjs (run in sandbox)
     sandbox-file-server.ts     — Source code for file-server.mjs (file browser, run in sandbox)
+    file-browser-viewer.ts     — Server-side file browser (served on browse.emaila.gent subdomain)
     sandbox-wiki-server.ts     — Source code for wiki-server.mjs (knowledge base viewer, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
@@ -205,6 +206,7 @@ PostgreSQL only stores what the orchestrator needs to operate:
   agent association
 - **auth tables**: magic_tokens, email_verification_tokens, sessions
 - **email_dedup**: short-lived deduplication with processing status
+- **browse_sessions**: file browser subdomain session tokens (1hr expiry)
 - **sandbox_snapshots**: snapshot history, staging state, default selection
 - **system_config**: key-value store for system-wide settings
 - **schema_version**: migration version tracking
@@ -324,7 +326,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v11).
+Schema migrations are tracked in the `schema_version` table (current: v12).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -517,7 +519,23 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 11. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 12. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+```
+
+#### browse_sessions
+
+```sql
+browse_sessions (
+  id SERIAL PRIMARY KEY,
+  token TEXT UNIQUE NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  agent_id INTEGER NOT NULL REFERENCES agents(id),
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL
+)
+-- Maps unguessable tokens to agent file browser sessions.
+-- Served on browse.emaila.gent subdomain (separate origin for XSS isolation).
+-- 1-hour expiry. Cleaned up hourly by cleanup-expired-auth cron.
 ```
 
 #### sandbox_snapshots
@@ -713,7 +731,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
-- `POST /api/browse/:agentId` — Expose file browser for an agent's sandbox
+- `POST /api/browse/:agentId` — Create browse session, return subdomain URL
 - `GET /knowledge` — Knowledge base agent picker
 - `GET /knowledge/:agentId` — Boot wiki server and redirect to knowledge base
 - `POST /api/knowledge/:agentId` — API to boot wiki server, returns `{ url }`
@@ -752,13 +770,24 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `POST /webhook/email` — Resend inbound email webhook
 - `GET /healthz` — Health check
 
+### Browse Subdomain (browse.emaila.gent)
+
+Served on a separate origin for XSS isolation. Token-based auth via URL path.
+
+- `GET /{token}/` — Directory listing (root)
+- `GET /{token}/path/to/dir` — Directory listing
+- `GET /{token}/path/to/file` — File view (text with line numbers)
+- `GET /{token}/path/to/file?mode=edit` — File edit form
+- `GET /{token}/path/to/file?mode=raw` — Raw file download
+- `POST /{token}/_save?path=/path/to/file` — Save edited file
+
 ## Cron Jobs
 
 | Job                           | Schedule       | What It Does                                                                                      |
 | ----------------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
 | `run-scheduled-tasks`         | `*/15 * * * *` | Processes due scheduled tasks with atomic claiming                                                |
 | `monitor-sandboxes`           | `*/5 * * * *`  | Health-checks sandboxes, cleans stale refs, times out stuck executions, cleans stale email data   |
-| `cleanup-expired-auth`        | `0 * * * *`    | Cleans up expired magic tokens and sessions                                                       |
+| `cleanup-expired-auth`        | `0 * * * *`    | Cleans up expired magic tokens, sessions, and browse sessions                                     |
 | `purge-old-execution-content` | `0 3 * * *`    | Purges task_title, task_description, log_output, error_message from executions older than 30 days |
 
 ## Environment Variables
@@ -775,6 +804,9 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
   authenticating worker→app callbacks via `/internal/sandbox-callback`.
 - **BASE_URL** — optional. Base URL for callback URL construction (default:
   `https://emaila.gent`).
+- **BROWSE_DOMAIN** — optional. Hostname for the file browser subdomain
+  (default: `browse.emaila.gent`). Served on a separate origin for XSS isolation
+  from the main app.
 - **GITHUB_TOKEN** — available in the development environment. Used
   automatically by `gh` CLI and git operations.
 

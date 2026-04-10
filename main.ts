@@ -37,7 +37,7 @@
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
  *   POST /api/ssh/:agentId    — Expose SSH for agent sandbox
- *   POST /api/browse/:agentId — Expose file browser for agent sandbox
+ *   POST /api/browse/:agentId — Create browse session, return subdomain URL
  *   GET  /knowledge            — Knowledge base agent picker
  *   GET  /knowledge/:agentId   — Redirect to agent's wiki server
  *   POST /api/knowledge/:agentId — Expose wiki server for agent sandbox
@@ -63,11 +63,14 @@ import {
   checkDailySpendLimit,
   checkUserRateLimit,
   checkVoiceIntakeRateLimit,
+  cleanupExpiredBrowseSessions,
+  createBrowseSession,
   deleteAgent,
   deleteScheduledTask,
   deleteScheduledTaskAdmin,
   forceStopExecution,
   getAgentById,
+  getBrowseSession,
   getOrCreateAgent,
   getSandboxExecution,
   getSandboxExecutionAdmin,
@@ -124,7 +127,6 @@ import {
   deleteSnapshotFull,
   dispatchSandboxTask,
   downloadAgentVolume,
-  exposeSandboxFileBrowser,
   exposeSandboxSsh,
   exposeStagingSnapshotSsh,
   finalizeSnapshot,
@@ -146,6 +148,7 @@ import {
   renderKnowledgeSearch,
   renderKnowledgeSources,
 } from "./lib/knowledge-viewer.ts";
+import { handleBrowseRequest } from "./lib/file-browser-viewer.ts";
 
 import {
   handleInboundEmail,
@@ -160,6 +163,7 @@ import { listAllSandboxes, monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 const BASE_URL_ENV = Deno.env.get("BASE_URL");
+const BROWSE_DOMAIN = Deno.env.get("BROWSE_DOMAIN") || "browse.emaila.gent";
 
 // ============ DATABASE INITIALIZATION ============
 // Run once at isolate startup (top-level await) so that all request
@@ -208,6 +212,14 @@ Deno.cron("cleanup-expired-auth", "0 * * * *", async () => {
   } catch (err) {
     console.error("❌ Auth cleanup error:", err);
   }
+  try {
+    const deleted = await cleanupExpiredBrowseSessions();
+    if (deleted > 0) {
+      console.log(`🗑️ Cleaned up ${deleted} expired browse sessions`);
+    }
+  } catch (err) {
+    console.error("❌ Browse session cleanup error:", err);
+  }
 });
 
 // ============ CRON: Purge old execution content (30-day retention) ============
@@ -252,6 +264,41 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     if (path === "/healthz") {
       return new Response("ok", { status: 200 });
+    }
+
+    // ============ BROWSE SUBDOMAIN ============
+    // Serve file browser on browse.emaila.gent — separate origin for XSS isolation.
+    // Token in URL path: browse.emaila.gent/{token}/path/to/file
+
+    const hostname = url.hostname;
+    if (hostname === BROWSE_DOMAIN) {
+      // Extract token from the first path segment
+      const pathSegments = url.pathname.split("/").filter(Boolean);
+      const token = pathSegments[0] || "";
+      if (!token) {
+        return new Response("Not found", { status: 404 });
+      }
+
+      const session = await getBrowseSession(token);
+      if (!session) {
+        responseStatus = 404;
+        return new Response(
+          "<!DOCTYPE html><html><body><h1>Session expired or invalid</h1><p>Please go back to your <a href='https://emaila.gent/dashboard'>dashboard</a> and click Browse again.</p></body></html>",
+          {
+            status: 404,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          },
+        );
+      }
+
+      try {
+        return await handleBrowseRequest(req, url, session, token);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`\u274C Browse subdomain error: ${errMsg}`);
+        responseStatus = 500;
+        return new Response("Internal Server Error", { status: 500 });
+      }
     }
 
     // ============ INTERNAL: Sandbox callback ============
@@ -2205,12 +2252,16 @@ Rules:
       }
 
       try {
-        const result = await exposeSandboxFileBrowser(user, agent);
-        return jsonResponse(result);
+        const token = await createBrowseSession(user.id, agentId);
+        const browseUrl = `https://${BROWSE_DOMAIN}/${token}/`;
+        console.log(
+          `📁 Browse session created for agent ${agentId}: ${browseUrl}`,
+        );
+        return jsonResponse({ url: browseUrl });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         console.error(
-          `❌ File browser expose error for agent ${agentId}:`,
+          `❌ File browser session error for agent ${agentId}:`,
           errMsg,
         );
         responseStatus = 500;
