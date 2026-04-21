@@ -1208,20 +1208,8 @@ function hasFreshWorkerLease(agent: AgentV2): boolean {
   return Date.now() - heartbeatAt <= WORKER_HEARTBEAT_STALE_MS;
 }
 
-async function enqueueTaskFile(
-  sandbox: Sandbox,
-  item: QueueTaskItem,
-): Promise<string> {
-  const filename = `${Date.now()}-${item.executionId}.json`;
-  const queuePath = `${USER_HOME}/queue/pending/${filename}`;
-  await sandbox.fs.writeTextFile(queuePath, JSON.stringify(item, null, 2));
-  return queuePath;
-}
-
-async function ensureWorkerDirectories(sandbox: Sandbox): Promise<void> {
-  await sandbox
-    .sh`mkdir -p ${USER_HOME}/queue/pending ${USER_HOME}/queue/processing`;
-}
+// enqueueTaskFile and ensureWorkerDirectories removed — tasks are now stored
+// in the DB and fetched via HTTP by the worker. No queue files on the volume.
 
 /** Build a QueueTaskItem from dispatch parameters. */
 function buildQueueItem(
@@ -1419,112 +1407,13 @@ export async function closeAgentWorkerSandbox(
 }
 
 /**
- * Recover queue items stuck in processing/ (from a crashed worker).
- * Moves them back to pending/ so the next worker picks them up.
- * Tries to connect to the agent's existing sandbox first to avoid
- * volume mount conflicts (only one sandbox can mount a volume at a time).
+ * No-op: queue files no longer exist. Tasks are stored in the DB and fetched
+ * via HTTP. Kept for API compatibility with sandbox-monitor.ts.
  */
 export async function recoverProcessingQueueFiles(
-  agent: AgentV2,
+  _agent: AgentV2,
 ): Promise<number[]> {
-  if (!agent.volume_slug) return [];
-  let sandbox: Sandbox | null = null;
-  let createdTemp = false;
-  try {
-    // Try to reuse the agent's existing sandbox to avoid volume conflicts.
-    // Retry transient connect failures — the control plane may be briefly unreachable
-    // but the sandbox is still alive. Without retries, items stuck in processing/
-    // would remain stranded until the 45-minute execution timeout.
-    if (agent.sandbox_id) {
-      let lastConnectErr = "";
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          sandbox = await Sandbox.connect({ id: agent.sandbox_id });
-          break; // connected successfully
-        } catch (err) {
-          lastConnectErr = err instanceof Error ? err.message : String(err);
-          if (isSandboxDefinitelyGone(lastConnectErr)) {
-            // Sandbox is definitively gone, safe to create a temp one
-            break;
-          }
-          console.warn(
-            `⚠️ Queue recovery connect attempt ${
-              attempt + 1
-            }/3 for agent ${agent.id}: ${lastConnectErr}`,
-          );
-          if (attempt < 2) {
-            await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-          }
-        }
-      }
-      if (
-        !sandbox && !isSandboxDefinitelyGone(lastConnectErr) && lastConnectErr
-      ) {
-        // All retries failed with transient errors — can't safely create a competing sandbox
-        console.warn(
-          `⚠️ Cannot recover queue for agent ${agent.id}: sandbox ${agent.sandbox_id} unreachable after 3 attempts (${lastConnectErr})`,
-        );
-        return [];
-      }
-    }
-
-    if (!sandbox) {
-      sandbox = await Sandbox.create({
-        region: VOLUME_REGION,
-        timeout: "2m",
-        volumes: {
-          [USER_HOME]: agent.volume_slug,
-        },
-      });
-      createdTemp = true;
-    }
-
-    const executionIds: number[] = [];
-    const processingDir = `${USER_HOME}/queue/processing`;
-    const pendingDir = `${USER_HOME}/queue/pending`;
-
-    // Ensure dirs exist
-    await sandbox.sh`mkdir -p ${processingDir} ${pendingDir}`;
-
-    const files = await sandbox
-      .sh`ls ${processingDir}/*.json 2>/dev/null || true`.text();
-    for (const line of files.trim().split("\n")) {
-      if (!line.trim() || !line.endsWith(".json")) continue;
-      const fromPath = line.trim();
-      const filename = fromPath.split("/").pop()!;
-      const toPath = `${pendingDir}/${Date.now()}-${filename}`;
-      try {
-        await sandbox.sh`mv ${fromPath} ${toPath}`;
-        const idMatch = filename.match(/^(\d+)\.json$/);
-        if (idMatch) executionIds.push(Number(idMatch[1]));
-      } catch (error) {
-        console.error(
-          `⚠️ Failed to recover processing file ${fromPath}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-    }
-    return executionIds;
-  } finally {
-    if (sandbox) {
-      try {
-        if (createdTemp) {
-          await sandbox.kill(); // destroy temp sandbox
-        } else {
-          await sandbox.close(); // just disconnect from existing
-        }
-      } catch (cleanupErr) {
-        console.error(
-          `⚠️ Failed to clean up sandbox in finally: ${
-            cleanupErr instanceof Error
-              ? cleanupErr.message
-              : String(cleanupErr)
-          }`,
-        );
-      }
-    }
-  }
+  return [];
 }
 
 /**
@@ -1542,6 +1431,8 @@ export async function dispatchSandboxTask(
   },
   baseUrl: string,
 ): Promise<SandboxDispatchResult> {
+  // Create the execution record first to get the ID, then store full task payload.
+  // The worker fetches this via HTTP (/internal/next-task) — no queue files needed.
   const executionId = await logSandboxExecutionWithStatus({
     userId: user.id,
     triggerType: trigger.type,
@@ -1551,6 +1442,12 @@ export async function dispatchSandboxTask(
     taskDescription: task.description,
     status: "queued",
   });
+  const taskData = buildQueueItem(executionId, agent, user, task, trigger);
+  await sql`
+    UPDATE sandbox_executions
+    SET task_data = ${JSON.stringify(taskData)}::jsonb
+    WHERE id = ${executionId}
+  `;
 
   const tid = `dispatch-${executionId}`;
 
@@ -1569,15 +1466,15 @@ export async function dispatchSandboxTask(
 }
 
 /**
- * Cross-isolate enqueue fallback: when the DB advisory lock is held by another
- * isolate, retry connecting to the agent's sandbox to enqueue the task.
- * The other isolate may still be cold-starting, so sandbox_id might not be set yet.
+ * Cross-isolate fallback: when the DB advisory lock is held by another
+ * isolate, the task is already queued in the DB. Just wait for the other
+ * isolate to finish provisioning — the worker will pick up the task via HTTP.
  */
 async function _crossIsolateEnqueue(
   agent: AgentV2,
-  user: UserV2,
-  task: SandboxTaskInput,
-  trigger: {
+  _user: UserV2,
+  _task: SandboxTaskInput,
+  _trigger: {
     type: "email" | "scheduled_task" | "admin" | "voice";
     triggerId?: string | null;
   },
@@ -1585,70 +1482,30 @@ async function _crossIsolateEnqueue(
   tid: string,
 ): Promise<SandboxDispatchResult> {
   console.log(
-    `[${tid}] DB lock not acquired for agent ${agent.id} — another isolate is active. Attempting enqueue-only with retries.`,
+    `[${tid}] DB lock not acquired for agent ${agent.id} — another isolate is provisioning. Task already queued in DB, waiting for sandbox_id.`,
   );
 
   const CROSS_ISOLATE_RETRIES = 5;
   const CROSS_ISOLATE_BACKOFF_MS = 2000;
-  let lastErr = "";
 
   for (let attempt = 0; attempt < CROSS_ISOLATE_RETRIES; attempt++) {
     const freshAgent = (await getAgentById(agent.id)) ?? agent;
     if (freshAgent.sandbox_id) {
-      let sandbox: Sandbox | null = null;
-      try {
-        sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
-        const queueItem = buildQueueItem(
-          executionId,
-          freshAgent,
-          user,
-          task,
-          trigger,
-        );
-        await enqueueTaskFile(sandbox, queueItem);
-        await updateExecutionLiveState(executionId, {
-          status: "queued",
-          logOutput: `[${
-            new Date().toISOString()
-          }] Queued in sandbox ${freshAgent.sandbox_id} (cross-isolate)\n`,
-        });
-        await updateExecutionSandboxId(executionId, freshAgent.sandbox_id);
-        console.log(
-          `[${tid}] Enqueued task on existing sandbox ${freshAgent.sandbox_id} (cross-isolate, attempt ${
-            attempt + 1
-          })`,
-        );
-        return { executionId, sandboxId: freshAgent.sandbox_id };
-      } catch (err) {
-        lastErr = err instanceof Error ? err.message : String(err);
-        console.error(
-          `[${tid}] Cross-isolate enqueue attempt ${
-            attempt + 1
-          }/${CROSS_ISOLATE_RETRIES} failed: ${lastErr}`,
-        );
-      } finally {
-        if (sandbox) {
-          try {
-            await sandbox.close();
-          } catch (closeErr) {
-            console.error(
-              `⚠️ Failed to close sandbox in cross-isolate fallback: ${
-                closeErr instanceof Error ? closeErr.message : String(closeErr)
-              }`,
-            );
-          }
-        }
-      }
-    } else {
-      lastErr = "sandbox_id not yet set (other isolate still starting)";
+      await updateExecutionSandboxId(executionId, freshAgent.sandbox_id);
       console.log(
-        `[${tid}] Cross-isolate attempt ${
+        `[${tid}] Cross-isolate: sandbox ${freshAgent.sandbox_id} now available, task queued in DB (attempt ${
           attempt + 1
-        }/${CROSS_ISOLATE_RETRIES}: ${lastErr}`,
+        })`,
       );
+      return { executionId, sandboxId: freshAgent.sandbox_id };
     }
 
-    // Backoff before retry
+    console.log(
+      `[${tid}] Cross-isolate attempt ${
+        attempt + 1
+      }/${CROSS_ISOLATE_RETRIES}: sandbox_id not yet set`,
+    );
+
     if (attempt < CROSS_ISOLATE_RETRIES - 1) {
       await new Promise((r) =>
         setTimeout(r, CROSS_ISOLATE_BACKOFF_MS * (attempt + 1))
@@ -1660,11 +1517,11 @@ async function _crossIsolateEnqueue(
   await completeSandboxExecution(executionId, {
     status: "failure",
     errorMessage:
-      `Agent is being processed by another server instance (${CROSS_ISOLATE_RETRIES} enqueue attempts failed: ${lastErr}). Please try again shortly.`,
+      `Agent is being processed by another server instance (${CROSS_ISOLATE_RETRIES} attempts to get sandbox_id failed). Please try again shortly.`,
     stopReason: "error",
   });
   throw new Error(
-    `Agent ${agent.id} is being processed by another isolate (retries exhausted: ${lastErr})`,
+    `Agent ${agent.id} is being processed by another isolate (retries exhausted)`,
   );
 }
 
@@ -1697,70 +1554,15 @@ async function _dispatchSandboxTaskInner(
   try {
     const freshAgent = (await getAgentById(agent.id)) ?? agent;
 
-    // Fast path: if worker is healthy, just connect and enqueue — skip all init work.
-    // The worker is already running, directories exist, scripts are written.
-    // No DB lock needed: we're just connecting to a known-good sandbox.
+    // Fast path: if worker is healthy, just return — the task is already in the DB
+    // with status='queued'. The worker's HTTP poll picks it up automatically.
+    // No sandbox connection needed at all. This is ~3ms (just a DB check).
     if (freshAgent.sandbox_id && hasFreshWorkerLease(freshAgent)) {
-      try {
-        sandbox = await Sandbox.connect({ id: freshAgent.sandbox_id });
-        sandboxWasReused = true;
-
-        // Extend sandbox timeout on each new task dispatch to keep it alive
-        try {
-          await sandbox.extendTimeout("30m");
-        } catch (extErr) {
-          console.error(
-            `⚠️ Failed to extend sandbox timeout (fast path): ${
-              extErr instanceof Error ? extErr.message : String(extErr)
-            }`,
-          );
-        }
-
-        const queueItem = buildQueueItem(
-          executionId,
-          freshAgent,
-          user,
-          task,
-          trigger,
-        );
-        await enqueueTaskFile(sandbox, queueItem);
-        await updateExecutionLiveState(executionId, {
-          status: "queued",
-          logOutput: `[${
-            new Date().toISOString()
-          }] Queued in sandbox ${sandbox.id} (fast path)\n`,
-        });
-        await updateExecutionSandboxId(executionId, sandbox.id);
-
-        console.log(
-          `[${tid}] Fast path: enqueued on active worker for agent ${agent.id}: sandbox=${sandbox.id}`,
-        );
-
-        // Close the sandbox connection after enqueuing — the worker
-        // picks up the task via its 2s poll loop, no open connection needed.
-        const fastSandboxId = sandbox.id;
-        try {
-          await sandbox.close();
-        } catch (closeErr) {
-          console.error(
-            `⚠️ Failed to close sandbox connection (fast path): ${
-              closeErr instanceof Error ? closeErr.message : String(closeErr)
-            }`,
-          );
-        }
-        sandbox = null;
-        return { executionId, sandboxId: fastSandboxId };
-      } catch (fastErr) {
-        const errMsg = fastErr instanceof Error
-          ? fastErr.message
-          : String(fastErr);
-        console.warn(
-          `[${tid}] Fast path failed (falling through to full init): ${errMsg}`,
-        );
-        sandbox = null;
-        sandboxWasReused = false;
-        // Fall through to full initialization path
-      }
+      await updateExecutionSandboxId(executionId, freshAgent.sandbox_id);
+      console.log(
+        `[${tid}] Fast path: task queued in DB for active worker on agent ${agent.id}: sandbox=${freshAgent.sandbox_id}`,
+      );
+      return { executionId, sandboxId: freshAgent.sandbox_id };
     }
 
     // Full init path: acquire DB advisory lock to prevent cross-isolate races
@@ -1785,7 +1587,7 @@ async function _dispatchSandboxTaskInner(
 
         // Check for stale worker lease — kill old worker process, then clear state.
         // Must kill the old worker BEFORE spawning a replacement, otherwise two
-        // workers will poll queue/pending/ concurrently and duplicate processing.
+        // workers will poll for tasks concurrently and duplicate processing.
         let stale = false;
         let stalePidToKill: number | null = null;
         if (lockedAgent.sandbox_id && !hasFreshWorkerLease(lockedAgent)) {
@@ -1888,9 +1690,8 @@ async function _dispatchSandboxTaskInner(
     }
 
     await ensureDirectories(sandbox);
-    await ensureWorkerDirectories(sandbox);
 
-    // If worker was stale, clean up orphaned queue files and fail those executions
+    // If worker was stale, fail any orphaned executions
     if (workerWasStale) {
       try {
         const orphanedIds = await failOrphanedExecutionsForAgent(
@@ -1904,11 +1705,8 @@ async function _dispatchSandboxTaskInner(
             }]`,
           );
         }
-        // Remove any leftover queue files (pending + processing)
-        await sandbox
-          .sh`rm -f ${USER_HOME}/queue/pending/*.json ${USER_HOME}/queue/processing/*.json 2>/dev/null || true`;
         console.log(
-          `[${tid}] Cleaned stale queue files for agent ${freshAgent.id}`,
+          `[${tid}] Cleaned stale state for agent ${freshAgent.id}`,
         );
       } catch (cleanupErr) {
         console.error(
@@ -1933,21 +1731,8 @@ async function _dispatchSandboxTaskInner(
       QUEUE_WORKER_SOURCE,
     );
 
-    // Build and enqueue task
-    const queueItem = buildQueueItem(
-      executionId,
-      freshAgent,
-      user,
-      task,
-      trigger,
-    );
-    await enqueueTaskFile(sandbox, queueItem);
-    await updateExecutionLiveState(executionId, {
-      status: "queued",
-      logOutput: `[${
-        new Date().toISOString()
-      }] Queued in sandbox ${sandbox.id}\n`,
-    });
+    // Task data is already in the DB (stored by dispatchSandboxTask before the lock).
+    // The worker fetches it via HTTP — no queue file needed.
     await updateExecutionSandboxId(executionId, sandbox.id);
 
     // Re-read agent state AFTER releasing the DB lock to check if another isolate

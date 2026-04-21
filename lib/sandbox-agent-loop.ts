@@ -740,17 +740,15 @@ main().catch((err) => {
 `;
 
 // ============ QUEUE WORKER SOURCE ============
-// Long-lived worker process that drains a per-agent file-based queue.
-// Runs inside the sandbox, spawns agent-loop.mjs for each queue item.
+// Long-lived worker process that fetches tasks via HTTP from the orchestrator.
+// Runs inside the sandbox, spawns agent-loop.mjs for each task.
 
 export const QUEUE_WORKER_SOURCE = String.raw`#!/usr/bin/env node
 import {
   mkdir,
   readdir,
   readFile,
-  rename,
   rm,
-  unlink,
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
@@ -766,12 +764,12 @@ const MODEL = process.env.AGENT_MODEL || "claude-sonnet-4-6";
 const MAX_TURNS = parseInt(process.env.AGENT_MAX_TURNS || "100", 10);
 const EXECUTION_TIMEOUT_S = parseInt(process.env.AGENT_EXECUTION_TIMEOUT_S || "1200", 10);
 const WORKER_IDLE_TIMEOUT_MS = parseInt(process.env.EMAILAGENT_WORKER_IDLE_TIMEOUT_MS || "60000", 10);
-const QUEUE_POLL_INTERVAL_MS = 2000;
+const TASK_POLL_INTERVAL_MS = 2000;
 const WORKER_HEARTBEAT_INTERVAL_MS = 10000;
 const EXECUTION_LOG_FLUSH_INTERVAL_MS = 5000;
 
-const QUEUE_PENDING_DIR = join(HOME, "queue", "pending");
-const QUEUE_PROCESSING_DIR = join(HOME, "queue", "processing");
+// Derive next-task URL from callback URL (same base, different path)
+const TASK_URL = CALLBACK_URL ? CALLBACK_URL.replace("/sandbox-callback", "/next-task") : "";
 const RESULTS_DIR = join(HOME, ".agent-results");
 const AGENT_SCRIPT = join(HOME, "agent", "agent-loop.mjs");
 const WORKER_SESSION_ID = randomUUID();
@@ -836,32 +834,39 @@ function consumeExecutionLogChunk() {
 }
 
 async function ensureWorkerDirs() {
-  for (const dir of [QUEUE_PENDING_DIR, QUEUE_PROCESSING_DIR, RESULTS_DIR]) {
-    await mkdir(dir, { recursive: true });
-  }
+  await mkdir(RESULTS_DIR, { recursive: true });
 }
 
-async function listPendingQueueFiles() {
+/**
+ * Fetch the next queued task from the orchestrator via HTTP.
+ * The orchestrator atomically claims the task (FOR UPDATE SKIP LOCKED)
+ * and returns the task data, or null if nothing is queued.
+ */
+async function fetchNextTask() {
+  if (!TASK_URL || !CALLBACK_SECRET || !Number.isFinite(AGENT_ID)) {
+    return null;
+  }
   try {
-    const files = await readdir(QUEUE_PENDING_DIR);
-    return files
-      .filter((name) => name.endsWith(".json") && !name.startsWith("."))
-      .sort();
-  } catch {
-    return [];
+    const response = await fetch(TASK_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-sandbox-secret": CALLBACK_SECRET,
+      },
+      body: JSON.stringify({ agentId: AGENT_ID }),
+    });
+    if (!response.ok) {
+      console.error("[" + ts() + "] [task_fetch] HTTP " + response.status);
+      return null;
+    }
+    const data = await response.json();
+    if (!data.task) return null;
+    console.log("[" + ts() + "] [task_fetch] Claimed execution " + data.task.executionId);
+    return data.task;
+  } catch (err) {
+    console.error("[" + ts() + "] [task_fetch] " + (err.message || err));
+    return null;
   }
-}
-
-async function takeNextQueueItem() {
-  const files = await listPendingQueueFiles();
-  if (files.length === 0) return null;
-  const name = files[0];
-  const from = join(QUEUE_PENDING_DIR, name);
-  const raw = await readFile(from, "utf-8");
-  const item = JSON.parse(raw);
-  const to = join(QUEUE_PROCESSING_DIR, String(item.executionId) + ".json");
-  await rename(from, to);
-  return { item, path: to };
 }
 
 // clearDir and writeTaskFile removed — task data now flows via stdin, outbox uses /tmp
@@ -939,7 +944,7 @@ async function emitExecutionLog(executionId, payload = {}) {
   });
 }
 
-async function runExecution(item, processingPath) {
+async function runExecution(item) {
   currentExecution = item.executionId;
   currentExecutionLogChunk = "";
 
@@ -1077,9 +1082,8 @@ async function runExecution(item, processingPath) {
       : (errorMessage || "Execution failed"),
   });
 
-  // Clean up ephemeral outbox and processing file
+  // Clean up ephemeral outbox
   try { await rm(execOutboxDir, { recursive: true, force: true }); } catch { /* ignore */ }
-  try { await unlink(processingPath); } catch { /* ignore */ }
   currentExecution = null;
 }
 
@@ -1090,6 +1094,7 @@ async function main() {
 
   console.log("[" + ts() + "] Worker starting session=" + WORKER_SESSION_ID + " pid=" + process.pid);
   console.log("[" + ts() + "] [config] CALLBACK_URL=" + (CALLBACK_URL ? CALLBACK_URL : "(empty)"));
+  console.log("[" + ts() + "] [config] TASK_URL=" + (TASK_URL ? TASK_URL : "(empty)"));
   console.log("[" + ts() + "] [config] CALLBACK_SECRET=" + (CALLBACK_SECRET ? "(set, length=" + CALLBACK_SECRET.length + ")" : "(empty)"));
   console.log("[" + ts() + "] [config] SANDBOX_ID=" + (SANDBOX_ID || "(empty)"));
   console.log("[" + ts() + "] [config] AGENT_ID=" + AGENT_ID + " (isFinite=" + Number.isFinite(AGENT_ID) + ")");
@@ -1141,8 +1146,8 @@ async function main() {
   });
 
   while (true) {
-    const next = await takeNextQueueItem();
-    if (!next) {
+    const taskData = await fetchNextTask();
+    if (!taskData) {
       if (Date.now() - lastWorkAt >= WORKER_IDLE_TIMEOUT_MS) {
         clearInterval(heartbeatTimer);
         await sendCallback("worker_stopped", {
@@ -1153,20 +1158,21 @@ async function main() {
         });
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, QUEUE_POLL_INTERVAL_MS));
+      await new Promise((resolve) => setTimeout(resolve, TASK_POLL_INTERVAL_MS));
       continue;
     }
 
     lastWorkAt = Date.now();
     try {
-      await runExecution(next.item, next.path);
+      await runExecution(taskData.taskData);
     } catch (err) {
-      console.error("[" + ts() + "] Worker failed execution " + next.item.executionId + ": " + (err.message || err));
+      const item = taskData.taskData || {};
+      console.error("[" + ts() + "] Worker failed execution " + taskData.executionId + ": " + (err.message || err));
       await sendCallback("execution_failed", {
-        executionId: next.item.executionId,
-        triggerType: next.item.triggerType,
-        triggerId: next.item.triggerId,
-        scheduledTaskId: next.item.scheduledTaskId ?? null,
+        executionId: taskData.executionId,
+        triggerType: item.triggerType,
+        triggerId: item.triggerId,
+        scheduledTaskId: item.scheduledTaskId ?? null,
         status: "failure",
         stopReason: "error",
         elapsedMs: 0,
@@ -1174,7 +1180,6 @@ async function main() {
         logChunk: consumeExecutionLogChunk(),
         message: err.message || String(err),
       });
-      try { await unlink(next.path); } catch { /* ignore */ }
       currentExecution = null;
     }
   }

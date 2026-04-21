@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -247,6 +247,9 @@ async function migrateSchema(tx: typeof sql) {
   // V8: Execution tracking columns
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS sandbox_id TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS stop_reason TEXT`;
+
+  // V10: Store full task payload in sandbox_executions for HTTP-based task fetching
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS task_data JSONB`;
 
   // Backfill worker_status for existing agents
   await tx`UPDATE agents SET worker_status = 'idle' WHERE worker_status IS NULL`;
@@ -1602,6 +1605,8 @@ export async function logSandboxExecutionWithStatus(opts: {
   taskTitle?: string;
   taskDescription?: string;
   status?: string;
+  // deno-lint-ignore no-explicit-any
+  taskData?: Record<string, any>;
 }): Promise<number> {
   const truncatedTaskTitle = opts.taskTitle
     ? opts.taskTitle.slice(0, 1_000)
@@ -1610,14 +1615,45 @@ export async function logSandboxExecutionWithStatus(opts: {
     ? opts.taskDescription.slice(0, 50_000)
     : null;
   const status = opts.status || "started";
+  const taskDataJson = opts.taskData ? JSON.stringify(opts.taskData) : null;
   const result = await sql`
-    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description, status)
+    INSERT INTO sandbox_executions (user_id, trigger_type, trigger_id, agent_id, task_title, task_description, status, task_data)
     VALUES (${opts.userId}, ${opts.triggerType}, ${opts.triggerId || null}, ${
     opts.agentId ?? null
-  }, ${truncatedTaskTitle}, ${truncatedTaskDescription}, ${status})
+  }, ${truncatedTaskTitle}, ${truncatedTaskDescription}, ${status}, ${taskDataJson}::jsonb)
     RETURNING id
   `;
   return result[0].id as number;
+}
+
+/**
+ * Atomically claim the next queued execution for an agent.
+ * Uses FOR UPDATE SKIP LOCKED to prevent double-fetching across isolates.
+ * Returns the task_data payload or null if no tasks are queued.
+ */
+export async function claimNextQueuedExecution(
+  agentId: number,
+  // deno-lint-ignore no-explicit-any
+): Promise<{ executionId: number; taskData: Record<string, any> } | null> {
+  const result = await sql.begin(async (tx) => {
+    const rows = await tx`
+      SELECT id, task_data
+      FROM sandbox_executions
+      WHERE agent_id = ${agentId} AND status = 'queued'
+      ORDER BY created_at ASC
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    `;
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    await tx`
+      UPDATE sandbox_executions
+      SET status = 'started'
+      WHERE id = ${row.id}
+    `;
+    return { executionId: row.id as number, taskData: row.task_data };
+  });
+  return result;
 }
 
 /**

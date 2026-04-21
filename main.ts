@@ -30,6 +30,7 @@
  *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
  *   GET  /audio/:file          — Static audio assets (beep.wav, boop.wav)
  *   POST /internal/sandbox-callback — Sandbox worker callback
+ *   POST /internal/next-task  — Worker fetches next queued task via HTTP
  *   POST /webhook/email       — Resend inbound email webhook
  *   GET  /healthz             — Health check
  *
@@ -42,6 +43,7 @@ import {
   checkDailySpendLimit,
   checkUserRateLimit,
   checkVoiceIntakeRateLimit,
+  claimNextQueuedExecution,
   deleteAgent,
   deleteScheduledTask,
   deleteScheduledTaskAdmin,
@@ -220,6 +222,43 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         console.error(`❌ Sandbox callback error: ${errMsg}`);
+        responseStatus = 500;
+        return new Response("Internal Server Error", { status: 500 });
+      }
+    }
+
+    // ============ INTERNAL: Next task (worker fetches queued tasks via HTTP) ============
+
+    if (
+      url.pathname === "/internal/next-task" && req.method === "POST"
+    ) {
+      try {
+        const expectedSecret = Deno.env.get("SANDBOX_CALLBACK_SECRET");
+        const providedSecret = req.headers.get("x-sandbox-secret");
+        if (!expectedSecret || providedSecret !== expectedSecret) {
+          responseStatus = 401;
+          return new Response("Unauthorized", { status: 401 });
+        }
+
+        const body = await req.json();
+        const agentId = typeof body.agentId === "number" ? body.agentId : NaN;
+        if (!Number.isFinite(agentId)) {
+          responseStatus = 400;
+          return new Response(
+            JSON.stringify({ error: "agentId required" }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        const claimed = await claimNextQueuedExecution(agentId);
+        responseStatus = 200;
+        return new Response(
+          JSON.stringify({ task: claimed }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error(`❌ Next-task error: ${errMsg}`);
         responseStatus = 500;
         return new Response("Internal Server Error", { status: 500 });
       }

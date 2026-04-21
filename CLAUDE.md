@@ -10,8 +10,8 @@ Sandboxes with full Linux tooling.
 > **Deep-dive docs**: See `docs/architecture/` for detailed design documents on
 > individual components. Start with
 > [deno-deploy-isolate-model.md](docs/architecture/deno-deploy-isolate-model.md)
-> to understand the isolate execution model and why in-memory state is unreliable
-> across requests. Then read
+> to understand the isolate execution model and why in-memory state is
+> unreliable across requests. Then read
 > [task-lifecycle.md](docs/architecture/task-lifecycle.md) for the full dispatch
 > → execution → callback → reply flow, and
 > [agent-loop.md](docs/architecture/agent-loop.md) for what happens inside the
@@ -21,9 +21,9 @@ Sandboxes with full Linux tooling.
 > isolates. Each request may hit a different isolate. **In-memory state
 > (module-level Maps, locks, flags, caches) is not shared between isolates and
 > can vanish at any time.** Any state that must be consistent across requests —
-> locks, dedup, rate limits, execution tracking — must live in PostgreSQL. We use
-> in-memory state only as a performance optimization with database fallbacks for
-> correctness. See the
+> locks, dedup, rate limits, execution tracking — must live in PostgreSQL. We
+> use in-memory state only as a performance optimization with database fallbacks
+> for correctness. See the
 > [isolate model doc](docs/architecture/deno-deploy-isolate-model.md) for the
 > full decision framework.
 
@@ -39,10 +39,10 @@ Sandboxes with full Linux tooling.
 │       ├─ Rate limit check (per-user, default 50/hr)            │
 │       ├─ Daily spend limit check (per-user, default $5/day)    │
 │       ├─ Route to agent (get/create from recipient address)    │
-│       ├─ dispatchSandboxTask() → enqueue + return immediately  │
-│       │    ├─ Create execution (status=queued)                 │
-│       │    ├─ Fast path: connect + write queue file (if worker │
-│       │    │  healthy) — no init, no script writes             │
+│       ├─ dispatchSandboxTask() → DB insert + return immediately│
+│       │    ├─ Create execution (status=queued, task_data=JSON) │
+│       │    ├─ Fast path: just DB insert (if worker healthy)    │
+│       │    │  — no sandbox connect, no file writes             │
 │       │    ├─ Full path: provision volume, init dirs, deploy   │
 │       │    │  scripts, create sandbox, spawn worker            │
 │       │    └─ Cross-isolate: DB advisory lock coordinates      │
@@ -55,19 +55,23 @@ Sandboxes with full Linux tooling.
 │       ├─ On completion: send reply email, process schedules    │
 │       └─ On failure: send error email, reschedule if recurring │
 │                                                                │
+│  main.ts (http) → /internal/next-task                          │
+│       └─ Worker fetches next queued task (FOR UPDATE SKIP      │
+│          LOCKED), returns task_data JSON or null                │
+│                                                                │
 │  task-runner.ts (Deno.cron, every 15 min)                      │
 │       │                                                        │
 │       ├─ Query scheduled_tasks WHERE next_run_at <= now        │
 │       ├─ Atomic claim with FOR UPDATE SKIP LOCKED              │
 │       ├─ Daily spend limit check per user                      │
-│       ├─ dispatchSandboxTask() → enqueue + return immediately  │
+│       ├─ dispatchSandboxTask() → DB insert + return immediately│
 │       └─ Reset stale running tasks (>45 min)                   │
 │                                                                │
 │  sandbox-monitor.ts (Deno.cron, every 5 min)                   │
 │       │                                                        │
 │       ├─ Health-check all agents with recorded sandbox_id      │
 │       ├─ Clean up stale sandbox references (404, gone, etc.)   │
-│       ├─ Detect stale workers (heartbeat >45s), recover queue  │
+│       ├─ Detect stale workers (heartbeat >45s), fail orphans   │
 │       ├─ Timeout stuck sandbox_executions (>45 min)            │
 │       ├─ Clean up stale email data (>7 days)                   │
 │       └─ Delete expired tokens and old unverified users        │
@@ -83,7 +87,7 @@ Sandboxes with full Linux tooling.
 │              DENO SANDBOX (per-agent microVM)                   │
 │                                                                │
 │  Long-lived queue-worker.mjs process:                          │
-│  ├── Polls queue/pending/ for task JSON files (FIFO)           │
+│  ├── Fetches tasks via HTTP (POST /internal/next-task)         │
 │  ├── For each item: pipes task JSON via stdin to agent-loop,   │
 │  │   reads results from /tmp outbox, sends callback             │
 │  ├── Sends heartbeat every 10s to /internal/sandbox-callback   │
@@ -111,9 +115,7 @@ Sandboxes with full Linux tooling.
 │  ├── .mail/           ← legacy dir (no longer used for I/O)    │
 │  ├── .agent-results/  ← cycle metrics (turns, cost, timing)    │
 │  ├── .agent-journal/  ← cross-session activity & suggestion logs│
-│  ├── queue/                                                    │
-│  │   ├── pending/     ← queued execution JSON files (FIFO)     │
-│  │   └── processing/  ← currently claimed item (at most one)   │
+│  ├── queue/           ← legacy dir (no longer used for I/O)    │
 │  └── [custom dirs]    ← agent creates new dirs as needed       │
 └────────────────────────────────────────────────────────────────┘
 ```
@@ -231,22 +233,26 @@ The agent-loop.mjs inside the sandbox uses the **Claude Agent SDK** with:
 - `WebFetch` — fetch and process web pages
 - `WebSearch` — search the web for information
 
-Claude reads CLAUDE.md on the volume, receives the task via stdin, does the work,
-and writes results to an ephemeral `/tmp/` outbox. The orchestrator reads the output.
+Claude reads CLAUDE.md on the volume, receives the task via stdin, does the
+work, and writes results to an ephemeral `/tmp/` outbox. The orchestrator reads
+the output.
 
 ### 5. Execution I/O Convention
 
 Task data never touches the persistent volume — this prevents sensitive email
 content from lingering on disk where prompt injection could expose it:
 
-- **Task input (Orchestrator → Agent)**: piped via stdin as JSON to agent-loop.mjs.
-  Queue-worker reads queue files from `queue/pending/` and pipes the task JSON
-  directly to the agent's stdin. No `.mail/inbox/` files.
-- **Task output (Agent → Orchestrator)**: written to ephemeral `/tmp/outbox-{executionId}/`.
-  The queue-worker reads results from there and sends them via HTTP callback.
-  The `/tmp/` directory is cleaned up immediately after reading.
+- **Task input (Orchestrator → Agent)**: stored in
+  `sandbox_executions.task_data` (JSONB). Queue-worker fetches tasks via
+  `POST /internal/next-task` and pipes the JSON to agent-loop's stdin. No files
+  on the volume.
+- **Task output (Agent → Orchestrator)**: written to ephemeral
+  `/tmp/outbox-{executionId}/`. The queue-worker reads results from there and
+  sends them via HTTP callback. The `/tmp/` directory is cleaned up immediately
+  after reading.
 - **Schedule requests**: agent writes `schedule.json` to the ephemeral outbox
-- **File attachments**: agent writes `response-{id}.files.json` to the ephemeral outbox
+- **File attachments**: agent writes `response-{id}.files.json` to the ephemeral
+  outbox
 
 ### 6. Sandbox Warm-Keep Strategy & Dispatch Design
 
@@ -258,20 +264,19 @@ stale references.
 
 #### The Core Dispatch Invariant
 
-**If a sandbox is already running with a healthy worker, a new task MUST just
-connect to that sandbox and drop a queue file — nothing more.** The worker's
-FIFO polling loop (2s interval) picks it up automatically. Do NOT kill, replace,
-or reinitialize the sandbox. Do NOT re-run directory creation, script writing,
-or volume provisioning. This is the most common dispatch path and must be fast.
+**If a sandbox is already running with a healthy worker, a new task MUST just be
+inserted into the DB — nothing more.** The worker's HTTP polling loop (2s
+interval, `POST /internal/next-task`) picks it up automatically. Do NOT kill,
+replace, or reinitialize the sandbox.
 
 `dispatchSandboxTask()` has three paths, ordered by priority:
 
-1. **Fast path** (worker healthy + sandbox_id known): `Sandbox.connect()` →
-   write queue file → return. ~3 operations. No init, no dir creation, no script
-   writing. This is the happy path for concurrent/sequential tasks.
-2. **Cross-isolate fallback** (DB advisory lock held by another isolate):
-   Connect to the known sandbox, enqueue the file, return. The running worker
-   picks it up. Avoids creating a competing sandbox.
+1. **Fast path** (worker healthy + sandbox_id known): Just insert into DB and
+   return. ~1 DB write. No sandbox connect, no file writes. This is the happy
+   path for concurrent/sequential tasks.
+2. **Cross-isolate fallback** (DB advisory lock held by another isolate): Task
+   is already in DB. Wait for sandbox_id to appear, then return. The running
+   worker picks up the task via HTTP.
 3. **Full init path** (no worker, stale worker, or first boot): Full volume
    provisioning, directory setup, script deployment, sandbox creation, worker
    spawn. Only needed when no sandbox exists or the existing one is definitively
@@ -292,13 +297,13 @@ or volume provisioning. This is the most common dispatch path and must be fast.
 
 #### Why This Matters
 
-The queue-worker inside the sandbox is a long-lived process that polls
-`queue/pending/` every 2 seconds and processes tasks sequentially. Multiple
-tasks for the same agent are handled by the same worker — they just queue up as
-files. There is no need to create a new sandbox or spawn a new worker when one
-is already running. Attempting to do so causes volume mount conflicts
-(`SANDBOX_WEBSOCKET_HANDSHAKE_ERROR: 500`) because the Deno Sandbox SDK enforces
-that a volume can only be mounted by one sandbox at a time.
+The queue-worker inside the sandbox is a long-lived process that fetches tasks
+via HTTP (`POST /internal/next-task`) every 2 seconds and processes them
+sequentially. Multiple tasks for the same agent are handled by the same worker —
+they just queue up in the DB. There is no need to create a new sandbox or spawn
+a new worker when one is already running. Attempting to do so causes volume
+mount conflicts (`SANDBOX_WEBSOCKET_HANDSHAKE_ERROR: 500`) because the Deno
+Sandbox SDK enforces that a volume can only be mounted by one sandbox at a time.
 
 ## Database
 
@@ -307,7 +312,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v9).
+Schema migrations are tracked in the `schema_version` table (current: v10).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -460,6 +465,7 @@ sandbox_executions (
   log_output TEXT,                -- full agent loop stdout, truncated to 1MB
   task_title TEXT,                -- triggering email subject or task title (max 1000 chars)
   task_description TEXT,          -- triggering email body or task description (max 50000 chars)
+  task_data JSONB,               -- full task payload (QueueTaskItem) for HTTP-based task fetching
   agent_id INTEGER REFERENCES agents(id),
   sandbox_id TEXT,                -- sandbox where execution ran
   stop_reason TEXT,               -- 'completed' | 'timeout' | 'error' | 'force_stopped'
@@ -526,20 +532,19 @@ schema_version (
    recent costs (default $5/day) c. **Agent routing** — get/create agent from
    recipient address (e.g., `research@emaila.gent`) d. Call
    `dispatchSandboxTask()` (non-blocking):
-   - Create execution record (status=`queued`)
+   - Create execution record (status=`queued`, task_data=JSON)
    - Acquire in-memory + DB advisory lock (cross-isolate safe)
-   - **Fast path**: if worker healthy → `Sandbox.connect()` + write queue file
-     - return (skips all init — see "Sandbox Warm-Keep Strategy" above)
+   - **Fast path**: if worker healthy → just return (task is in DB, worker
+     fetches via HTTP)
    - **Full path**: get/create volume → connect or create sandbox → init dirs →
-     write scripts → enqueue → spawn queue-worker.mjs
-   - **Cross-isolate fallback**: if DB lock held → connect to known sandbox →
-     enqueue → return
+     write scripts → spawn queue-worker.mjs
+   - **Cross-isolate fallback**: if DB lock held → wait for sandbox_id → return
    - Return immediately with executionId + sandboxId e. **Worker processes task
      asynchronously**:
-   - Worker picks up queue item, pipes task JSON to agent-loop stdin
+   - Worker fetches task via HTTP, pipes task JSON to agent-loop stdin
    - Agent reads CLAUDE.md, processes task, writes to `/tmp/` outbox
-   - Worker reads results from `/tmp/`, sends `execution_completed` callback f. **Callback
-     handler** (`/internal/sandbox-callback`):
+   - Worker reads results from `/tmp/`, sends `execution_completed` callback f.
+     **Callback handler** (`/internal/sandbox-callback`):
    - Complete execution in DB
    - Process schedule requests → insert into `scheduled_tasks`
    - Send response email with threading headers (In-Reply-To, References)
@@ -565,7 +570,7 @@ When a user emails a new address but has already reached their agent limit:
 1. `task-runner.ts` fires every 15 min via `Deno.cron`
 2. Atomically claim due tasks (FOR UPDATE SKIP LOCKED, limit 20)
 3. Daily spend limit check per user (skip if exceeded, defer task)
-4. For each: `dispatchSandboxTask()` (non-blocking, enqueues and returns)
+4. For each: `dispatchSandboxTask()` (non-blocking, inserts into DB and returns)
 5. Callback handler processes results: email user, reschedule recurring tasks
 6. Reset stale running tasks (>30 min, no active sandbox execution)
 
@@ -679,6 +684,8 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `GET /api/execution/:id/stream` — SSE live execution log stream
 - `GET /api/stats` — JSON stats endpoint (admin only)
 - `POST /internal/sandbox-callback` — Worker callback (shared secret auth)
+- `POST /internal/next-task` — Worker fetches next queued task (shared secret
+  auth)
 - `POST /webhook/email` — Resend inbound email webhook
 - `GET /healthz` — Health check
 
@@ -719,7 +726,8 @@ access to GitHub. Use these approaches:
 - **`git` CLI** (for push/pull/fetch): The remote uses a local proxy that
   handles auth. Standard `git push`, `git pull`, `git fetch` work directly.
 - **`gh api`** (for raw GitHub API calls): Use instead of `curl` with manual
-  auth headers. Example: `gh api repos/PaulKinlan/emaila.gent/pulls/123/comments`
+  auth headers. Example:
+  `gh api repos/PaulKinlan/emaila.gent/pulls/123/comments`
 
 **Do NOT**:
 
@@ -885,8 +893,8 @@ that MUST be checked before submission.
   because volume mounts are exclusive. This applies to ALL sandbox operations:
   dispatch, SSH, recovery, and monitoring.
 - **Use the fast path for healthy workers**: When dispatching a task to an agent
-  that already has a running worker (fresh heartbeat), just connect and write a
-  queue file. Do NOT re-run volume provisioning, directory creation, CLAUDE.md
+  that already has a running worker (fresh heartbeat), just insert into the DB
+  and return. Do NOT re-run volume provisioning, directory creation, CLAUDE.md
   checks, or script deployment. The worker's 2s poll loop picks up the file. See
   `_dispatchSandboxTaskInner()` fast path and "Sandbox Warm-Keep Strategy" in
   this document.
