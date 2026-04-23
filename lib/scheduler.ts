@@ -14,6 +14,74 @@ function toIsoUtc(date: Date): string {
   return date.toISOString();
 }
 
+const WEEKDAY_MAP: Record<string, number> = {
+  sun: 0,
+  sunday: 0,
+  mon: 1,
+  monday: 1,
+  tue: 2,
+  tues: 2,
+  tuesday: 2,
+  wed: 3,
+  weds: 3,
+  wednesday: 3,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  thursday: 4,
+  fri: 5,
+  friday: 5,
+  sat: 6,
+  saturday: 6,
+};
+
+function parseTimeOfDay(
+  hourStr: string | undefined,
+  minStr: string | undefined,
+  ampm: string | undefined,
+): { hours: number; minutes: number } {
+  let hours = hourStr ? parseInt(hourStr) : 9;
+  const minutes = minStr ? parseInt(minStr) : 0;
+  if (ampm === "pm" && hours < 12) hours += 12;
+  if (ampm === "am" && hours === 12) hours = 0;
+  return { hours, minutes };
+}
+
+/**
+ * For "every <weekday> [at <time>]" schedules, compute the next occurrence of
+ * that weekday at the given hour/minute. If today matches the weekday and the
+ * target time is still in the future, schedule for today; otherwise schedule
+ * for the weekday next week. This avoids an LLM round-trip and — critically —
+ * avoids the +1h fallback that caused weekly tasks to re-fire hourly when
+ * Claude interpreted "every Thursday at 9am" as today's 9am (in the past).
+ */
+function nextWeekday(
+  targetDow: number,
+  hours: number,
+  minutes: number,
+  now: Date = new Date(),
+): Date {
+  const target = new Date(
+    Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate(),
+      hours,
+      minutes,
+      0,
+      0,
+    ),
+  );
+  const currentDow = target.getUTCDay();
+  let daysAhead = (targetDow - currentDow + 7) % 7;
+  // If it's the target day but the time has already passed, go to next week.
+  if (daysAhead === 0 && target.getTime() <= now.getTime()) {
+    daysAhead = 7;
+  }
+  target.setUTCDate(target.getUTCDate() + daysAhead);
+  return target;
+}
+
 function trySimpleParse(
   text: string,
 ): { nextRunAt: string; isRecurring: boolean; interpreted: string } | null {
@@ -64,11 +132,11 @@ function trySimpleParse(
   if (tomorrowMatch) {
     const target = new Date(now);
     target.setUTCDate(target.getUTCDate() + 1);
-    let hours = tomorrowMatch[1] ? parseInt(tomorrowMatch[1]) : 9;
-    const minutes = tomorrowMatch[2] ? parseInt(tomorrowMatch[2]) : 0;
-    const ampm = tomorrowMatch[3];
-    if (ampm === "pm" && hours < 12) hours += 12;
-    if (ampm === "am" && hours === 12) hours = 0;
+    const { hours, minutes } = parseTimeOfDay(
+      tomorrowMatch[1],
+      tomorrowMatch[2],
+      tomorrowMatch[3],
+    );
     target.setUTCHours(hours, minutes, 0, 0);
     return {
       nextRunAt: toIsoUtc(target),
@@ -79,7 +147,61 @@ function trySimpleParse(
     };
   }
 
+  // "every <weekday> [at <time>]" — handle locally so weekly recurrences don't
+  // depend on an LLM that can mis-interpret "this Thursday" as today and fall
+  // back to +1h, causing the task to re-fire hourly.
+  const weekdayMatch = lower.match(
+    /^(?:every\s+)?(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:s|nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$/,
+  );
+  if (weekdayMatch) {
+    const dayName = weekdayMatch[1];
+    const targetDow = WEEKDAY_MAP[dayName];
+    const { hours, minutes } = parseTimeOfDay(
+      weekdayMatch[2],
+      weekdayMatch[3],
+      weekdayMatch[4],
+    );
+    const target = nextWeekday(targetDow, hours, minutes, new Date(now));
+    const hh = hours.toString().padStart(2, "0");
+    const mm = minutes.toString().padStart(2, "0");
+    const capitalized = dayName[0].toUpperCase() + dayName.slice(1);
+    return {
+      nextRunAt: toIsoUtc(target),
+      isRecurring: lower.startsWith("every"),
+      interpreted: `${capitalized} at ${hh}:${mm} UTC (${toIsoUtc(target)})`,
+    };
+  }
+
   return null;
+}
+
+/**
+ * Pick a proportionate fallback when LLM parse fails, based on cadence hints
+ * in the schedule text. A weekly task should not fall back to +1h — that
+ * causes hourly re-fire. Returns the ISO timestamp for the fallback.
+ */
+function cadenceFallback(scheduleText: string, nowMs: number): string {
+  const t = scheduleText.toLowerCase();
+  let ms: number;
+  if (/\b(year|yearly|annually|annual)\b/.test(t)) {
+    ms = 365 * 24 * 60 * 60 * 1000;
+  } else if (/\b(quarter|quarterly)\b/.test(t)) {
+    ms = 90 * 24 * 60 * 60 * 1000;
+  } else if (/\b(month|monthly)\b/.test(t)) {
+    ms = 30 * 24 * 60 * 60 * 1000;
+  } else if (/\b(fortnight|biweekly|bi-weekly)\b/.test(t)) {
+    ms = 14 * 24 * 60 * 60 * 1000;
+  } else if (
+    /\b(week|weekly)\b/.test(t) ||
+    /\bevery\s+(mon|tue|wed|thu|fri|sat|sun)/.test(t)
+  ) {
+    ms = 7 * 24 * 60 * 60 * 1000;
+  } else if (/\b(day|daily)\b/.test(t)) {
+    ms = 24 * 60 * 60 * 1000;
+  } else {
+    ms = 60 * 60 * 1000; // +1h default
+  }
+  return toIsoUtc(new Date(nowMs + ms));
 }
 
 const SCHEDULE_PROMPT =
@@ -131,11 +253,14 @@ export async function parseSchedule(
   const jsonMatch = text.match(/\{[\s\S]*\}/);
 
   if (!jsonMatch) {
-    const fallback = toIsoUtc(new Date(Date.now() + 60 * 60 * 1000));
-    console.warn(`⏰ Schedule parse failed, falling back to +1hr: ${fallback}`);
+    const fallback = cadenceFallback(scheduleText, Date.now());
+    console.warn(
+      `⏰ Schedule parse failed (no JSON in response), cadence fallback for "${scheduleText}" → ${fallback}`,
+    );
     return {
       nextRunAt: fallback,
-      isRecurring: false,
+      isRecurring: /\bevery\b|\bweekly\b|\bdaily\b|\bmonthly\b|\byearly\b/i
+        .test(scheduleText),
       interpreted: scheduleText,
     };
   }
@@ -148,13 +273,14 @@ export async function parseSchedule(
       interpreted: parsed.interpreted_schedule ?? scheduleText,
     };
   } catch {
-    const fallback = toIsoUtc(new Date(Date.now() + 60 * 60 * 1000));
+    const fallback = cadenceFallback(scheduleText, Date.now());
     console.warn(
-      `⏰ Schedule JSON parse failed, falling back to +1hr: ${fallback}`,
+      `⏰ Schedule JSON parse failed, cadence fallback for "${scheduleText}" → ${fallback}`,
     );
     return {
       nextRunAt: fallback,
-      isRecurring: false,
+      isRecurring: /\bevery\b|\bweekly\b|\bdaily\b|\bmonthly\b|\byearly\b/i
+        .test(scheduleText),
       interpreted: scheduleText,
     };
   }
@@ -182,10 +308,13 @@ export async function getNextRecurrence(
     const retryDate = new Date(retryResult.nextRunAt);
 
     if (retryDate <= now) {
-      // Still in the past — fall back to 1 hour from now
-      const fallback = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      // Still in the past — fall back proportionate to the cadence in the
+      // schedule description. Weekly → +7d, monthly → +30d, etc. A flat +1h
+      // fallback caused hourly re-fire for weekly tasks when Claude kept
+      // returning today's 9am for "every Thursday at 9am".
+      const fallback = cadenceFallback(scheduleDescription, Date.now());
       console.warn(
-        `⚠️ getNextRecurrence retry also returned past date, falling back to +1hr: ${fallback}`,
+        `⚠️ getNextRecurrence retry also returned past date, cadence fallback for "${scheduleDescription}" → ${fallback}`,
       );
       return fallback;
     }
