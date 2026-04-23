@@ -720,9 +720,11 @@ export function dashboardContent(data: DashboardData): string {
         const nextRun = String(t.next_run_at || "");
         const recurring = t.is_recurring === true ? "🔄 Yes" : "—";
         return `<tr>
-          <td><span class="truncate-inline" title="${escapeHtml(t.title as string)}">${
+          <td><span class="truncate-inline" title="${
           escapeHtml(t.title as string)
-        }</span>${agentBadge(t.agent_name as string | null)}</td>
+        }">${escapeHtml(t.title as string)}</span>${
+          agentBadge(t.agent_name as string | null)
+        }</td>
           <td>${statusBadge(t.status as string)}</td>
           <td>${recurring}</td>
           <td class="text-sm text-muted"><span class="truncate">${
@@ -1123,7 +1125,7 @@ export function dashboardPage(data: DashboardData): string {
 /** Spending analytics content only — for use with streamingHtmlResponse. */
 export function spendingContent(
   data: SpendingAnalytics,
-  user: UserV2,
+  _user: UserV2,
 ): string {
   const limitDisplay = data.todayLimit === null
     ? "No limit"
@@ -1683,13 +1685,15 @@ export function adminUserDetailContent(data: AdminUserDetailData): string {
       const agentName = (t.agent_name as string) || null;
       return `<tr><td><span class="truncate-inline" title="${
         escapeHtml(t.title as string)
-      }">${escapeHtml(t.title as string)}</span>${agentBadge(agentName)}</td><td>${
+      }">${escapeHtml(t.title as string)}</span>${
+        agentBadge(agentName)
+      }</td><td>${
         statusBadge(t.status as string)
       }</td><td>${recurring}</td><td class="text-sm text-muted"><span class="truncate">${
         escapeHtml(String(t.schedule_description || "—"))
-      }</span></td><td class="text-muted text-sm" title="${escapeHtml(nextRun)}">${
-        timeAgo(nextRun)
-      }</td><td>
+      }</span></td><td class="text-muted text-sm" title="${
+        escapeHtml(nextRun)
+      }">${timeAgo(nextRun)}</td><td>
         <button class="btn-delete-task" data-task-id="${t.id}" onclick="adminDeleteTask(this)">Delete</button>
       </td></tr>`;
     }).join("");

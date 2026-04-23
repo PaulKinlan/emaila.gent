@@ -11,12 +11,12 @@
 import {
   type AgentV2,
   checkDailySpendLimit,
+  failStaleRunningTasks,
   getAgentById,
   getOrCreateAgent,
   getScheduledTasksDue,
   getUserV2,
   rescheduleTask,
-  resetStaleRunningTasks,
   updateScheduledTaskStatus,
 } from "./db/schema.ts";
 import { buildErrorEmail, sendEmail } from "./lib/email.ts";
@@ -29,12 +29,30 @@ const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
 export async function runScheduledTasks() {
   console.log(`⏰ Task runner started at ${new Date().toISOString()}`);
 
-  // Reset any tasks stuck in 'running' for more than 45 minutes (crashed executions)
-  const resetCount = await resetStaleRunningTasks();
-  if (resetCount > 0) {
+  // Mark tasks stuck in 'running' for more than 45 minutes as failed (crashed executions).
+  // Recurring tasks are rescheduled to their natural next occurrence — never pulled
+  // forward to NOW + 15min, which would cause a money-burning retry loop.
+  const staleFailed = await failStaleRunningTasks();
+  if (staleFailed.length > 0) {
     console.log(
-      `🔄 Reset ${resetCount} stale running task(s) back to pending`,
+      `🔄 Marked ${staleFailed.length} stale running task(s) as failed`,
     );
+    for (const stale of staleFailed) {
+      if (stale.is_recurring && stale.schedule_description) {
+        try {
+          const nextRunAt = await getNextRecurrence(stale.schedule_description);
+          await rescheduleTask(stale.id, nextRunAt);
+          console.log(
+            `🔄 Stale recurring task ${stale.id} rescheduled for ${nextRunAt}`,
+          );
+        } catch (err) {
+          console.error(
+            `Failed to reschedule stale recurring task ${stale.id}:`,
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+      }
+    }
   }
 
   // getScheduledTasksDue atomically claims tasks by setting status to 'running'

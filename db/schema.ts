@@ -804,27 +804,37 @@ export async function updateScheduledTaskStatus(
 }
 
 /**
- * Reset tasks that have been stuck in 'running' for too long (e.g., crashed executions).
- * Only resets tasks that have no corresponding active sandbox execution, to avoid
- * resetting tasks that are legitimately still being processed in a batch.
- * Returns the number of tasks reset.
+ * Mark tasks stuck in 'running' for too long (>45 min) as 'failed'.
+ * A stuck task means the callback never fired or the worker crashed after claim.
+ * Only affects tasks with no corresponding non-terminal sandbox_execution
+ * (queued/started/running) — those may still make progress.
+ *
+ * NOTE: This MUST NOT resurrect tasks into 'pending' or pull next_run_at forward.
+ * Doing so causes a 15-minute retry loop when the same failure recurs, burning
+ * money. Recurring tasks are rescheduled to their next natural occurrence by
+ * the caller (task-runner) using the returned rows.
  */
-export async function resetStaleRunningTasks(): Promise<number> {
-  const result = await sql`
+export async function failStaleRunningTasks(): Promise<
+  { id: number; is_recurring: boolean; schedule_description: string | null }[]
+> {
+  const rows = await sql`
     UPDATE scheduled_tasks
-    SET status = 'pending', updated_at = NOW(),
-        next_run_at = NOW() + INTERVAL '15 minutes'
+    SET status = 'failed', updated_at = NOW()
     WHERE status = 'running'
       AND updated_at < NOW() - INTERVAL '45 minutes'
       AND NOT EXISTS (
         SELECT 1 FROM sandbox_executions se
         WHERE se.trigger_type = 'scheduled_task'
           AND se.trigger_id = scheduled_tasks.id::text
-          AND se.status IN ('started', 'running')
+          AND se.status IN ('queued', 'started', 'running')
       )
-    RETURNING id
+    RETURNING id, is_recurring, schedule_description
   `;
-  return result.length;
+  return rows.map((row) => ({
+    id: row.id as number,
+    is_recurring: row.is_recurring === true,
+    schedule_description: (row.schedule_description as string) || null,
+  }));
 }
 
 export async function deleteScheduledTask(
@@ -1998,7 +2008,6 @@ export async function getSpendingAnalytics(
     totalExecutions: Number(periodStats[0].total_executions),
   };
 }
-
 
 // ============ SYSTEM CONFIG ============
 

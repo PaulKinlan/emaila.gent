@@ -15,9 +15,12 @@ import {
   clearAgentWorkerState,
   getAgentById,
   getStaleWorkerAgents,
+  rescheduleTask,
   updateAgentSandboxId,
+  updateScheduledTaskStatus,
 } from "./db/schema.ts";
 import { buildErrorEmail, sendEmail } from "./lib/email.ts";
+import { getNextRecurrence } from "./lib/scheduler.ts";
 
 const INBOUND_DOMAIN = Deno.env.get("INBOUND_DOMAIN") || "emaila.gent";
 const DEFAULT_AGENT_EMAIL = `agent@${INBOUND_DOMAIN}`;
@@ -408,7 +411,8 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
     const execDetails = await sql`
       SELECT se.id, se.trigger_type, se.task_title, se.trigger_id,
              a.agent_name, a.agent_address, u.email as user_email,
-             st.is_recurring as task_is_recurring
+             st.is_recurring as task_is_recurring,
+             st.schedule_description as task_schedule_description
       FROM sandbox_executions se
       LEFT JOIN agents a ON se.agent_id = a.id
       JOIN users u ON se.user_id = u.id
@@ -479,6 +483,55 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
         console.error(
           `📧 Failed to send timeout notification for execution ${exec.id}:`,
           notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+        );
+      }
+
+      // Finalize the scheduled_task row so it doesn't sit in 'running' and
+      // get pulled forward by task-runner's stale check. Non-recurring tasks
+      // are marked 'failed'; recurring tasks are rescheduled to the next
+      // natural occurrence (rescheduleTask sets status back to 'pending').
+      // Without this, timed-out scheduled tasks would loop at the 15-min
+      // cron cadence rather than respecting their declared schedule.
+      try {
+        const execution = execMap.get(exec.id as number);
+        if (!execution) continue;
+        const triggerType = execution.trigger_type as string;
+        const triggerId = execution.trigger_id as string | null;
+        if (
+          triggerType !== "scheduled_task" || !triggerId ||
+          !/^\d+$/.test(triggerId)
+        ) continue;
+        const scheduledTaskId = Number(triggerId);
+        const isRecurring = !!execution.task_is_recurring;
+        const scheduleDescription =
+          (execution.task_schedule_description as string | null) || null;
+
+        if (isRecurring && scheduleDescription) {
+          try {
+            const nextRunAt = await getNextRecurrence(scheduleDescription);
+            await rescheduleTask(scheduledTaskId, nextRunAt);
+            console.log(
+              `🔄 Monitor timed out execution ${exec.id}: recurring task ${scheduledTaskId} rescheduled for ${nextRunAt}`,
+            );
+          } catch (err) {
+            console.error(
+              `Failed to reschedule recurring task ${scheduledTaskId} after timeout:`,
+              err instanceof Error ? err.message : String(err),
+            );
+            await updateScheduledTaskStatus(scheduledTaskId, "failed");
+          }
+        } else {
+          await updateScheduledTaskStatus(scheduledTaskId, "failed");
+          console.log(
+            `🔄 Monitor timed out execution ${exec.id}: task ${scheduledTaskId} marked failed`,
+          );
+        }
+      } catch (finalizeErr) {
+        console.error(
+          `⚠️ Failed to finalize scheduled_task for timed-out execution ${exec.id}:`,
+          finalizeErr instanceof Error
+            ? finalizeErr.message
+            : String(finalizeErr),
         );
       }
     }
