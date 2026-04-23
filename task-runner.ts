@@ -11,12 +11,13 @@
 import {
   type AgentV2,
   checkDailySpendLimit,
+  failStaleRunningTasks,
   getAgentById,
   getOrCreateAgent,
   getScheduledTasksDue,
   getUserV2,
+  hasRecentExecution,
   rescheduleTask,
-  resetStaleRunningTasks,
   updateScheduledTaskStatus,
 } from "./db/schema.ts";
 import { buildErrorEmail, sendEmail } from "./lib/email.ts";
@@ -29,12 +30,30 @@ const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
 export async function runScheduledTasks() {
   console.log(`⏰ Task runner started at ${new Date().toISOString()}`);
 
-  // Reset any tasks stuck in 'running' for more than 45 minutes (crashed executions)
-  const resetCount = await resetStaleRunningTasks();
-  if (resetCount > 0) {
+  // Mark tasks stuck in 'running' for more than 45 minutes as failed (crashed executions).
+  // Recurring tasks are rescheduled to their natural next occurrence — never pulled
+  // forward to NOW + 15min, which would cause a money-burning retry loop.
+  const staleFailed = await failStaleRunningTasks();
+  if (staleFailed.length > 0) {
     console.log(
-      `🔄 Reset ${resetCount} stale running task(s) back to pending`,
+      `🔄 Marked ${staleFailed.length} stale running task(s) as failed`,
     );
+    for (const stale of staleFailed) {
+      if (stale.is_recurring && stale.schedule_description) {
+        try {
+          const nextRunAt = await getNextRecurrence(stale.schedule_description);
+          await rescheduleTask(stale.id, nextRunAt);
+          console.log(
+            `🔄 Stale recurring task ${stale.id} rescheduled for ${nextRunAt}`,
+          );
+        } catch (err) {
+          console.error(
+            `Failed to reschedule stale recurring task ${stale.id}:`,
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+      }
+    }
   }
 
   // getScheduledTasksDue atomically claims tasks by setting status to 'running'
@@ -86,6 +105,38 @@ export async function runScheduledTasks() {
 
       const agentAddress = agent!.agent_address;
       const fromAddr = `${agent!.agent_name} <${agentAddress}>`;
+
+      // Short-horizon brake: refuse to dispatch a scheduled task that already
+      // has an execution row from the last 10 minutes. Enforces the
+      // "once per scheduled slot" invariant even if an upstream bug re-claims
+      // a task right after it ran. Stays well under the system's 15-minute
+      // minimum recurrence (MIN_FUTURE_MS in rescheduleTask) so legitimate
+      // recurring tasks aren't blocked.
+      if (await hasRecentExecution(task.id, 10)) {
+        console.log(
+          `⛔ Task ${task.id} has a recent execution (<10min); skipping re-dispatch.`,
+        );
+        if (task.is_recurring && task.schedule_description) {
+          try {
+            const nextRunAt = await getNextRecurrence(
+              task.schedule_description,
+            );
+            await rescheduleTask(task.id, nextRunAt);
+            console.log(
+              `🔄 Recent-execution guard: recurring task ${task.id} rescheduled for ${nextRunAt}`,
+            );
+          } catch (err) {
+            console.error(
+              `Failed to reschedule task ${task.id} after recent-execution guard:`,
+              err instanceof Error ? err.message : String(err),
+            );
+            await updateScheduledTaskStatus(task.id, "failed");
+          }
+        } else {
+          await updateScheduledTaskStatus(task.id, "failed");
+        }
+        continue;
+      }
 
       // Check daily spend limit before execution
       const spendCheck = await checkDailySpendLimit(
