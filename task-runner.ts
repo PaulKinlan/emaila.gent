@@ -16,7 +16,6 @@ import {
   getOrCreateAgent,
   getScheduledTasksDue,
   getUserV2,
-  hasRecentExecution,
   rescheduleTask,
   updateScheduledTaskStatus,
 } from "./db/schema.ts";
@@ -105,38 +104,6 @@ export async function runScheduledTasks() {
 
       const agentAddress = agent!.agent_address;
       const fromAddr = `${agent!.agent_name} <${agentAddress}>`;
-
-      // Short-horizon brake: refuse to dispatch a scheduled task that already
-      // has an execution row from the last 10 minutes. Enforces the
-      // "once per scheduled slot" invariant even if an upstream bug re-claims
-      // a task right after it ran. Stays well under the system's 15-minute
-      // minimum recurrence (MIN_FUTURE_MS in rescheduleTask) so legitimate
-      // recurring tasks aren't blocked.
-      if (await hasRecentExecution(task.id, 10)) {
-        console.log(
-          `⛔ Task ${task.id} has a recent execution (<10min); skipping re-dispatch.`,
-        );
-        if (task.is_recurring && task.schedule_description) {
-          try {
-            const nextRunAt = await getNextRecurrence(
-              task.schedule_description,
-            );
-            await rescheduleTask(task.id, nextRunAt);
-            console.log(
-              `🔄 Recent-execution guard: recurring task ${task.id} rescheduled for ${nextRunAt}`,
-            );
-          } catch (err) {
-            console.error(
-              `Failed to reschedule task ${task.id} after recent-execution guard:`,
-              err instanceof Error ? err.message : String(err),
-            );
-            await updateScheduledTaskStatus(task.id, "failed");
-          }
-        } else {
-          await updateScheduledTaskStatus(task.id, "failed");
-        }
-        continue;
-      }
 
       // Check daily spend limit before execution
       const spendCheck = await checkDailySpendLimit(

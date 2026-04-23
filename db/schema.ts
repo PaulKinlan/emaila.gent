@@ -837,28 +837,6 @@ export async function failStaleRunningTasks(): Promise<
   }));
 }
 
-/**
- * Returns true if a scheduled task has had a sandbox_execution created within
- * the given window. Used as a belt-and-suspenders brake to prevent the same
- * task from dispatching twice within a short period, regardless of execution
- * outcome.
- */
-export async function hasRecentExecution(
-  taskId: number,
-  withinMinutes: number,
-): Promise<boolean> {
-  const cutoffIso = new Date(Date.now() - withinMinutes * 60 * 1000)
-    .toISOString();
-  const [row] = await sql`
-    SELECT 1 AS present FROM sandbox_executions
-    WHERE trigger_type = 'scheduled_task'
-      AND trigger_id = ${String(taskId)}
-      AND created_at > ${cutoffIso}
-    LIMIT 1
-  `;
-  return !!row;
-}
-
 export async function deleteScheduledTask(
   taskId: number,
   userId: number,

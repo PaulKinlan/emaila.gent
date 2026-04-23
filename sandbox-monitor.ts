@@ -487,10 +487,11 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
       }
 
       // Finalize the scheduled_task row so it doesn't sit in 'running' and
-      // get pulled forward by task-runner's stale check. Mark failed, and for
-      // recurring tasks reschedule to the next natural occurrence. Without
-      // this, timed-out scheduled tasks would loop at the 15-min cron cadence
-      // rather than respecting their declared schedule.
+      // get pulled forward by task-runner's stale check. Non-recurring tasks
+      // are marked 'failed'; recurring tasks are rescheduled to the next
+      // natural occurrence (rescheduleTask sets status back to 'pending').
+      // Without this, timed-out scheduled tasks would loop at the 15-min
+      // cron cadence rather than respecting their declared schedule.
       try {
         const execution = execMap.get(exec.id as number);
         if (!execution) continue;
