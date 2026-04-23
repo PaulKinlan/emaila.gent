@@ -1123,7 +1123,7 @@ export function dashboardPage(data: DashboardData): string {
 /** Spending analytics content only — for use with streamingHtmlResponse. */
 export function spendingContent(
   data: SpendingAnalytics,
-  user: UserV2,
+  _user: UserV2,
 ): string {
   const limitDisplay = data.todayLimit === null
     ? "No limit"

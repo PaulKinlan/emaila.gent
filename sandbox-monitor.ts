@@ -497,7 +497,8 @@ export async function monitorSandboxes(): Promise<MonitorResult> {
         const triggerType = execution.trigger_type as string;
         const triggerId = execution.trigger_id as string | null;
         if (
-          triggerType !== "scheduled_task" || !triggerId || !/^\d+$/.test(triggerId)
+          triggerType !== "scheduled_task" || !triggerId ||
+          !/^\d+$/.test(triggerId)
         ) continue;
         const scheduledTaskId = Number(triggerId);
         const isRecurring = !!execution.task_is_recurring;
