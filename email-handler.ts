@@ -1155,18 +1155,30 @@ export async function handleSandboxCallback(
           }
           // Reschedule recurring tasks (even on failure)
           if (task.is_recurring && task.schedule_description) {
+            const ts = new Date().toISOString();
             try {
               const nextRunAt = await getNextRecurrence(
                 task.schedule_description,
               );
               await rescheduleTask(scheduledTaskId, nextRunAt);
+              const line = `[${ts}] [reschedule] task=${scheduledTaskId} ` +
+                `schedule="${task.schedule_description}" ` +
+                `prev_next_run_at=${task.next_run_at} ` +
+                `new_next_run_at=${nextRunAt}\n`;
               console.log(
-                `🔄 Recurring task ${scheduledTaskId} rescheduled for ${nextRunAt}`,
+                `🔄 Recurring task ${scheduledTaskId} rescheduled for ${nextRunAt} ` +
+                  `(schedule="${task.schedule_description}", prev=${task.next_run_at})`,
               );
+              await appendExecutionLog(executionId, line);
             } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
               console.error(
-                `Failed to reschedule task ${scheduledTaskId}:`,
-                err,
+                `Failed to reschedule task ${scheduledTaskId}: ${msg}`,
+              );
+              await appendExecutionLog(
+                executionId,
+                `[${ts}] [reschedule_error] task=${scheduledTaskId} ` +
+                  `schedule="${task.schedule_description}": ${msg}\n`,
               );
             }
           }
