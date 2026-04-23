@@ -76,10 +76,19 @@
 
   /* Typography */
   --font-family:
-    "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto",
-    "Helvetica Neue", sans-serif;
+    "Geist",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "Roboto",
+    "Helvetica Neue",
+    sans-serif;
   --font-family-mono:
-    "Geist Mono", "SF Mono", "Fira Code", "Consolas", monospace;
+    "Geist Mono",
+    "SF Mono",
+    "Fira Code",
+    "Consolas",
+    monospace;
 
   --font-size-h1: 32px;
   --line-height-h1: 44px;
