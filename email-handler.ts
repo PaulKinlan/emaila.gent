@@ -67,6 +67,10 @@ export interface SandboxCallbackPayload {
   stopReason?: string;
   turns?: number;
   costUsd?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
   elapsedMs?: number;
   error?: string;
   logChunk?: string;
@@ -1119,18 +1123,31 @@ export async function handleSandboxCallback(
     status: finalStatus,
     turns: payload.turns,
     costUsd: payload.costUsd,
+    inputTokens: payload.inputTokens,
+    outputTokens: payload.outputTokens,
+    cacheReadInputTokens: payload.cacheReadInputTokens,
+    cacheCreationInputTokens: payload.cacheCreationInputTokens,
     elapsedMs: payload.elapsedMs,
     errorMessage: payload.error,
     logOutput: finalLog,
     stopReason,
   });
 
+  const cacheRead = payload.cacheReadInputTokens ?? 0;
+  const cacheCreate = payload.cacheCreationInputTokens ?? 0;
+  const freshInput = payload.inputTokens ?? 0;
+  const totalInputish = freshInput + cacheRead + cacheCreate;
+  const hitPct = totalInputish > 0
+    ? Math.round((cacheRead / totalInputish) * 100)
+    : 0;
   console.log(
     `📊 Execution ${executionId} completed: status=${finalStatus} turns=${
       payload.turns ?? 0
     } cost=$${
       payload.costUsd?.toFixed(4) ?? "unknown"
-    } elapsed=${payload.elapsedMs}ms`,
+    } elapsed=${payload.elapsedMs}ms tokens=(in=${freshInput} out=${
+      payload.outputTokens ?? 0
+    } cache_read=${cacheRead} cache_write=${cacheCreate} hit=${hitPct}%)`,
   );
 
   // --- Handle scheduled task finalization ---

@@ -418,6 +418,10 @@ async function main() {
       status: "idle",
       turns: 0,
       cost_usd: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
       elapsed_ms: Date.now() - startTime,
       stop_reason: "no_tasks",
     });
@@ -460,6 +464,10 @@ async function main() {
 
   let totalTurns = 0;
   let totalCostUsd = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCacheReadTokens = 0;
+  let totalCacheCreationTokens = 0;
   let resultText = "";
   let errorMessage = null;
   let resultSubtype = null;
@@ -549,7 +557,23 @@ async function main() {
           resultSubtype = message.subtype || null;
           isErrorResult = message.is_error || false;
 
+          // Capture token-level usage so we can see cache hit rate and raw token costs.
+          // The SDK's aggregate usage is in snake_case (mirrors the raw Anthropic API).
+          const u = message.usage || {};
+          const attemptInputTokens = u.input_tokens || 0;
+          const attemptOutputTokens = u.output_tokens || 0;
+          const attemptCacheRead = u.cache_read_input_tokens || 0;
+          const attemptCacheCreation = u.cache_creation_input_tokens || 0;
+          totalInputTokens += attemptInputTokens;
+          totalOutputTokens += attemptOutputTokens;
+          totalCacheReadTokens += attemptCacheRead;
+          totalCacheCreationTokens += attemptCacheCreation;
+          const cachedInput = attemptCacheRead + attemptCacheCreation;
+          const totalInputish = attemptInputTokens + cachedInput;
+          const cacheHitPct = totalInputish > 0 ? Math.round((attemptCacheRead / totalInputish) * 100) : 0;
+
           console.log("[" + ts() + "] [result] turns=" + attemptTurns + " (total=" + totalTurns + "), cost=$" + (attemptCost?.toFixed(4) ?? "unknown") + " (total=$" + totalCostUsd.toFixed(4) + "), is_error=" + isErrorResult + ", subtype=" + (resultSubtype || "none") + ", attempt=" + queryAttempt);
+          console.log("[" + ts() + "] [usage] input=" + attemptInputTokens + " output=" + attemptOutputTokens + " cache_read=" + attemptCacheRead + " cache_write=" + attemptCacheCreation + " (cache_hit=" + cacheHitPct + "%)");
 
           if (message.is_error) {
             errorMessage = "Agent ended with error (subtype: " + (resultSubtype || "unknown") + "): " + (resultText || "no details");
@@ -646,6 +670,10 @@ async function main() {
     status: errorMessage ? "error" : (receivedResult ? "success" : "premature_exit"),
     turns: totalTurns,
     cost_usd: receivedResult ? totalCostUsd : null,
+    input_tokens: receivedResult ? totalInputTokens : null,
+    output_tokens: receivedResult ? totalOutputTokens : null,
+    cache_read_input_tokens: receivedResult ? totalCacheReadTokens : null,
+    cache_creation_input_tokens: receivedResult ? totalCacheCreationTokens : null,
     elapsed_ms: elapsed,
     error: errorMessage,
     result_text: resultText,
@@ -1080,6 +1108,10 @@ async function runExecution(item, processingPath) {
   const turns = cycleResult?.turns || 0;
   const totalToolCallsVal = cycleResult?.total_tool_calls || 0;
   const costUsd = cycleResult?.cost_usd ?? null;
+  const inputTokens = cycleResult?.input_tokens ?? null;
+  const outputTokens = cycleResult?.output_tokens ?? null;
+  const cacheReadInputTokens = cycleResult?.cache_read_input_tokens ?? null;
+  const cacheCreationInputTokens = cycleResult?.cache_creation_input_tokens ?? null;
   const success = exitCode === 0 && !errorMessage && cycleResult?.status !== "error";
 
   await sendCallback(success ? "execution_completed" : "execution_failed", {
@@ -1091,6 +1123,10 @@ async function runExecution(item, processingPath) {
     stopReason: stopReasonVal,
     turns,
     costUsd,
+    inputTokens,
+    outputTokens,
+    cacheReadInputTokens,
+    cacheCreationInputTokens,
     elapsedMs,
     totalToolCalls: totalToolCallsVal,
     outboxResponses,
