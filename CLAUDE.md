@@ -160,6 +160,7 @@ emaila.gent/
     sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, worker dispatch, SSH, live log streaming
     sandbox-agent-loop.ts      — Source code for agent-loop.mjs + queue-worker.mjs (run in sandbox)
     sandbox-file-server.ts     — Source code for file-server.mjs (file browser, run in sandbox)
+    file-browser-viewer.ts     — (Legacy) Server-side file browser, replaced by sandbox proxy
     sandbox-wiki-server.ts     — Source code for wiki-server.mjs (knowledge base viewer, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
     agent-templates.ts         — Pre-configured agent templates (GTD, researcher, code reviewer, journal)
@@ -332,7 +333,7 @@ var.
 
 ### Schema Version
 
-Schema migrations are tracked in the `schema_version` table (current: v12).
+Schema migrations are tracked in the `schema_version` table (current: v13).
 Migrations use PostgreSQL advisory locks to prevent concurrent migration races
 across isolates. All schema changes are idempotent (`CREATE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS`).
@@ -382,6 +383,8 @@ agents (
   worker_session_id TEXT,              -- unique session ID for the current worker
   worker_started_at TIMESTAMPTZ,       -- when the current worker was spawned
   worker_last_heartbeat_at TIMESTAMPTZ, -- last heartbeat from the worker (stale if >30s)
+  browse_token TEXT UNIQUE,              -- persistent token for fb-{token}.emaila.gent subdomain
+  file_browser_url TEXT,                 -- active exposeHttp() URL for file browser proxy
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
   UNIQUE(user_id, agent_address)
@@ -526,7 +529,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 12. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 13. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
 ```
 
 #### sandbox_snapshots
@@ -726,7 +729,7 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
 - `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
-- `POST /api/browse/:agentId` — Expose file browser for an agent's sandbox
+- `POST /api/browse/:agentId` — Create browse session, return subdomain URL
 - `GET /knowledge` — Knowledge base agent picker
 - `GET /knowledge/:agentId` — Boot wiki server and redirect to knowledge base
 - `POST /api/knowledge/:agentId` — API to boot wiki server, returns `{ url }`
@@ -765,6 +768,22 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `POST /webhook/email` — Resend inbound email webhook
 - `GET /healthz` — Health check
 
+### Wildcard Subdomains (*.emaila.gent)
+
+Served on separate origins for XSS isolation. Token embedded in subdomain.
+Requires `*.emaila.gent` wildcard DNS + TLS on Deno Deploy.
+
+**File browser** (`fb-{token}.emaila.gent`):
+
+- `GET /` — Directory listing (root)
+- `GET /path/to/dir` — Directory listing
+- `GET /path/to/file` — File view (text with line numbers)
+- `GET /path/to/file?mode=edit` — File edit form
+- `GET /path/to/file?mode=raw` — Raw file download
+- `POST /_save?path=/path/to/file` — Save edited file
+
+**Wiki** (`wiki-{token}.emaila.gent`): planned, not yet implemented.
+
 ## Cron Jobs
 
 | Job                           | Schedule       | What It Does                                                                                      |
@@ -788,6 +807,9 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
   authenticating worker→app callbacks via `/internal/sandbox-callback`.
 - **BASE_URL** — optional. Base URL for callback URL construction (default:
   `https://emaila.gent`).
+- **APP_DOMAIN** — optional. Base domain for wildcard subdomain routing
+  (default: `emaila.gent`). File browser at `fb-{token}.emaila.gent`, wiki at
+  `wiki-{token}.emaila.gent`. Requires `*.emaila.gent` wildcard DNS + TLS.
 - **GITHUB_TOKEN** — available in the development environment. Used
   automatically by `gh` CLI and git operations.
 

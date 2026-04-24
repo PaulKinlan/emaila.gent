@@ -40,7 +40,7 @@
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
  *   POST /api/ssh/:agentId    — Expose SSH for agent sandbox
- *   POST /api/browse/:agentId — Expose file browser for agent sandbox
+ *   POST /api/browse/:agentId — Create browse session, return subdomain URL
  *   GET  /knowledge            — Knowledge base agent picker
  *   GET  /knowledge/:agentId   — Redirect to agent's wiki server
  *   POST /api/knowledge/:agentId — Expose wiki server for agent sandbox
@@ -70,7 +70,9 @@ import {
   deleteAgent,
   deleteScheduledTask,
   deleteScheduledTaskAdmin,
+  ensureAgentBrowseToken,
   forceStopExecution,
+  getAgentByBrowseToken,
   getAgentById,
   getEffectiveMaxAgents,
   getOrCreateAgent,
@@ -85,6 +87,7 @@ import {
   logVoiceIntakeTurn,
   purgeOldExecutionContent,
   retryScheduledTask,
+  setAgentFileBrowserUrl,
   setSystemConfig,
   updateAgentName,
   updateUserCustomApiKey,
@@ -168,6 +171,7 @@ import { listAllSandboxes, monitorSandboxes } from "./sandbox-monitor.ts";
 
 const AGENT_EMAIL = "agent@emaila.gent";
 const BASE_URL_ENV = Deno.env.get("BASE_URL");
+const APP_DOMAIN = Deno.env.get("APP_DOMAIN") || "emaila.gent";
 
 // ============ DATABASE INITIALIZATION ============
 // Run once at isolate startup (top-level await) so that all request
@@ -260,6 +264,86 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
 
     if (path === "/healthz") {
       return new Response("ok", { status: 200 });
+    }
+
+    // ============ WILDCARD SUBDOMAIN ROUTING ============
+    // File browser: fb-{token}.emaila.gent — separate origin for XSS isolation.
+    // Token embedded in subdomain, paths are clean file paths.
+
+    const hostname = url.hostname;
+    const domainSuffix = `.${APP_DOMAIN}`;
+    if (hostname.endsWith(domainSuffix) && hostname !== APP_DOMAIN) {
+      const subdomain = hostname.slice(0, -domainSuffix.length);
+
+      // File browser: fb-{browse_token}.emaila.gent → proxy to exposeHttp URL
+      if (subdomain.startsWith("fb-")) {
+        const browseToken = subdomain.slice(3); // strip "fb-" prefix
+        if (!browseToken) {
+          return new Response("Not found", { status: 404 });
+        }
+
+        const agent = await getAgentByBrowseToken(browseToken);
+        if (!agent) {
+          responseStatus = 404;
+          return new Response(
+            `<!DOCTYPE html><html><body><h1>Not found</h1><p>No agent matches this URL. Go to your <a href='https://${APP_DOMAIN}/dashboard'>dashboard</a>.</p></body></html>`,
+            {
+              status: 404,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            },
+          );
+        }
+
+        if (!agent.file_browser_url) {
+          responseStatus = 503;
+          return new Response(
+            `<!DOCTYPE html><html><body><h1>File browser not running</h1><p>Click <strong>Browse</strong> on your <a href='https://${APP_DOMAIN}/dashboard'>dashboard</a> to start it.</p></body></html>`,
+            {
+              status: 503,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            },
+          );
+        }
+
+        // Proxy request to the sandbox's file server (exposeHttp URL)
+        try {
+          const targetUrl = new URL(
+            url.pathname + url.search,
+            agent.file_browser_url,
+          );
+          const proxyRes = await fetch(targetUrl.toString(), {
+            method: req.method,
+            headers: req.headers,
+            body: req.body,
+            redirect: "manual",
+          });
+          // Forward the response, stripping hop-by-hop headers
+          const responseHeaders = new Headers(proxyRes.headers);
+          responseHeaders.delete("transfer-encoding");
+          responseStatus = proxyRes.status;
+          return new Response(proxyRes.body, {
+            status: proxyRes.status,
+            headers: responseHeaders,
+          });
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          console.error(
+            `\u274C Browse proxy error for agent ${agent.id}: ${errMsg}`,
+          );
+          // Clear stale URL on connection failure
+          await setAgentFileBrowserUrl(agent.id, null).catch(() => {});
+          responseStatus = 502;
+          return new Response(
+            `<!DOCTYPE html><html><body><h1>File browser unavailable</h1><p>The sandbox may have shut down. Click <strong>Browse</strong> on your <a href='https://${APP_DOMAIN}/dashboard'>dashboard</a> to restart it.</p></body></html>`,
+            {
+              status: 502,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            },
+          );
+        }
+      }
+
+      // Future: wiki-{token}.emaila.gent would go here
     }
 
     // ============ INTERNAL: Sandbox callback ============
@@ -2324,12 +2408,24 @@ Rules:
       }
 
       try {
-        const result = await exposeSandboxFileBrowser(user, agent);
-        return jsonResponse(result);
+        // Boot the sandbox file server and get the exposeHttp URL
+        const { url: fileBrowserUrl } = await exposeSandboxFileBrowser(
+          user,
+          agent,
+        );
+        // Store the active URL on the agent for subdomain proxying
+        await setAgentFileBrowserUrl(agentId, fileBrowserUrl);
+        // Ensure the agent has a persistent browse token
+        const browseToken = await ensureAgentBrowseToken(agentId);
+        const browseUrl = `https://fb-${browseToken}.${APP_DOMAIN}/`;
+        console.log(
+          `📁 File browser started for agent ${agentId}: ${browseUrl} → ${fileBrowserUrl}`,
+        );
+        return jsonResponse({ url: browseUrl });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         console.error(
-          `❌ File browser expose error for agent ${agentId}:`,
+          `❌ File browser error for agent ${agentId}:`,
           errMsg,
         );
         responseStatus = 500;
