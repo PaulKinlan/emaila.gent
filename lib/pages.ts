@@ -1194,6 +1194,64 @@ export function spendingContent(
     </tr>`;
   }).join("");
 
+  // Prompt cache summary for last 30 days.
+  // cache_read is billed at ~10% of fresh-input price; cache_write is ~125%.
+  // Cache hit% = cache_read / (fresh_input + cache_read + cache_write).
+  const tu = data.tokenUsage30d;
+  const totalInputish = tu.inputTokens + tu.cacheReadInputTokens +
+    tu.cacheCreationInputTokens;
+  const cacheHitPct = totalInputish > 0
+    ? (tu.cacheReadInputTokens / totalInputish) * 100
+    : 0;
+  const fmtTokensBig = (n: number) => {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+    return n.toLocaleString("en-US");
+  };
+  const hitPctColor = cacheHitPct >= 70
+    ? "var(--green)"
+    : cacheHitPct >= 40
+    ? "var(--amber)"
+    : "var(--red)";
+  const cacheCardHtml = totalInputish > 0
+    ? `
+    <div class="card" style="margin-top:16px;">
+      <div class="card-header"><h2>Prompt Cache (Last 30 Days)</h2></div>
+      <div style="display:grid;grid-template-columns:repeat(5, 1fr);gap:12px;padding:16px;">
+        <div>
+          <div class="text-muted text-sm">Cache Hit Rate</div>
+          <div class="mono" style="font-size:1.4em;color:${hitPctColor};">${
+      cacheHitPct.toFixed(1)
+    }%</div>
+        </div>
+        <div>
+          <div class="text-muted text-sm">Fresh Input</div>
+          <div class="mono" style="font-size:1.1em;">${
+      fmtTokensBig(tu.inputTokens)
+    }</div>
+        </div>
+        <div>
+          <div class="text-muted text-sm">Cache Reads (90% off)</div>
+          <div class="mono" style="font-size:1.1em;">${
+      fmtTokensBig(tu.cacheReadInputTokens)
+    }</div>
+        </div>
+        <div>
+          <div class="text-muted text-sm">Cache Writes (+25%)</div>
+          <div class="mono" style="font-size:1.1em;">${
+      fmtTokensBig(tu.cacheCreationInputTokens)
+    }</div>
+        </div>
+        <div>
+          <div class="text-muted text-sm">Output</div>
+          <div class="mono" style="font-size:1.1em;">${
+      fmtTokensBig(tu.outputTokens)
+    }</div>
+        </div>
+      </div>
+    </div>`
+    : "";
+
   // Top expensive executions
   const topRows = data.topExecutions.map((e) => {
     const cost = e.cost_usd ? `$${(e.cost_usd as number).toFixed(4)}` : "—";
@@ -1268,6 +1326,8 @@ export function spendingContent(
       : `<div class="empty-state"><p>No execution data yet.</p></div>`
   }
     </div>
+
+    ${cacheCardHtml}
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px;">
       <div class="card">
@@ -2000,6 +2060,31 @@ export function executionDetailPage(
   const elapsed = elapsedMs ? `${(elapsedMs / 1000).toFixed(1)}s` : "—";
   const costUsd = e.cost_usd as number | null;
   const cost = costUsd ? `$${costUsd.toFixed(4)}` : "—";
+  const inputTokens = (e.input_tokens as number | null) ?? null;
+  const outputTokens = (e.output_tokens as number | null) ?? null;
+  const cacheReadTokens = (e.cache_read_input_tokens as number | null) ?? null;
+  const cacheCreationTokens =
+    (e.cache_creation_input_tokens as number | null) ?? null;
+  const hasTokens = inputTokens != null || outputTokens != null ||
+    cacheReadTokens != null || cacheCreationTokens != null;
+  const cachedInput = (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0);
+  const totalInputish = (inputTokens ?? 0) + cachedInput;
+  const cacheHitPct = totalInputish > 0
+    ? Math.round(((cacheReadTokens ?? 0) / totalInputish) * 100)
+    : null;
+  const fmtTokens = (n: number | null) =>
+    n == null ? "—" : n.toLocaleString("en-US");
+  const tokenRow = hasTokens
+    ? `<tr><td class="text-muted">Tokens</td><td class="mono text-sm">in=${
+      fmtTokens(inputTokens)
+    } · out=${fmtTokens(outputTokens)} · cache_read=${
+      fmtTokens(cacheReadTokens)
+    } · cache_write=${fmtTokens(cacheCreationTokens)}${
+      cacheHitPct != null
+        ? ` <span class="text-muted">(cache hit ${cacheHitPct}%)</span>`
+        : ""
+    }</td></tr>`
+    : "";
   const createdAt = String(e.created_at || "");
   const completedAt = e.completed_at ? String(e.completed_at) : null;
   const errorMessage = (e.error_message as string) || null;
@@ -2190,6 +2275,7 @@ export function executionDetailPage(
         <tr><td class="text-muted">Turns</td><td class="mono">${turns}</td></tr>
         <tr><td class="text-muted">Duration</td><td class="mono">${elapsed}</td></tr>
         <tr><td class="text-muted">Cost</td><td class="mono">${cost}</td></tr>
+        ${tokenRow}
         <tr><td class="text-muted">Started</td><td class="text-sm">${
       createdAt ? new Date(createdAt).toLocaleString() : "—"
     }</td></tr>

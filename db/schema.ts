@@ -11,7 +11,7 @@
 import sql from "./client.ts";
 
 // Current schema version — bump this when adding new migrations.
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 
 // Module-level flag: skip DB checks after first successful init (per-isolate).
 // Resets naturally when Deno Deploy recycles the isolate.
@@ -250,6 +250,14 @@ async function migrateSchema(tx: typeof sql) {
   // V8: Execution tracking columns
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS sandbox_id TEXT`;
   await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS stop_reason TEXT`;
+
+  // V13: Token-level cost breakdown. Lets us see prompt-cache hit rate (cache_read
+  // vs cache_creation) and separate fresh-input / output spend. cost_usd stays
+  // authoritative for billing; these columns are for diagnosis and trend analysis.
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS input_tokens INTEGER`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS output_tokens INTEGER`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS cache_read_input_tokens INTEGER`;
+  await tx`ALTER TABLE sandbox_executions ADD COLUMN IF NOT EXISTS cache_creation_input_tokens INTEGER`;
 
   // Backfill worker_status for existing agents
   await tx`UPDATE agents SET worker_status = 'idle' WHERE worker_status IS NULL`;
@@ -992,6 +1000,10 @@ export async function completeSandboxExecution(
     status: "success" | "failure" | "timeout";
     turns?: number;
     costUsd?: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadInputTokens?: number;
+    cacheCreationInputTokens?: number;
     elapsedMs?: number;
     errorMessage?: string;
     logOutput?: string;
@@ -1007,6 +1019,12 @@ export async function completeSandboxExecution(
     SET status = ${result.status},
         turns = ${result.turns ?? null},
         cost_usd = ${result.costUsd ?? null},
+        input_tokens = ${result.inputTokens ?? null},
+        output_tokens = ${result.outputTokens ?? null},
+        cache_read_input_tokens = ${result.cacheReadInputTokens ?? null},
+        cache_creation_input_tokens = ${
+    result.cacheCreationInputTokens ?? null
+  },
         elapsed_ms = ${result.elapsedMs ?? null},
         error_message = ${result.errorMessage ?? null},
         log_output = ${logOutput},
@@ -1851,6 +1869,13 @@ export interface SpendingAnalytics {
   monthSpend: number;
   totalSpend: number;
   totalExecutions: number;
+  /** Token-level summary for last 30 days (sandbox executions only). */
+  tokenUsage30d: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadInputTokens: number;
+    cacheCreationInputTokens: number;
+  };
 }
 
 /**
@@ -1868,6 +1893,7 @@ export async function getSpendingAnalytics(
     topExecutions,
     periodStats,
     voiceCosts,
+    tokenUsage30dRows,
   ] = await Promise.all([
     // Daily costs for last 30 days (sandbox executions + voice intake)
     sql`
@@ -1971,6 +1997,19 @@ export async function getSpendingAnalytics(
         FROM voice_intake_log
         WHERE user_id = ${userId}
       `,
+    // Token usage totals for the last 30 days (sandbox executions only).
+    // Cache hit rate here tells us whether Anthropic's prompt caching is
+    // actually discounting our repeated system prompt + tool definitions.
+    sql`
+        SELECT
+          COALESCE(SUM(input_tokens), 0) as input_tokens,
+          COALESCE(SUM(output_tokens), 0) as output_tokens,
+          COALESCE(SUM(cache_read_input_tokens), 0) as cache_read_input_tokens,
+          COALESCE(SUM(cache_creation_input_tokens), 0) as cache_creation_input_tokens
+        FROM sandbox_executions
+        WHERE user_id = ${userId}
+          AND created_at > NOW() - INTERVAL '30 days'
+      `,
   ]);
 
   const limit = userDailyLimit === undefined
@@ -2006,6 +2045,16 @@ export async function getSpendingAnalytics(
     totalSpend: Number(periodStats[0].total) +
       Number(voiceCosts[0].total_voice),
     totalExecutions: Number(periodStats[0].total_executions),
+    tokenUsage30d: {
+      inputTokens: Number(tokenUsage30dRows[0]?.input_tokens ?? 0),
+      outputTokens: Number(tokenUsage30dRows[0]?.output_tokens ?? 0),
+      cacheReadInputTokens: Number(
+        tokenUsage30dRows[0]?.cache_read_input_tokens ?? 0,
+      ),
+      cacheCreationInputTokens: Number(
+        tokenUsage30dRows[0]?.cache_creation_input_tokens ?? 0,
+      ),
+    },
   };
 }
 

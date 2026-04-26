@@ -236,8 +236,12 @@ export async function parseSchedule(
   const client = new Anthropic();
   const now = toIsoUtc(new Date());
 
+  // Schedule parsing is a tiny, structured JSON task — Haiku is plenty and
+  // ~6x cheaper than Sonnet. Overridable via SCHEDULER_MODEL for the odd case.
+  const model = Deno.env.get("SCHEDULER_MODEL") ||
+    "claude-haiku-4-5-20251001";
   const response = await client.messages.create({
-    model: "claude-sonnet-4-6",
+    model,
     max_tokens: 256,
     system: SCHEDULE_PROMPT,
     messages: [{
