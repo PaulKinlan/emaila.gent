@@ -533,7 +533,7 @@ schema_version (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ DEFAULT NOW()
 )
--- Current version: 13. Advisory lock (pg_advisory_lock(8675309)) prevents migration races.
+-- Current version: 13. Advisory lock (pg_advisory_xact_lock(8675309)) prevents migration races.
 ```
 
 #### sandbox_snapshots
@@ -882,26 +882,26 @@ missing — org-level queries may fail.
 
 ### Prompt Caching (do not reinvent)
 
-The Claude Agent SDK (`@anthropic-ai/claude-agent-sdk` v0.2.71) wraps the
-Claude Code CLI, which **already applies `cache_control` automatically** to
-the system prompt (1-hour ephemeral) and rolls cache markers across the last
-two messages in the conversation. Verified by inspecting `cli.js` in the
-published tarball: it emits `cache_control: { type: "ephemeral", ttl: "1h" }`
-on the system block and tool-use blocks. Do **not** try to wire
-`cache_control` into our `queryOpts` — the SDK strips unknown options and
-the caching is done inside the CLI child process.
+The Claude Agent SDK (`@anthropic-ai/claude-agent-sdk` v0.2.71) wraps the Claude
+Code CLI, which **already applies `cache_control` automatically** to the system
+prompt (1-hour ephemeral) and rolls cache markers across the last two messages
+in the conversation. Verified by inspecting `cli.js` in the published tarball:
+it emits `cache_control: { type: "ephemeral", ttl: "1h" }` on the system block
+and tool-use blocks. Do **not** try to wire `cache_control` into our `queryOpts`
+— the SDK strips unknown options and the caching is done inside the CLI child
+process.
 
 What this means for cost:
 
-- Fresh input is billed at the full rate; cache reads are ~10% of that;
-  cache writes are ~125%. The first request in a 1-hour window pays write
-  cost for the system prompt, every subsequent request reads from cache.
-- The `sandbox_executions` token columns (v13) record the actual per-run
-  split. The Spending page surfaces the 30-day cache hit rate. A healthy
-  agent with repeat traffic should show a hit rate well above 50%.
-- To actually reduce costs, shrink what gets re-sent on every turn:
-  prune CLAUDE.md, cap the workspace snapshot, drop large TODO.md
-  sections that aren't referenced. Cache misses still cost write price.
+- Fresh input is billed at the full rate; cache reads are ~10% of that; cache
+  writes are ~125%. The first request in a 1-hour window pays write cost for the
+  system prompt, every subsequent request reads from cache.
+- The `sandbox_executions` token columns (v13) record the actual per-run split.
+  The Spending page surfaces the 30-day cache hit rate. A healthy agent with
+  repeat traffic should show a hit rate well above 50%.
+- To actually reduce costs, shrink what gets re-sent on every turn: prune
+  CLAUDE.md, cap the workspace snapshot, drop large TODO.md sections that aren't
+  referenced. Cache misses still cost write price.
 
 ### Rate Limiting & Cost Controls
 

@@ -2080,7 +2080,9 @@ export function executionDetailPage(
     } · out=${fmtTokens(outputTokens)} · cache_read=${
       fmtTokens(cacheReadTokens)
     } · cache_write=${fmtTokens(cacheCreationTokens)}${
-      cacheHitPct != null ? ` <span class="text-muted">(cache hit ${cacheHitPct}%)</span>` : ""
+      cacheHitPct != null
+        ? ` <span class="text-muted">(cache hit ${cacheHitPct}%)</span>`
+        : ""
     }</td></tr>`
     : "";
   const createdAt = String(e.created_at || "");

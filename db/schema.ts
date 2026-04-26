@@ -1022,7 +1022,9 @@ export async function completeSandboxExecution(
         input_tokens = ${result.inputTokens ?? null},
         output_tokens = ${result.outputTokens ?? null},
         cache_read_input_tokens = ${result.cacheReadInputTokens ?? null},
-        cache_creation_input_tokens = ${result.cacheCreationInputTokens ?? null},
+        cache_creation_input_tokens = ${
+    result.cacheCreationInputTokens ?? null
+  },
         elapsed_ms = ${result.elapsedMs ?? null},
         error_message = ${result.errorMessage ?? null},
         log_output = ${logOutput},
