@@ -1177,9 +1177,15 @@ async function runExecution(item, processingPath) {
   }
 }
 
-// Best-effort, synchronous-only cleanup for signal handlers. Runs after the
-// async callback attempt so that even if the network call hangs, the file is
-// gone before the process exits and the next worker can't re-queue it.
+// Cleanup for signal handlers. CRITICAL ORDERING: unlink the processing/ file
+// FIRST, before any network I/O. The callback to the orchestrator can stall
+// or hang during shutdown (DNS resolver torn down, control plane unreachable,
+// SIGKILL grace running out), and if we await it before unlinking we may be
+// killed with the queue file still on disk — exactly the duplicate-run path
+// this whole change is trying to close. The DB-status guard means a missed
+// execution_failed callback only delays finalization by ~45 min (sandbox
+// monitor's stuck-execution sweep), whereas a stranded processing/ file
+// causes a real duplicate agent run and a duplicate user email.
 async function emergencyCleanupCurrentExecution(reason) {
   const path = currentProcessingPath;
   const item = currentExecutionItem;
@@ -1189,6 +1195,15 @@ async function emergencyCleanupCurrentExecution(reason) {
   currentExecutionItem = null;
   currentProcessingPath = null;
 
+  // 1. Local FS cleanup first — fast, reliable, and the only thing that must
+  //    happen before the process dies to prevent recovery from re-running.
+  if (path) {
+    try { await unlink(path); } catch { /* ignore */ }
+  }
+
+  // 2. Best-effort callback so the orchestrator can finalize the DB row
+  //    promptly. If this stalls or fails, the sandbox monitor's 45-min
+  //    stuck-execution sweep will pick up the slack.
   if (execId && item) {
     try {
       await sendCallback("execution_failed", {
@@ -1207,9 +1222,6 @@ async function emergencyCleanupCurrentExecution(reason) {
       console.error("[" + ts() + "] [shutdown] execution_failed callback during " +
         reason + " threw: " + (cbErr.message || cbErr));
     }
-  }
-  if (path) {
-    try { await unlink(path); } catch { /* ignore */ }
   }
 }
 
