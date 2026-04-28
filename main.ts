@@ -282,9 +282,12 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
             payload.executionId ?? "n/a"
           } sandbox=${payload.sandboxId}`,
         );
-        await handleSandboxCallback(payload);
+        const directive = await handleSandboxCallback(payload);
         responseStatus = 200;
-        return new Response("OK", { status: 200 });
+        return new Response(JSON.stringify(directive ?? { proceed: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         console.error(`❌ Sandbox callback error: ${errMsg}`);
