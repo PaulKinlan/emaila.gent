@@ -973,10 +973,6 @@ async function processScheduleManageRequest(
 // ============ SANDBOX CALLBACK HANDLER ============
 
 /**
- * Handle callbacks from the queue-worker running inside a sandbox.
- * Called by POST /internal/sandbox-callback in main.ts.
- */
-/**
  * Directive returned to the worker via the callback HTTP response.
  * `proceed: false` tells the worker to abort the in-flight execution and
  * discard the queue file (used to prevent duplicate runs of an execution
@@ -988,6 +984,13 @@ export interface SandboxCallbackDirective {
   reason?: string;
 }
 
+/**
+ * Handle callbacks from the queue-worker running inside a sandbox.
+ * Called by POST /internal/sandbox-callback in main.ts. Most paths return
+ * `void` (the HTTP layer treats this as `{ proceed: true }`); the
+ * `execution_started` path may return `{ proceed: false }` to refuse a
+ * recovered queue item whose execution row is already terminal.
+ */
 export async function handleSandboxCallback(
   payload: SandboxCallbackPayload,
 ): Promise<SandboxCallbackDirective | void> {
