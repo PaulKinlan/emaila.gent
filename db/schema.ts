@@ -1097,6 +1097,29 @@ export async function hasActiveExecutionsForAgent(
   return rows[0]?.has_active === true;
 }
 
+/**
+ * Batch-fetch the current status for a set of executions. Returns a map
+ * keyed by execution id. Missing ids (purged or never existed) are absent
+ * from the map. Used by queue recovery to discard files for executions
+ * that already finished — preventing duplicate runs (and duplicate emails)
+ * when a worker dies after sending the completion callback but before
+ * unlinking its processing/ file.
+ */
+export async function getExecutionStatuses(
+  executionIds: number[],
+): Promise<Map<number, string>> {
+  if (executionIds.length === 0) return new Map();
+  const rows = await sql`
+    SELECT id, status FROM sandbox_executions
+    WHERE id = ANY(${executionIds})
+  `;
+  const result = new Map<number, string>();
+  for (const row of rows) {
+    result.set(row.id as number, row.status as string);
+  }
+  return result;
+}
+
 export async function getSandboxExecution(
   executionId: number,
   userId: number,

@@ -23,6 +23,7 @@ import {
   getAgentById,
   getDefaultSnapshotSlug,
   getEffectiveApiKey,
+  getExecutionStatuses,
   getSnapshotById,
   hasActiveExecutionsForAgent,
   logSandboxExecution,
@@ -2117,7 +2118,9 @@ export async function recoverProcessingQueueFiles(
       createdTemp = true;
     }
 
-    const executionIds: number[] = [];
+    const requeuedIds: number[] = [];
+    let discardedTerminal = 0;
+    let discardedUnparseable = 0;
     const processingDir = `${USER_HOME}/queue/processing`;
     const pendingDir = `${USER_HOME}/queue/pending`;
 
@@ -2126,24 +2129,94 @@ export async function recoverProcessingQueueFiles(
 
     const files = await sandbox
       .sh`ls ${processingDir}/*.json 2>/dev/null || true`.text();
+    const candidates: { fromPath: string; filename: string; execId: number }[] =
+      [];
+    const orphanFiles: string[] = [];
     for (const line of files.trim().split("\n")) {
       if (!line.trim() || !line.endsWith(".json")) continue;
       const fromPath = line.trim();
       const filename = fromPath.split("/").pop()!;
-      const toPath = `${pendingDir}/${Date.now()}-${filename}`;
+      const idMatch = filename.match(/^(\d+)\.json$/);
+      if (!idMatch) {
+        orphanFiles.push(fromPath);
+        discardedUnparseable++;
+        continue;
+      }
+      candidates.push({
+        fromPath,
+        filename,
+        execId: Number(idMatch[1]),
+      });
+    }
+
+    // Discard files for unparseable names — they can never be matched to a
+    // known execution, so re-queueing them would produce orphaned reruns.
+    for (const orphan of orphanFiles) {
       try {
-        await sandbox.sh`mv ${fromPath} ${toPath}`;
-        const idMatch = filename.match(/^(\d+)\.json$/);
-        if (idMatch) executionIds.push(Number(idMatch[1]));
+        await sandbox.sh`rm -f ${orphan}`;
+      } catch (rmErr) {
+        console.error(
+          `⚠️ Failed to remove unparseable processing file ${orphan}: ${
+            rmErr instanceof Error ? rmErr.message : String(rmErr)
+          }`,
+        );
+      }
+    }
+
+    // Batch-fetch the current status of every candidate execution. Files for
+    // executions that already finished (success / failure / timeout) MUST be
+    // discarded, not re-queued — re-running them would re-invoke the agent,
+    // re-send the response email, and re-bill the user. This is the duplicate
+    // task path we are explicitly fixing.
+    const statusMap = await getExecutionStatuses(
+      candidates.map((c) => c.execId),
+    );
+
+    for (const c of candidates) {
+      const status = statusMap.get(c.execId);
+      const isTerminal = status === "success" || status === "failure" ||
+        status === "timeout";
+      const isMissing = status === undefined;
+
+      if (isTerminal || isMissing) {
+        try {
+          await sandbox.sh`rm -f ${c.fromPath}`;
+          discardedTerminal++;
+          console.log(
+            `🧹 [recovery] Discarded queue file for execution ${c.execId} ` +
+              `(status=${
+                status ?? "missing"
+              }) — already finished, not re-queueing`,
+          );
+        } catch (rmErr) {
+          console.error(
+            `⚠️ [recovery] Failed to remove terminal queue file ${c.fromPath}: ${
+              rmErr instanceof Error ? rmErr.message : String(rmErr)
+            }`,
+          );
+        }
+        continue;
+      }
+
+      // Non-terminal (queued / started / running): genuinely stranded, requeue.
+      const toPath = `${pendingDir}/${Date.now()}-${c.filename}`;
+      try {
+        await sandbox.sh`mv ${c.fromPath} ${toPath}`;
+        requeuedIds.push(c.execId);
       } catch (error) {
         console.error(
-          `⚠️ Failed to recover processing file ${fromPath}: ${
+          `⚠️ Failed to recover processing file ${c.fromPath}: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
       }
     }
-    return executionIds;
+
+    console.log(
+      `🔄 [recovery] agent=${agent.id} requeued=${requeuedIds.length} ` +
+        `discarded_terminal=${discardedTerminal} discarded_unparseable=${discardedUnparseable}`,
+    );
+    return requeuedIds;
   } finally {
     if (sandbox) {
       try {

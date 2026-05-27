@@ -973,12 +973,27 @@ async function processScheduleManageRequest(
 // ============ SANDBOX CALLBACK HANDLER ============
 
 /**
+ * Directive returned to the worker via the callback HTTP response.
+ * `proceed: false` tells the worker to abort the in-flight execution and
+ * discard the queue file (used to prevent duplicate runs of an execution
+ * that has already been finalized in the DB). Most callbacks return undefined,
+ * which the HTTP layer treats as `{ proceed: true }`.
+ */
+export interface SandboxCallbackDirective {
+  proceed: boolean;
+  reason?: string;
+}
+
+/**
  * Handle callbacks from the queue-worker running inside a sandbox.
- * Called by POST /internal/sandbox-callback in main.ts.
+ * Called by POST /internal/sandbox-callback in main.ts. Most paths return
+ * `void` (the HTTP layer treats this as `{ proceed: true }`); the
+ * `execution_started` path may return `{ proceed: false }` to refuse a
+ * recovered queue item whose execution row is already terminal.
  */
 export async function handleSandboxCallback(
   payload: SandboxCallbackPayload,
-): Promise<void> {
+): Promise<SandboxCallbackDirective | void> {
   const nowIso = new Date().toISOString();
 
   // --- Worker lifecycle events ---
@@ -1048,6 +1063,28 @@ export async function handleSandboxCallback(
   });
 
   if (payload.event === "execution_started") {
+    // Belt-and-braces guard: the worker is about to run an agent cycle for
+    // this execution. If the DB row is already terminal (recovered queue
+    // file slipped past Step-1 cleanup, or the worker is replaying an old
+    // file after a crash), tell it to abort. The recovery path also drops
+    // such files, but a stale on-disk file could exist before that runs.
+    const existing = await getSandboxExecutionById(executionId);
+    if (existing) {
+      const status = existing.status as string;
+      if (
+        status === "success" || status === "failure" || status === "timeout"
+      ) {
+        console.log(
+          `🛑 Refusing execution_started for ${executionId} — already terminal (status=${status}). Worker will discard queue file.`,
+        );
+        return { proceed: false, reason: `already_${status}` };
+      }
+    } else {
+      console.warn(
+        `🛑 Refusing execution_started for ${executionId} — execution row not found. Worker will discard queue file.`,
+      );
+      return { proceed: false, reason: "execution_not_found" };
+    }
     const diagParts = [
       `🔔 Execution started: id=${executionId} agent=${payload.agentId}`,
     ];

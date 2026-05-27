@@ -778,6 +778,8 @@ const AGENT_SCRIPT = join(HOME, "agent", "agent-loop.mjs");
 const WORKER_SESSION_ID = randomUUID();
 
 let currentExecution = null;
+let currentExecutionItem = null;
+let currentProcessingPath = null;
 let currentExecutionLogChunk = "";
 
 function ts() {
@@ -787,7 +789,7 @@ function ts() {
 async function sendCallback(event, payload = {}) {
   if (!CALLBACK_URL || !CALLBACK_SECRET || !Number.isFinite(AGENT_ID)) {
     console.error("[" + ts() + "] [callback_skip] " + event + " — callbacks disabled (missing env vars)");
-    return;
+    return null;
   }
   try {
     console.log("[" + ts() + "] [callback_send] " + event + " → " + CALLBACK_URL);
@@ -808,11 +810,20 @@ async function sendCallback(event, payload = {}) {
     if (!response.ok) {
       const body = await response.text().catch(() => "");
       console.error("[" + ts() + "] [callback_error] " + event + " status=" + response.status + " body=" + body.slice(0, 200));
-    } else {
-      console.log("[" + ts() + "] [callback_ok] " + event + " status=" + response.status);
+      return null;
+    }
+    console.log("[" + ts() + "] [callback_ok] " + event + " status=" + response.status);
+    // Parse the JSON directive returned by the orchestrator (e.g. proceed:false
+    // when an execution is already terminal). Older orchestrators return "OK"
+    // text — fall back to null so callers treat it as "no directive".
+    try {
+      return await response.json();
+    } catch {
+      return null;
     }
   } catch (err) {
     console.error("[" + ts() + "] [callback_error] " + event + " " + (err.message || err));
+    return null;
   }
 }
 
@@ -994,8 +1005,16 @@ async function emitExecutionLog(executionId, payload = {}) {
 
 async function runExecution(item, processingPath) {
   currentExecution = item.executionId;
+  currentExecutionItem = item;
+  currentProcessingPath = processingPath;
   currentExecutionLogChunk = "";
 
+  // The processing/ file MUST be removed on every exit path (success, failure,
+  // thrown error, or signal). Leaving it behind causes recoverProcessingQueueFiles
+  // to re-queue an already-handled execution, producing duplicate emails. The
+  // outer try/finally below guarantees cleanup even when the callback or agent
+  // child process throws unexpectedly.
+  try {
   // Clear inbox and outbox for this execution
   await clearDir(INBOX_DIR);
   await clearDir(OUTBOX_DIR);
@@ -1022,7 +1041,7 @@ async function runExecution(item, processingPath) {
   console.log(diagLine);
   currentExecutionLogChunk += diagLine + "\\n";
 
-  await sendCallback("execution_started", {
+  const startDirective = await sendCallback("execution_started", {
     executionId: item.executionId,
     triggerType: item.triggerType,
     triggerId: item.triggerId,
@@ -1032,6 +1051,16 @@ async function runExecution(item, processingPath) {
     maxTurns: MAX_TURNS,
     message: "Execution started",
   });
+  // Orchestrator can refuse to run an execution that is already terminal
+  // in the DB (e.g. a recovered queue file from a worker that died after
+  // sending execution_completed). Abort early so we don't spawn the agent,
+  // burn API credits, and re-send the response email.
+  if (startDirective && startDirective.proceed === false) {
+    console.log("[" + ts() + "] [skip] execution " + item.executionId +
+      " refused by orchestrator (reason=" + (startDirective.reason || "unknown") +
+      "). Discarding queue file without running agent.");
+    return;
+  }
 
   // Always set ANTHROPIC_API_KEY from the queue item's effective key.
   // This ensures warm sandboxes (created with one key) pick up changes
@@ -1140,8 +1169,60 @@ async function runExecution(item, processingPath) {
       : (errorMessage || "Execution failed"),
   });
 
-  try { await unlink(processingPath); } catch { /* ignore */ }
+  } finally {
+    try { await unlink(processingPath); } catch { /* ignore */ }
+    currentExecution = null;
+    currentExecutionItem = null;
+    currentProcessingPath = null;
+  }
+}
+
+// Cleanup for signal handlers. CRITICAL ORDERING: unlink the processing/ file
+// FIRST, before any network I/O. The callback to the orchestrator can stall
+// or hang during shutdown (DNS resolver torn down, control plane unreachable,
+// SIGKILL grace running out), and if we await it before unlinking we may be
+// killed with the queue file still on disk — exactly the duplicate-run path
+// this whole change is trying to close. The DB-status guard means a missed
+// execution_failed callback only delays finalization by ~45 min (sandbox
+// monitor's stuck-execution sweep), whereas a stranded processing/ file
+// causes a real duplicate agent run and a duplicate user email.
+async function emergencyCleanupCurrentExecution(reason) {
+  const path = currentProcessingPath;
+  const item = currentExecutionItem;
+  const execId = currentExecution;
+  // Reset module state up-front so any racing callers see "no execution"
   currentExecution = null;
+  currentExecutionItem = null;
+  currentProcessingPath = null;
+
+  // 1. Local FS cleanup first — fast, reliable, and the only thing that must
+  //    happen before the process dies to prevent recovery from re-running.
+  if (path) {
+    try { await unlink(path); } catch { /* ignore */ }
+  }
+
+  // 2. Best-effort callback so the orchestrator can finalize the DB row
+  //    promptly. If this stalls or fails, the sandbox monitor's 45-min
+  //    stuck-execution sweep will pick up the slack.
+  if (execId && item) {
+    try {
+      await sendCallback("execution_failed", {
+        executionId: execId,
+        triggerType: item.triggerType,
+        triggerId: item.triggerId,
+        scheduledTaskId: item.scheduledTaskId ?? null,
+        status: "failure",
+        stopReason: "worker_killed",
+        elapsedMs: 0,
+        error: "Worker process terminated mid-execution: " + reason,
+        logChunk: consumeExecutionLogChunk(),
+        message: "Worker terminated (" + reason + ") before execution completed",
+      });
+    } catch (cbErr) {
+      console.error("[" + ts() + "] [shutdown] execution_failed callback during " +
+        reason + " threw: " + (cbErr.message || cbErr));
+    }
+  }
 }
 
 async function main() {
@@ -1180,6 +1261,10 @@ async function main() {
   process.on("SIGTERM", async () => {
     console.log("[" + ts() + "] Worker received SIGTERM");
     clearInterval(heartbeatTimer);
+    // Clean up any in-flight execution FIRST so its processing/ file is gone
+    // before the next worker boots — otherwise recoverProcessingQueueFiles
+    // would re-queue it and the agent would re-run, double-emailing the user.
+    await emergencyCleanupCurrentExecution("SIGTERM");
     await sendCallback("worker_stopped", {
       pid: process.pid,
       sessionId: WORKER_SESSION_ID,
@@ -1192,6 +1277,7 @@ async function main() {
   process.on("SIGINT", async () => {
     console.log("[" + ts() + "] Worker received SIGINT");
     clearInterval(heartbeatTimer);
+    await emergencyCleanupCurrentExecution("SIGINT");
     await sendCallback("worker_stopped", {
       pid: process.pid,
       sessionId: WORKER_SESSION_ID,
@@ -1223,6 +1309,9 @@ async function main() {
       await runExecution(next.item, next.path);
     } catch (err) {
       console.error("[" + ts() + "] Worker failed execution " + next.item.executionId + ": " + (err.message || err));
+      // runExecution's finally already removed the processing/ file and reset
+      // module state. We just need to send the failure callback so the
+      // orchestrator can finalize the DB row and notify the user.
       await sendCallback("execution_failed", {
         executionId: next.item.executionId,
         triggerType: next.item.triggerType,
@@ -1235,8 +1324,6 @@ async function main() {
         logChunk: consumeExecutionLogChunk(),
         message: err.message || String(err),
       });
-      try { await unlink(next.path); } catch { /* ignore */ }
-      currentExecution = null;
     }
   }
 }
@@ -1246,6 +1333,7 @@ main().then(() => {
   process.exit(0);
 }).catch(async (err) => {
   console.error("[" + ts() + "] Worker fatal: " + (err.message || err));
+  await emergencyCleanupCurrentExecution("fatal");
   await sendCallback("worker_stopped", {
     pid: process.pid,
     sessionId: WORKER_SESSION_ID,

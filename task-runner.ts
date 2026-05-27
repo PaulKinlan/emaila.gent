@@ -26,12 +26,43 @@ import { getNextRecurrence } from "./lib/scheduler.ts";
 const AGENT_EMAIL = "agent@emaila.gent";
 const BASE_URL = Deno.env.get("BASE_URL") || "https://emaila.gent";
 
+// Per-isolate re-entry guard. Deno Deploy can fire the cron handler more than
+// once on a single isolate (we've observed a "catch-up" fire ~40s after a
+// fresh isolate boots, in addition to the scheduled tick). The DB-level
+// FOR UPDATE SKIP LOCKED claim prevents true duplicate task pickup, but two
+// overlapping runs in the same isolate still waste a DB connection and can
+// race with failStaleRunningTasks. If a previous invocation is still running,
+// just skip this tick.
+let runScheduledTasksInFlight = false;
+
 export async function runScheduledTasks() {
+  if (runScheduledTasksInFlight) {
+    console.log(
+      `⏰ Task runner skipped (previous run still in flight) at ${
+        new Date().toISOString()
+      }`,
+    );
+    return;
+  }
+  runScheduledTasksInFlight = true;
+  try {
+    return await _runScheduledTasksInner();
+  } finally {
+    runScheduledTasksInFlight = false;
+  }
+}
+
+async function _runScheduledTasksInner() {
   console.log(`⏰ Task runner started at ${new Date().toISOString()}`);
 
   // Mark tasks stuck in 'running' for more than 45 minutes as failed (crashed executions).
   // Recurring tasks are rescheduled to their natural next occurrence — never pulled
   // forward to NOW + 15min, which would cause a money-burning retry loop.
+  // Additional defence: stale-recovered recurring tasks get a minimum 1-hour
+  // floor on their next run time. This prevents hourly retry loops on schedules
+  // whose cadenceFallback defaults to +1h, and protects against scheduler
+  // mis-parses that would otherwise re-fire within 15 minutes.
+  const STALE_RECOVERY_MIN_FUTURE_MS = 60 * 60 * 1000; // 1 hour
   const staleFailed = await failStaleRunningTasks();
   if (staleFailed.length > 0) {
     console.log(
@@ -41,9 +72,19 @@ export async function runScheduledTasks() {
       if (stale.is_recurring && stale.schedule_description) {
         try {
           const nextRunAt = await getNextRecurrence(stale.schedule_description);
-          await rescheduleTask(stale.id, nextRunAt);
+          const floor = new Date(Date.now() + STALE_RECOVERY_MIN_FUTURE_MS);
+          const safeNext = new Date(nextRunAt) > floor
+            ? nextRunAt
+            : floor.toISOString();
+          if (safeNext !== nextRunAt) {
+            console.log(
+              `⏳ Stale recurring task ${stale.id}: floored next_run_at ${nextRunAt} → ${safeNext} ` +
+                `(stale-recovery min 1h to avoid retry loop)`,
+            );
+          }
+          await rescheduleTask(stale.id, safeNext);
           console.log(
-            `🔄 Stale recurring task ${stale.id} rescheduled for ${nextRunAt}`,
+            `🔄 Stale recurring task ${stale.id} rescheduled for ${safeNext}`,
           );
         } catch (err) {
           console.error(
