@@ -57,7 +57,7 @@ export async function initDatabase() {
   // 3. SET LOCAL auto-reverts when the transaction ends
   // Without this, each `sql` call could hit a different pool connection,
   // meaning the advisory lock, SET, and migration queries wouldn't share state.
-  await sql.begin(async (tx) => {
+  await sql.begin(async (tx: typeof sql) => {
     // Serialize concurrent callers with a transaction-scoped advisory lock.
     await tx`SELECT pg_advisory_xact_lock(8675309)`;
 
@@ -643,7 +643,7 @@ export async function getPendingEmails(
   const rows = await sql`
     SELECT * FROM pending_emails WHERE user_id = ${userId} ORDER BY created_at ASC
   `;
-  return rows.map((row) => ({
+  return rows.map((row: Record<string, unknown>) => ({
     id: row.id as number,
     user_id: row.user_id as number,
     subject: (row.subject as string) || null,
@@ -785,7 +785,7 @@ export async function getScheduledTasksDue(): Promise<
       (SELECT agent_address FROM agents WHERE id = scheduled_tasks.agent_id) as agent_address,
       (SELECT agent_name FROM agents WHERE id = scheduled_tasks.agent_id) as agent_name
   `;
-  return rows.map((row) => ({
+  return rows.map((row: Record<string, unknown>) => ({
     id: row.id as number,
     user_id: row.user_id as number,
     title: row.title as string,
@@ -838,7 +838,7 @@ export async function failStaleRunningTasks(): Promise<
       )
     RETURNING id, is_recurring, schedule_description
   `;
-  return rows.map((row) => ({
+  return rows.map((row: Record<string, unknown>) => ({
     id: row.id as number,
     is_recurring: row.is_recurring === true,
     schedule_description: (row.schedule_description as string) || null,
@@ -1054,7 +1054,7 @@ export async function failOrphanedExecutionsForAgent(
       AND (${excludeId} IS NULL OR id <> ${excludeId})
     RETURNING id
   `;
-  return rows.map((r) => r.id as number);
+  return rows.map((r: Record<string, unknown>) => r.id as number);
 }
 
 export async function updateExecutionLog(
@@ -1280,7 +1280,7 @@ export async function getOrCreateAgent(
 
   // Use advisory lock to serialize agent creation per user, preventing
   // concurrent requests from both passing the count check and exceeding the limit.
-  const result = await sql.begin(async (tx) => {
+  const result = await sql.begin(async (tx: typeof sql) => {
     await tx`SELECT pg_advisory_xact_lock(${userId})`;
 
     // Re-check existence inside the lock (another request may have just created it)
@@ -1360,7 +1360,7 @@ export async function getDefaultAgent(
 export async function getUserAgents(userId: number): Promise<AgentV2[]> {
   const rows =
     await sql`SELECT * FROM agents WHERE user_id = ${userId} ORDER BY is_default DESC, created_at ASC`;
-  return rows.map((row) => rowToAgent(row));
+  return rows.map((row: Record<string, unknown>) => rowToAgent(row));
 }
 
 export async function updateAgentVolume(
@@ -1404,7 +1404,7 @@ export async function deleteAgent(
     return { deleted: false, error: "Cannot delete the default agent" };
   }
 
-  await sql.begin(async (tx) => {
+  await sql.begin(async (tx: typeof sql) => {
     await tx`DELETE FROM scheduled_tasks WHERE agent_id = ${agentId}`;
     await tx`UPDATE sandbox_executions SET agent_id = NULL WHERE agent_id = ${agentId}`;
     await tx`DELETE FROM agents WHERE id = ${agentId} AND user_id = ${userId}`;
@@ -1581,7 +1581,7 @@ export async function cleanupStaleEmailData(): Promise<{
   // then delete the users themselves. Unverified users shouldn't have agents,
   // executions, or scheduled tasks, but we clean them up defensively.
   let staleUsersDeleted = 0;
-  await sql.begin(async (tx) => {
+  await sql.begin(async (tx: typeof sql) => {
     // Identify users to delete: unverified, created >2 days ago
     const staleUsers = await tx`
       SELECT id FROM users
@@ -1591,7 +1591,7 @@ export async function cleanupStaleEmailData(): Promise<{
 
     if (staleUsers.length === 0) return;
 
-    const userIds = staleUsers.map((u) => u.id);
+    const userIds = staleUsers.map((u: Record<string, unknown>) => u.id);
 
     // Delete all dependent records in FK-safe order
     await tx`DELETE FROM pending_emails WHERE user_id = ANY(${userIds})`;
@@ -1716,7 +1716,7 @@ export async function getStaleWorkerAgents(
     WHERE worker_status IN ('starting', 'running')
       AND worker_last_heartbeat_at < NOW() - INTERVAL '1 second' * ${staleThresholdSeconds}
   `;
-  return rows.map((row) => rowToAgent(row));
+  return rows.map((row: Record<string, unknown>) => rowToAgent(row));
 }
 
 // ============ EXECUTION HELPERS (WORKER MODEL) ============
@@ -2043,18 +2043,18 @@ export async function getSpendingAnalytics(
   const todayVoiceSpend = Number(voiceCosts[0].today_voice);
 
   return {
-    dailyCosts: dailyCosts.map((r) => ({
+    dailyCosts: dailyCosts.map((r: Record<string, unknown>) => ({
       date: String(r.date).split("T")[0],
       cost: Number(r.cost),
       executions: Number(r.executions),
     })),
-    perAgent: perAgent.map((r) => ({
+    perAgent: perAgent.map((r: Record<string, unknown>) => ({
       agent_name: String(r.agent_name),
       agent_address: String(r.agent_address),
       cost: Number(r.cost),
       executions: Number(r.executions),
     })),
-    perTrigger: perTrigger.map((r) => ({
+    perTrigger: perTrigger.map((r: Record<string, unknown>) => ({
       trigger_type: String(r.trigger_type),
       cost: Number(r.cost),
       executions: Number(r.executions),
@@ -2200,7 +2200,7 @@ export async function listSnapshots(): Promise<SandboxSnapshot[]> {
     WHERE status != 'deleted'
     ORDER BY created_at DESC
   `;
-  return rows.map((row) => rowToSnapshot(row));
+  return rows.map((row: Record<string, unknown>) => rowToSnapshot(row));
 }
 
 export async function getSnapshotById(
@@ -2230,7 +2230,7 @@ export async function getDefaultSnapshotSlug(): Promise<string | null> {
 }
 
 export async function setSnapshotDefault(id: number): Promise<void> {
-  await sql.begin(async (tx) => {
+  await sql.begin(async (tx: typeof sql) => {
     // Verify snapshot exists and is ready before changing defaults
     const rows = await tx`
       SELECT id FROM sandbox_snapshots

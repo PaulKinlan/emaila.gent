@@ -160,15 +160,6 @@ const SHARED_CSS = `
     }
     .btn-delete-task:hover { background: #fef2f2; border-color: #dc2626; }
     .btn-delete-task:disabled { opacity: 0.5; cursor: not-allowed; }
-    .ssh-command {
-      display: inline-block; background: #1a1a1a; color: #4ade80; padding: 4px 10px;
-      border: none; border-radius: 6px; font-size: 0.82em;
-      margin-left: 8px; cursor: pointer; user-select: all;
-    }
-    .ssh-command code { font-family: 'SF Mono', 'Fira Code', monospace; color: inherit; }
-    .ssh-command:hover { background: #2a2a2a; }
-    .ssh-command:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-    .ssh-error { color: var(--red); font-size: 0.82em; margin-left: 8px; }
     @media (max-width: 600px) {
       main { padding: 16px; }
       nav { padding: 12px 16px; }
@@ -808,12 +799,6 @@ export function dashboardContent(data: DashboardData): string {
       const templateBadge = a.template
         ? ` <span class="badge badge-pending">${escapeHtml(a.template)}</span>`
         : "";
-      const sshBtn = a.volume_slug
-        ? `<button class="btn-action" data-agent-id="${a.id}" onclick="connectSsh(this)">SSH</button>`
-        : "";
-      const browseBtn = a.volume_slug
-        ? `<button class="btn-action" data-agent-id="${a.id}" onclick="browseFiles(this)">Browse</button>`
-        : "";
       const downloadBtn = a.volume_slug
         ? `<button class="btn-action" data-agent-id="${a.id}" onclick="downloadVolume(this)">Download</button>`
         : "";
@@ -839,7 +824,7 @@ export function dashboardContent(data: DashboardData): string {
         <td>${volumeInfo}</td>
         <td>${workerStatusBadge(a)}</td>
         <td class="text-muted text-sm">${timeAgo(a.created_at)}</td>
-        <td>${browseBtn} ${sshBtn} ${downloadBtn} ${renameBtn} ${deleteBtn}<span class="ssh-result" id="ssh-result-${a.id}"></span></td>
+        <td>${downloadBtn} ${renameBtn} ${deleteBtn}</td>
       </tr>`;
     }).join("");
     agentsHtml = `<div style="overflow-x: auto;">
@@ -952,82 +937,6 @@ export function dashboardContent(data: DashboardData): string {
       } catch (err) {
         alert(err.message || 'Failed to delete task');
         btn.textContent = 'Delete';
-        btn.disabled = false;
-      }
-    }
-    async function browseFiles(btn) {
-      const agentId = btn.dataset.agentId;
-      btn.disabled = true;
-      btn.textContent = 'Opening\u2026';
-      // Open tab synchronously within click gesture to avoid popup blockers
-      const tab = window.open('about:blank', '_blank');
-      // Write a loading page immediately to prevent browsers from closing
-      // empty about:blank popups and to give the user visual feedback
-      if (tab) {
-        try {
-          tab.document.open();
-          tab.document.write('<!DOCTYPE html><html><head><title>File Browser</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#1a1a1a;color:#e0e0e0}.loader{text-align:center}.spinner{width:40px;height:40px;border:4px solid #333;border-top-color:#6db3f2;border-radius:50%;animation:spin 1s linear infinite;margin:0 auto 1rem}@keyframes spin{to{transform:rotate(360deg)}}p{color:#999;font-size:0.95rem}</style></head><body><div class="loader"><div class="spinner"></div><p>Starting file browser\u2026</p></div></body></html>');
-          tab.document.close();
-        } catch (e) {
-          // Ignore — cross-origin write restrictions in some browsers
-        }
-      }
-      try {
-        const res = await fetch('/api/browse/' + agentId, { method: 'POST' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed');
-        if (tab) {
-          tab.location.href = data.url;
-        } else {
-          window.location.href = data.url;
-        }
-      } catch (err) {
-        const errMsg = String((err && err.message) || 'Unknown error');
-        if (tab) {
-          try {
-            tab.document.open();
-            tab.document.write('<!DOCTYPE html><html><head><title>File Browser Error</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#1a1a1a;color:#e0e0e0}.error-box{text-align:center;max-width:500px;padding:2rem}h1{color:#f87171;font-size:1.2rem;margin-bottom:1rem}p{color:#999;margin-bottom:1.5rem}.btn{display:inline-block;padding:0.5rem 1.5rem;background:#333;color:#e0e0e0;border:1px solid #555;border-radius:4px;cursor:pointer;font-size:0.9rem;text-decoration:none}.btn:hover{background:#444}</style></head><body><div class="error-box"><h1>Failed to open file browser</h1><p>' + errMsg.replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</p><a class="btn" href="javascript:window.close()">Close</a></div></body></html>');
-            tab.document.close();
-          } catch (e) {
-            tab.close();
-            alert('Failed to open file browser: ' + errMsg);
-          }
-        } else {
-          alert('Failed to open file browser: ' + errMsg);
-        }
-      } finally {
-        btn.textContent = 'Browse';
-        btn.disabled = false;
-      }
-    }
-    async function connectSsh(btn) {
-      const agentId = btn.dataset.agentId;
-      const resultEl = document.getElementById('ssh-result-' + agentId);
-      btn.disabled = true;
-      btn.textContent = 'Connecting…';
-      resultEl.replaceChildren();
-      try {
-        const res = await fetch('/api/ssh/' + agentId, { method: 'POST' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed');
-        const copyBtn = document.createElement('button');
-        copyBtn.type = 'button';
-        copyBtn.className = 'ssh-command';
-        copyBtn.title = 'Copy SSH command to clipboard';
-        copyBtn.setAttribute('aria-label', 'Copy SSH command to clipboard');
-        const code = document.createElement('code');
-        code.textContent = data.command;
-        copyBtn.appendChild(code);
-        copyBtn.onclick = function() { navigator.clipboard.writeText(code.textContent); };
-        resultEl.replaceChildren(copyBtn);
-        btn.textContent = 'SSH';
-        btn.disabled = false;
-      } catch (err) {
-        const span = document.createElement('span');
-        span.className = 'ssh-error';
-        span.textContent = err.message || 'Failed';
-        resultEl.replaceChildren(span);
-        btn.textContent = 'SSH';
         btn.disabled = false;
       }
     }
@@ -3161,34 +3070,6 @@ export function voicePage(
     </script>`;
 
   return baseLayout("Voice", content, user);
-}
-
-export function knowledgeAgentPicker(
-  user: UserV2,
-  agents: AgentV2[],
-): string {
-  let agentListHtml = "";
-  for (const agent of agents) {
-    agentListHtml += `
-      <div style="padding: 0.75rem 0; border-bottom: 1px solid var(--border);">
-        <a href="/knowledge/${agent.id}" style="font-weight: 500; font-size: 1rem;">
-          ${escapeHtml(agent.agent_name)}
-        </a>
-        <span style="color: var(--muted); font-size: 0.85rem; margin-left: 0.5rem;">${
-      escapeHtml(agent.agent_address)
-    }</span>
-      </div>`;
-  }
-
-  return baseLayout(
-    "Knowledge Base",
-    `<div style="max-width: 600px; margin: 2rem auto;">
-      <h1 style="margin-bottom: 0.5rem;">Knowledge Base</h1>
-      <p style="color: var(--muted); margin-bottom: 1.5rem;">Choose an agent to browse its knowledge base.</p>
-      ${agentListHtml}
-    </div>`,
-    user,
-  );
 }
 
 // ============ SNAPSHOT MANAGEMENT ============

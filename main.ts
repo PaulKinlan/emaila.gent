@@ -39,11 +39,6 @@
  *   POST   /api/agents         — Create a new agent (with optional template)
  *   PATCH  /api/agents/:id    — Rename an agent
  *   DELETE /api/agents/:id    — Delete an agent
- *   POST /api/ssh/:agentId    — Expose SSH for agent sandbox
- *   POST /api/browse/:agentId — Expose file browser for agent sandbox
- *   GET  /knowledge            — Knowledge base agent picker
- *   GET  /knowledge/:agentId   — Redirect to agent's wiki server
- *   POST /api/knowledge/:agentId — Expose wiki server for agent sandbox
  *   POST /api/download/:agentId — Download agent volume as tar.gz
  *   GET  /voice               — Voice task interface
  *   POST /api/voice/task      — Submit voice task (conversational + dispatch)
@@ -110,12 +105,10 @@ import {
   adminUserDetailContent,
   authErrorPage,
   dashboardContent,
-  escapeHtml,
   executionDetailPage,
   homePage,
   htmlResponse,
   jsonResponse,
-  knowledgeAgentPicker,
   loginPage,
   magicLinkConfirmPage,
   magicLinkSentPage,
@@ -131,8 +124,6 @@ import {
   deleteSnapshotFull,
   dispatchSandboxTask,
   downloadAgentVolume,
-  exposeSandboxFileBrowser,
-  exposeSandboxSsh,
   exposeStagingSnapshotSsh,
   finalizeSnapshot,
   forceStopWorker,
@@ -146,13 +137,6 @@ import {
   retrieveReceivedEmail,
   verifyWebhookSignature,
 } from "./lib/email.ts";
-import {
-  renderKnowledgeArticle,
-  renderKnowledgeIndex,
-  renderKnowledgeRaw,
-  renderKnowledgeSearch,
-  renderKnowledgeSources,
-} from "./lib/knowledge-viewer.ts";
 import { getTemplate, listTemplates } from "./lib/agent-templates.ts";
 
 import {
@@ -682,97 +666,6 @@ Deno.serve({ port: 8000 }, async (req: Request): Promise<Response> => {
         );
         return spendingContent(analytics, user);
       });
-    }
-
-    // ============ KNOWLEDGE BASE ============
-
-    // ============ KNOWLEDGE BASE ============
-
-    if (url.pathname === "/knowledge" && req.method === "GET") {
-      const user = await getSessionUser(req);
-      if (!user) return redirect("/login");
-
-      const agents = await getUserAgents(user.id);
-      if (agents.length === 0) {
-        return redirect("/dashboard");
-      }
-
-      // Single agent — go directly to their KB
-      if (agents.length === 1) {
-        return redirect(`/knowledge/${agents[0].id}`);
-      }
-
-      return htmlResponse(knowledgeAgentPicker(user, agents));
-    }
-
-    // Match all /knowledge/:agentId/* routes
-    const knowledgeMatch = url.pathname.match(
-      /^\/knowledge\/(\d+)(\/.*)?$/,
-    );
-    if (knowledgeMatch && req.method === "GET") {
-      const user = await getSessionUser(req);
-      if (!user) return redirect("/login");
-
-      const agentId = parseInt(knowledgeMatch[1], 10);
-      const subPath = knowledgeMatch[2] || "";
-
-      const agent = await getAgentById(agentId);
-      if (!agent) return htmlResponse("<h1>Agent not found</h1>", 404);
-      if (agent.user_id !== user.id) {
-        return htmlResponse("<h1>Forbidden</h1>", 403);
-      }
-
-      try {
-        // /knowledge/:agentId — index
-        if (!subPath || subPath === "/") {
-          const html = await renderKnowledgeIndex(user, agent);
-          return htmlResponse(html);
-        }
-
-        // /knowledge/:agentId/article/:slug
-        const articleMatch = subPath.match(/^\/article\/(.+)$/);
-        if (articleMatch) {
-          const slug = decodeURIComponent(articleMatch[1]);
-          const html = await renderKnowledgeArticle(user, agent, slug);
-          if (!html) return htmlResponse("<h1>Article not found</h1>", 404);
-          return htmlResponse(html);
-        }
-
-        // /knowledge/:agentId/sources
-        if (subPath === "/sources") {
-          const html = await renderKnowledgeSources(user, agent);
-          return htmlResponse(html);
-        }
-
-        // /knowledge/:agentId/raw/:filename
-        const rawMatch = subPath.match(/^\/raw\/(.+)$/);
-        if (rawMatch) {
-          const filename = decodeURIComponent(rawMatch[1]);
-          const html = await renderKnowledgeRaw(user, agent, filename);
-          if (!html) return htmlResponse("<h1>Source not found</h1>", 404);
-          return htmlResponse(html);
-        }
-
-        // /knowledge/:agentId/search?q=
-        if (subPath === "/search") {
-          const query = url.searchParams.get("q") || "";
-          if (!query) return redirect(`/knowledge/${agentId}`);
-          const html = await renderKnowledgeSearch(user, agent, query);
-          return htmlResponse(html);
-        }
-
-        return htmlResponse("<h1>Not found</h1>", 404);
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        console.error(
-          `❌ Knowledge base error for agent ${agentId}:`,
-          errMsg,
-        );
-        return htmlResponse(
-          `<h1>Knowledge base error</h1><p>${escapeHtml(errMsg)}</p>`,
-          500,
-        );
-      }
     }
 
     // ============ DELETE SCHEDULED TASK ============
@@ -2281,66 +2174,6 @@ Rules:
           "Connection": "keep-alive",
         },
       });
-    }
-
-    // ============ SSH API ============
-
-    const sshPathMatch = url.pathname.match(/^\/api\/ssh\/(\d+)$/);
-    if (sshPathMatch && req.method === "POST") {
-      const user = await getSessionUser(req);
-      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-      const agentId = parseInt(sshPathMatch[1], 10);
-
-      const agent = await getAgentById(agentId);
-      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
-      if (agent.user_id !== user.id) {
-        return jsonResponse({ error: "Forbidden" }, 403);
-      }
-
-      try {
-        const sshInfo = await exposeSandboxSsh(user, agent);
-        return jsonResponse(sshInfo);
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        console.error(`❌ SSH expose error for agent ${agentId}:`, errMsg);
-        return jsonResponse({
-          error: "Failed to expose SSH",
-          code: "SSH_EXPOSE_FAILED",
-        }, 500);
-      }
-    }
-
-    // ============ FILE BROWSER API ============
-
-    const browsePathMatch = url.pathname.match(/^\/api\/browse\/(\d+)$/);
-    if (browsePathMatch && req.method === "POST") {
-      const user = await getSessionUser(req);
-      if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
-
-      const agentId = parseInt(browsePathMatch[1], 10);
-
-      const agent = await getAgentById(agentId);
-      if (!agent) return jsonResponse({ error: "Agent not found" }, 404);
-      if (agent.user_id !== user.id) {
-        return jsonResponse({ error: "Forbidden" }, 403);
-      }
-
-      try {
-        const result = await exposeSandboxFileBrowser(user, agent);
-        return jsonResponse(result);
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        console.error(
-          `❌ File browser expose error for agent ${agentId}:`,
-          errMsg,
-        );
-        responseStatus = 500;
-        return jsonResponse({
-          error: "Failed to start file browser",
-          code: "BROWSE_FAILED",
-        }, 500);
-      }
     }
 
     // ============ VOLUME DOWNLOAD API ============
