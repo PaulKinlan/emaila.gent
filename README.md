@@ -77,7 +77,7 @@ _mean_, not what you literally typed.
 │  cleanup-expired-auth (Deno.cron, every hour)                  │
 │       └─ Clean up expired magic_tokens and sessions            │
 │                                                                │
-│  main.ts (http) → routes, auth, dashboard, admin, SSH, SSE    │
+│  main.ts (http) → routes, auth, dashboard, admin, SSE         │
 └───────────────────┬────────────────────────────────────────────┘
                     │
                     ▼
@@ -231,14 +231,6 @@ Events:
   polling (3s intervals)
 - Full logs persisted in the database after completion (truncated to 1MB)
 
-## SSH Access
-
-Users can SSH directly into their agent's sandbox for interactive access:
-
-- Available via the dashboard for each agent
-- Boots the sandbox if not already running, keeps it warm after disconnect
-- Full Linux shell access to the agent's persistent volume
-
 ## Email Verification Flow
 
 1. New user sends first email → stored in `pending_emails`, verification email
@@ -318,7 +310,7 @@ emaila.gent/
     email.ts                    — Resend API integration (inbound + outbound)
     email-filter.ts             — Spam/automated email detection (sender + header)
     pages.ts                    — HTML templates (home, dashboard, admin, execution detail)
-    sandbox-orchestrator.ts     — Volume CRUD, sandbox boot, result reading, SSH, live logs
+    sandbox-orchestrator.ts     — Volume CRUD, sandbox boot, result reading, live logs
     sandbox-agent-loop.ts       — Source for agent-loop.mjs (runs in sandbox)
     sandbox-claude-md.ts        — Builds CLAUDE.md for agent volumes
     scheduler.ts                — Natural language → ISO datetime
@@ -375,7 +367,6 @@ lives on sandbox volumes):
 - `DELETE /api/scheduled-tasks/:id` — Delete a scheduled task
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
-- `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
 
 ### Admin
 

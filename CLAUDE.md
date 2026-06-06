@@ -75,7 +75,7 @@ Sandboxes with full Linux tooling.
 │  cleanup-expired-auth (Deno.cron, every hour)                  │
 │       └─ Clean up expired magic_tokens and sessions            │
 │                                                                │
-│  main.ts (http) → routes, auth, dashboard, admin, SSH, SSE    │
+│  main.ts (http) → routes, auth, dashboard, admin, SSE         │
 └───────────────────┬────────────────────────────────────────────┘
                     │
                     ▼
@@ -157,10 +157,8 @@ emaila.gent/
     email.ts                   — Resend API integration (inbound webhooks + outgoing)
     email-filter.ts            — Spam/automated email detection (sender blocklist + header heuristics)
     pages.ts                   — HTML page templates (home, login, dashboard, admin, execution detail)
-    sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, worker dispatch, SSH, live log streaming
+    sandbox-orchestrator.ts    — Volume CRUD, sandbox boot, worker dispatch, live log streaming
     sandbox-agent-loop.ts      — Source code for agent-loop.mjs + queue-worker.mjs (run in sandbox)
-    sandbox-file-server.ts     — Source code for file-server.mjs (file browser, run in sandbox)
-    sandbox-wiki-server.ts     — Source code for wiki-server.mjs (knowledge base viewer, run in sandbox)
     sandbox-claude-md.ts       — Builds CLAUDE.md for agent volumes
     agent-templates.ts         — Pre-configured agent templates (GTD, researcher, code reviewer, journal)
     scheduler.ts               — Natural language → ISO datetime (uses Claude)
@@ -267,8 +265,6 @@ Agents compile forwarded content into a structured, interlinked wiki:
   Format: `YYYY-MM-DD-slug.md` with YAML frontmatter (source, title, date).
 - **`wiki/`** — Compiled, interlinked articles with `[[backlinks]]` and
   `wiki/index.md` as the master catalog. Categories emerge from content.
-- **Wiki server** (`wiki-server.mjs`) — Runs inside the sandbox on port 8081,
-  renders markdown live. Same pattern as file browser (token auth, exposeHttp).
 - `memories/` and `wiki/` coexist: `memories/` = personal context about the
   user, `wiki/` = compiled knowledge from external sources.
 
@@ -698,12 +694,12 @@ fast path.
 
 ## SSH Access
 
-Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
-
-- Boots or reconnects the agent's sandbox
-- Calls `sandbox.exposeSsh()` to get connection details
-- Returns `{ hostname, username, command }`
-- Sandbox stays warm after disconnect (not killed)
+Per-agent user SSH was removed during cleanup — the primary interface is email.
+SSH remains only as an **admin** tool for building toolchain snapshots:
+`POST /admin/snapshots/:id/ssh` calls `sandbox.exposeSsh()` on a staging sandbox
+so an admin can interactively configure a snapshot before finalizing it. The
+non-interactive `POST /admin/snapshots/:id/run-script` path covers the same need
+without a shell.
 
 ## HTTP Routes
 
@@ -732,11 +728,6 @@ Users can SSH directly into their agent's sandbox via `POST /api/ssh/:agentId`:
 - `POST /api/agents` — Create a new agent (with optional template)
 - `PATCH /api/agents/:id` — Rename an agent
 - `DELETE /api/agents/:id` — Delete an agent (cascades scheduled tasks)
-- `POST /api/ssh/:agentId` — Expose SSH for an agent's sandbox
-- `POST /api/browse/:agentId` — Expose file browser for an agent's sandbox
-- `GET /knowledge` — Knowledge base agent picker
-- `GET /knowledge/:agentId` — Boot wiki server and redirect to knowledge base
-- `POST /api/knowledge/:agentId` — API to boot wiki server, returns `{ url }`
 - `GET /voice` — Voice task interface (browser Speech API)
 - `POST /api/voice/task` — Submit voice task (conversational intake + dispatch)
 
@@ -988,7 +979,7 @@ that MUST be checked before submission.
   `/tmp/archive.tar.gz`) for concurrent operations. Use unique names (e.g.,
   include agent ID, timestamp, or random suffix) to prevent overwrites.
 - **Respect per-agent locks for all sandbox operations**: Any operation that
-  boots or connects to a sandbox (downloads, SSH, execution) must go through the
+  boots or connects to a sandbox (downloads, execution) must go through the
   per-agent acquisition lock to prevent race conditions and orphaned sandboxes.
 - **Avoid re-entrant lock calls**: Never call a function that acquires a lock
   from within the same lock's callback. This creates a deadlock (promise that
@@ -1000,7 +991,7 @@ that MUST be checked before submission.
   is **definitively gone** (404, "not found", "terminated"). Creating a second
   sandbox with the same volume causes `SANDBOX_WEBSOCKET_HANDSHAKE_ERROR` (500)
   because volume mounts are exclusive. This applies to ALL sandbox operations:
-  dispatch, SSH, recovery, and monitoring.
+  dispatch, recovery, and monitoring.
 - **Use the fast path for healthy workers**: When dispatching a task to an agent
   that already has a running worker (fresh heartbeat), just connect and write a
   queue file. Do NOT re-run volume provisioning, directory creation, CLAUDE.md
